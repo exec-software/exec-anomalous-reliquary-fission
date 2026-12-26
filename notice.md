@@ -12,5 +12,8 @@ Djinn's project and package model draws on Nora, Execute Software's CMake
 project layer. Djinn uses the NIL Framework (Ny, Matrix and Goblin) and
 Enigma. These are Execute Software projects.
 
-The NIL SDK and Anomalous Dimension are separate development dependencies.
-This repository includes no guest operating system or VM image.
+The Linux desktop package links Ny code from NIL Framework, Anomalous
+Dimension, Lambda and NIL Display. It includes the nested display provider.
+The build copies their MIT license texts to `share/licenses/fission`.
+Python, QEMU, GTK, Zenity and graphics libraries come from the host.
+This repository includes no guest operating system, VM image or model.

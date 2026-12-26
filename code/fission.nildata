@@ -11,7 +11,7 @@ object
       id is "org.anomalous.fission.host"
       discovery is an object
         title is "Fission host"
-        description is "Check whether Fission can host virtual machines."
+        description is "Check the hosting features available in this build."
         keywords is an array
           item is "virtual machine"
           item is "vm"
@@ -20,10 +20,97 @@ object
       verbs is an array
         item is an object
           id is "status"
-          description is "Report hosting availability without starting a guest."
+          description is "Describe this build without inspecting a guest."
           gives is "string"
         end object
       end array
+    end object
+    item is an object
+      id is "org.anomalous.fission.status"
+      kind is "card"
+      discovery is an object
+        title is "Guest status"
+        description is "Read the state of the guest selected by the host."
+        keywords is an array
+          item is "status"
+          item is "vm"
+          item is "virtual machine"
+        end array
+      end object
+      requires is an object
+        capabilities is an array
+          item is "fission.vm.status.read"
+        end array
+      end object
+      verbs is an array
+        item is an object
+          id is "status"
+          description is "Report the selected guest's current state."
+          gives is "string"
+        end object
+      end array
+    end object
+    item is an object
+      id is "org.anomalous.fission.lifecycle"
+      kind is "card"
+      discovery is an object
+        title is "Guest lifecycle"
+        description is "Request changes to the guest selected by the host."
+        keywords is an array
+          item is "lifecycle"
+          item is "vm"
+          item is "virtual machine"
+          item is "start"
+          item is "pause"
+          item is "resume"
+          item is "shutdown"
+        end array
+      end object
+      verbs is an array
+        item is an object
+          id is "start"
+          description is "Request a new temporary guest session."
+          requires is an array
+            item is "fission.vm.start"
+          end array
+        end object
+        item is an object
+          id is "pause"
+          description is "Request a pause in guest execution."
+          requires is an array
+            item is "fission.vm.pause"
+          end array
+        end object
+        item is an object
+          id is "resume"
+          description is "Request that the paused guest resume execution."
+          requires is an array
+            item is "fission.vm.resume"
+          end array
+        end object
+        item is an object
+          id is "shutdown"
+          description is "Request that the host discard the temporary session. Unsaved guest data will be lost."
+          requires is an array
+            item is "fission.vm.shutdown"
+          end array
+        end object
+      end array
+    end object
+  end array
+  views is an array
+    item is an object
+      id is "overview"
+      title is "Guest overview"
+      description is "Show the selected guest beside its session controls."
+      default is true
+      lattice is an object
+        arrangement is "columns"
+        modules is an array
+          item is "org.anomalous.fission.status"
+          item is "org.anomalous.fission.lifecycle"
+        end array
+      end object
     end object
   end array
 end object

@@ -1,0 +1,399 @@
+# Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
+# SPDX-License-Identifier: MIT
+
+"""Serialized Linux owner of one display, one request pipe and one QEMU child."""
+
+from contextlib import closing, nullcontext
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import re
+import secrets
+import select
+import subprocess
+import sys
+import time
+
+from admission import authorize
+from monitor import MonitorError
+from provider import Refused, launch
+
+
+REVIEW_MS = 30_000
+PROPOSALS = ("status", "pause", "resume", "shutdown")
+# Small classifiers can overlook a negation or collapse a sequence. Decline
+# common examples up front. This is a usability check, never authorization.
+AMBIGUOUS = re.compile(rb"\b(?:no|not|never|dont|cannot|cancel|except|and|then|unless|instead|if)\b|n't\b", re.I)
+
+
+def now_ms():
+    return time.monotonic_ns() // 1_000_000
+
+
+@dataclass(frozen=True)
+class Review:
+    action: str
+    subject: tuple
+    expires: int
+
+
+class Desk:
+    def __init__(self, guest, worker, requests, emit, attended, connected, model=None):
+        if requests and model is not None:
+            raise Refused("Choose one source of assistant requests.")
+        self.guest = guest
+        self.worker = worker
+        self.receipt = emit
+        self.attended = attended
+        self.connected = connected
+        self.pipe = "open" if requests else "off"
+        self.model = model
+        self.thinking = None
+        self.operator = f"uid.{os.getuid()}"
+        self.agent = ("local." if model is not None else "pipe.") + secrets.token_hex(8)
+        self.session = secrets.token_hex(16)
+        self.target = secrets.token_hex(5).upper()
+        self.generation = 1
+        self.revision = 1
+        self.review = None
+        self.notice = "-"
+        self.state = "prelaunch"
+
+    def subject(self, actor):
+        principal = self.operator if actor == "person" else self.agent
+        return (principal, actor, actor + "." + self.session, self.target, self.generation,
+                self.guest.incarnation)
+
+    def proposal(self, action, actor):
+        return Review(action, self.subject(actor), now_ms() + REVIEW_MS)
+
+    def emit(self, event, **fields):
+        try:
+            self.receipt(event, **fields)
+        except (BrokenPipeError, BlockingIOError):
+            self.pipe = "closed"
+
+    def dispatch(self, proposal):
+        # The exact child, current machine state and attended display must
+        # survive the round trip through Dimension. There is no action queue.
+        actor = proposal.subject[1]
+
+        def resolve():
+            if self.guest.process.poll() is not None or self.guest.state() != self.state:
+                return None
+            if actor == "agent" and self.model is None and (
+                    self.pipe != "open" or not self.connected()):
+                return None
+            if not self.attended():
+                return None
+            return self.subject(actor)
+
+        def guard(before):
+            return (before == self.state and resolve() == proposal.subject
+                    and now_ms() < proposal.expires)
+
+        action = proposal.action
+        try:
+            approved = authorize(self.worker, action, proposal.subject, resolve, proposal.expires)
+        except MonitorError:
+            raise
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            print(f"Fission admission unavailable: {exc}", file=sys.stderr)
+            return False
+        if not approved:
+            return False
+        try:
+            self.state = self.guest.act(action, guard=guard)
+        except Refused:
+            return False
+        if action in ("pause", "resume", "shutdown"):
+            self.generation += 1
+        return True
+
+    def start(self):
+        # Opening the desk is the operator's request to boot and view this image.
+        for action in ("start", "status"):
+            if not self.dispatch(self.proposal(action, "person")):
+                raise Refused(f"Dimension refused the operator's {action} request.")
+
+    def request(self, line):
+        if self.pipe != "open" or self.review is not None:
+            self.emit("denied")
+            return
+        action = line.decode("ascii", errors="replace")
+        if action not in PROPOSALS:
+            self.emit("denied")
+            return
+        self.review = self.proposal(action, "agent")
+        self.revision += 1
+
+    def ask(self, prompt):
+        # Only a deliberate submission from the operator's window can start
+        # inference. Neither the snapshot nor private identifiers go with it.
+        if self.model is None or self.review or self.thinking or self.state not in ("paused", "running"):
+            return
+        self.revision += 1
+        self.notice = "-"
+        if (not re.fullmatch(rb"[ -~]{1,96}", prompt) or not prompt.strip()
+                or AMBIGUOUS.search(prompt)):
+            self.notice = "Ask for one action in a short, direct sentence."
+            return
+        try:
+            self.model.start(prompt)
+        except (ValueError, OSError, RuntimeError):
+            self.notice = "Unable to submit this request."
+            return
+        # Never propose destruction based on a guess about an ambiguous "stop".
+        may_discard = bool(re.search(rb"\b(?:shutdown|shut down|power off|discard|end (?:the |this )?session)\b",
+                                     prompt, re.I))
+        self.thinking = (self.subject("agent"), may_discard)
+
+    def poll_model(self):
+        if not self.thinking:
+            return
+        action = self.model.poll()
+        if action is None:
+            return
+        owner, may_discard = self.thinking
+        self.thinking = None
+        self.revision += 1
+        if owner != self.subject("agent") or self.guest.state() != self.state:
+            self.notice = "Guest changed. Ask again."
+        elif action == "reject" or (action == "shutdown" and not may_discard):
+            self.notice = "Try asking for one guest action."
+        elif action not in PROPOSALS:
+            self.notice = "No usable response from the local model."
+        else:
+            # A label opens a review. It can never issue an approval.
+            self.review = self.proposal(action, "agent")
+
+    def cancel(self, notice):
+        if self.thinking:
+            self.model.cancel()
+            self.thinking = None
+        if self.review and self.review.subject[1] == "agent" and self.model is None:
+            self.emit("denied")
+        self.review = None
+        self.revision += 1
+        self.notice = notice
+
+    def observe(self):
+        # The optional separate GTK console can also change machine state.
+        # Invalidate any displayed request before publishing a fresh reading.
+        state = self.guest.state()
+        if state != self.state:
+            self.cancel("Guest state changed. Previous requests expired.")
+            self.generation += 1
+            self.state = state
+            if not self.dispatch(self.proposal("status", "person")):
+                raise Refused("Unable to confirm the new guest state.")
+
+    def input(self, line):
+        revision, _, button = line.partition(b" ")
+        if revision != str(self.revision).encode("ascii"):
+            return
+        if button == b"end":
+            self.cancel("-")
+            self.review = self.proposal("shutdown", "person")
+            return
+        if button.startswith(b"ask "):
+            self.ask(button[4:])
+            return
+        if self.thinking:
+            if button == b"deny":
+                self.cancel("Request cancelled.")
+            return
+        if self.review:
+            if button == b"deny":
+                self.cancel("Request denied." if self.review.subject[1] == "agent" else "Cancelled.")
+                return
+            if button != b"allow":
+                return
+            decision = self.review
+            # A rapid second click must not authorize the next request.
+            if decision.expires - now_ms() > REVIEW_MS - 450:
+                return
+            self.review = None
+        elif ((button == b"pause" and self.state == "running") or
+              (button == b"resume" and self.state == "paused")):
+            decision = self.proposal(button.decode("ascii"), "person")
+        else:
+            return
+
+        self.revision += 1
+        allowed = self.dispatch(decision)
+        self.notice = "Action declined or expired."
+        if allowed:
+            self.notice = {"pause": "Guest paused.", "resume": "Guest resumed.",
+                           "status": "Guest status shared once.", "shutdown": "-"}[decision.action]
+        if self.model is not None and allowed and decision.action == "status":
+            self.notice = "The guest is " + self.state + "."
+        if decision.subject[1] == "agent" and self.model is None:
+            if not allowed:
+                self.emit("denied")
+            elif decision.action == "status":
+                self.emit("completed", action="status", state=self.state)
+            else:
+                self.emit("completed", action=decision.action)
+
+    def snapshot(self, plan):
+        seconds = 0
+        review = "none"
+        if self.review:
+            seconds = max(0, (self.review.expires - now_ms() + 999) // 1000)
+            review = self.review.action if self.review.subject[1] == "agent" else "end"
+        channel = self.pipe
+        if self.model is not None:
+            channel = "busy" if self.thinking else "local"
+        fields = (self.revision, plan["profile"], plan["memory_mib"], plan["cpus"],
+                  plan["accelerator"], self.state, review, seconds, self.notice, channel,
+                  self.target, self.generation)
+        return "|".join(map(str, fields))
+
+
+class Lines:
+    """Bound a pipe read, including unterminated lines and discarded suffixes."""
+
+    def __init__(self, stream, limit=64):
+        self.fd = stream.fileno()
+        self.limit = limit
+        self.buffer = bytearray()
+        self.discard = False
+
+    def read(self):
+        chunk = os.read(self.fd, 256)
+        if not chunk:
+            return None
+        self.buffer.extend(chunk)
+        lines = []
+        while b"\n" in self.buffer:
+            line, _, self.buffer = self.buffer.partition(b"\n")
+            lines.append(b"" if self.discard or len(line) > self.limit else bytes(line))
+            self.discard = False
+        if len(self.buffer) > self.limit:
+            self.discard = True
+            self.buffer.clear()
+        return lines
+
+
+def publish(path, value):
+    staging = path.with_suffix(".tmp")
+    staging.write_text(value, encoding="ascii")
+    staging.replace(path)
+
+
+def channel_open():
+    poller = select.poll()
+    # HUP, ERR and NVAL are reported even when no events were requested.
+    poller.register(sys.stdin, 0)
+    poller.register(sys.stdout, 0)
+    return not poller.poll(0)
+
+
+def request_pipe():
+    # A named FIFO can be reopened by another writer during the review.
+    # Linux presents anonymous pipes as pipe:[inode] in the fd directory.
+    return os.readlink(f"/proc/self/fd/{sys.stdin.fileno()}").startswith("pipe:[")
+
+
+def control(desk, display, path, plan):
+    ui = Lines(display.stdout, limit=128)
+    deadline = time.monotonic() + 15
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([ui.fd], [], [], remaining)[0]:
+            raise RuntimeError("Timed out waiting for the Lambda display.")
+        replies = ui.read()
+        if replies == [b"ready"]:
+            break
+        if replies is None or replies:
+            raise RuntimeError("The Lambda display did not confirm its first frame.")
+    desk.start()
+    caller = Lines(sys.stdin) if desk.pipe == "open" else None
+    previous = None
+    next_poll = now_ms() + 1000
+    while desk.state != "stopped":
+        if desk.guest.process.poll() is not None:
+            if desk.review:
+                desk.cancel("Guest exited.")
+            if desk.guest.process.returncode:
+                raise MonitorError("The guest process failed.")
+            return
+        if caller and (desk.pipe != "open" or not desk.connected()):
+            desk.pipe = "closed"
+            caller = None
+            if desk.review and desk.review.subject[1] == "agent":
+                desk.review = None
+                desk.revision += 1
+                desk.notice = "Request cancelled. Input closed."
+        if desk.review and now_ms() >= desk.review.expires:
+            desk.cancel("Request expired.")
+        if now_ms() >= next_poll:
+            desk.observe()
+            next_poll = now_ms() + 1000
+        desk.poll_model()
+        frame = desk.snapshot(plan)
+        if frame != previous:
+            publish(path, frame)
+            previous = frame
+        # One proposal at a time. Lack of a receipt reader must never block
+        # operator input. PIPE_BUF space suffices for one short receipt.
+        inputs = [ui.fd]
+        if caller and not desk.review and select.select([], [sys.stdout], [], 0)[1]:
+            inputs.append(caller.fd)
+        ready, _, _ = select.select(inputs, [], [], 0.1)
+        if ui.fd in ready:
+            lines = ui.read()
+            if lines is None:
+                raise RuntimeError("The Lambda display closed unexpectedly.")
+            for line in lines:
+                desk.input(line)
+            continue
+        if caller and caller.fd in ready:
+            lines = caller.read()
+            if lines is None:
+                desk.pipe = "closed"
+                caller = None
+            elif lines:
+                # A batch is not a sequence of approvals. Refuse the entire
+                # batch as one invalid request, without displaying its text.
+                desk.request(lines[0] if len(lines) == 1 else b"")
+
+
+def run_desk(commands, scratch, args, executable, media, plan, planner, emit, dark=False):
+    if not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+        raise Refused("The desktop needs a graphical display. Use run for a headless guest.")
+    if args.requests and not request_pipe():
+        raise Refused("Use --requests only with an anonymous input pipe on standard input.")
+    assistant = nullcontext()
+    if args.assistant is not None:
+        from local_model import LocalModel
+        assistant = closing(LocalModel(args.assistant))
+    with assistant as model:
+        command, worker = commands
+        path = scratch / "panel"
+        command = [*command, path]
+        if dark:
+            command.append("--dark")
+        with launch(executable, media, plan, planner, args.window) as guest:
+            supervise(command, guest, worker, model, args.requests, emit, path, plan)
+
+
+def supervise(command, guest, worker, model, requests, emit, path, plan):
+    # The launch request authorizes startup only after the initial frame.
+    desk = Desk(guest, worker, requests, emit,
+                lambda: display.poll() is None, channel_open, model)
+    publish(path, desk.snapshot(plan))
+    display = subprocess.Popen(command, env=dict(os.environ, SDL_APP_NAME="Fission"),
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, bufsize=0)
+    try:
+        control(desk, display, path, plan)
+    finally:
+        display.stdout.close()
+        if display.poll() is None:
+            display.terminate()
+            try:
+                display.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                display.kill()
+                display.wait()

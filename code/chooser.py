@@ -1,0 +1,55 @@
+# Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
+# SPDX-License-Identifier: MIT
+
+"""Linux file selection for the setup screen. Choosing an image never boots it."""
+
+import os
+import shutil
+import subprocess
+
+
+def _dialog(*args: str) -> bytes | None:
+    if not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+        raise RuntimeError("Fission needs a graphical display to show this dialog.")
+    executable = shutil.which("zenity")
+    if not executable:
+        raise RuntimeError("Install Zenity to use Fission's graphical dialogs.")
+    try:
+        reply = subprocess.run(
+            [executable, *args], stdin=subprocess.DEVNULL, capture_output=True, check=False,
+        )
+    except (OSError, ValueError):
+        raise RuntimeError("Fission could not start Zenity.") from None
+
+    # GTK also exits 1 when the configured display is unreachable. A normal
+    # cancellation may still have unrelated GTK and rendering warnings on stderr.
+    if reply.returncode == 1 and not reply.stdout:
+        if b"open display" in reply.stderr.lower():
+            raise RuntimeError("Zenity could not open the graphical display.")
+        return None
+    if reply.returncode:
+        raise RuntimeError("Zenity could not complete the dialog.")
+    return reply.stdout
+
+
+def choose_image() -> str | None:
+    """Return one local filename for setup, or None if the operator cancels."""
+    output = _dialog(
+        "--file-selection", "--title=Fission — Choose an image for setup",
+        "--file-filter=Boot images | *.img *.iso *.raw *.qcow2 *.IMG *.ISO *.RAW *.QCOW2",
+        "--file-filter=All Files | *",
+    )
+    if output is None:
+        return None
+    # Discard only Zenity's record terminator. Spaces are part of the filename.
+    path = output.removesuffix(b"\n")
+    if (not path.startswith(b"/") or path.startswith(b"//") or path.endswith(b"/")
+            or any(c in path for c in b"\r\n\0")):
+        raise RuntimeError("Zenity did not return a single local image path.")
+    return os.fsdecode(path)
+
+
+def show_error(message: str) -> None:
+    """Present diagnostic text literally, even if it contains markup or options."""
+    _dialog("--error", "--title=Fission — Could not open image", "--no-markup",
+            "--text=" + message.replace("\0", "\uFFFD"))

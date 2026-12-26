@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+# Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
+# SPDX-License-Identifier: MIT
+
+# Optional Linux test. Use the same SDK and checkouts as "fission desk".
+# Set XVFB to its executable if Xvfb isn't on PATH. No live X session is used.
+set -euo pipefail
+umask 077
+[[ $# -le 1 ]] || { echo "Usage: $0 [IMAGE]" >&2; exit 2; }
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XAUTHORITY SDL_WINDOWID ND_CAPTURE_PNG
+export SDL_VIDEODRIVER=x11 SDL_APP_NAME=Fission
+export XVFB="${XVFB:-Xvfb}"
+for tool in "$XVFB" xauth xdotool python3 qemu-system-x86_64; do
+    command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }
+done
+root=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
+launcher=${FISSION_LAUNCHER:-"$root/fission"}
+work=$(mktemp -d)
+export XDG_CONFIG_HOME="$work/config" XDG_CACHE_HOME="$work/cache" XDG_DATA_HOME="$work/data"
+export GSETTINGS_BACKEND=memory GTK_A11Y=none GSK_RENDERER=cairo
+xpid=
+cleanup() {
+    if [[ -n $xpid ]]; then
+        kill "$xpid" 2>/dev/null || true
+        wait "$xpid" 2>/dev/null || true
+    fi
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+if [[ $# == 1 ]]; then
+    image=$1
+else
+    image="$work/guest.img"
+    as --32 "$root/tests/guest.s" -o "$work/guest.o"
+    ld -m elf_i386 -Ttext 0x7c00 --oformat binary -o "$image" "$work/guest.o"
+    truncate -s 1M "$image"
+    cp -- "$image" "$work/original.img"
+fi
+
+# Load a private cookie before letting Xvfb pick an unused display number.
+export XDG_RUNTIME_DIR="$work" XAUTHORITY="$work/authority"
+touch "$XAUTHORITY"
+cookie=$(python3 -I -B -c 'import secrets; print(secrets.token_hex(16))')
+xauth add :0 . "$cookie"
+"$XVFB" -displayfd 3 -screen 0 1600x1000x24 -nolisten tcp -noreset -auth "$XAUTHORITY" \
+    3>"$work/display" >"$work/xlog" 2>&1 &
+xpid=$!
+for ((i=0; i<100; i++)); do
+    if [[ -s $work/display ]]; then break; fi
+    kill -0 "$xpid" 2>/dev/null || break
+    sleep 0.05
+done
+number=$(cat "$work/display")
+[[ $number =~ ^[0-9]+$ ]] && kill -0 "$xpid" 2>/dev/null || {
+    cat "$work/xlog" >&2
+    echo "Private Xvfb failed to start" >&2
+    exit 1
+}
+export DISPLAY=":$number"
+xauth add "$DISPLAY" . "$cookie"
+
+if [[ ${FISSION_TEST_SETUP:-0} == 1 ]]; then
+    python3 -I -B "$root/tests/startup_smoke.py" "$launcher" "$image" "$work"
+fi
+
+python3 -I -B - "$launcher" "$image" <<'PY'
+import json
+import select
+import subprocess
+import sys
+import time
+
+launcher, image = sys.argv[1:]
+desk = subprocess.Popen(
+    [launcher, "--json", "desk", image, "--accel", "tcg", "--requests"],
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0,
+)
+
+
+def wait_for_window():
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        if desk.poll() is not None:
+            raise SystemExit(f"Fission exited before opening the desk ({desk.returncode})")
+        found = subprocess.run(
+            ["xdotool", "search", "--onlyvisible", "--name", "^Fission$"],
+            stdout=subprocess.PIPE, text=True, timeout=5,
+        )
+        if found.returncode == 0:
+            window, = found.stdout.split()
+            return window
+        time.sleep(0.1)
+    raise SystemExit("Timed out waiting for the Fission window")
+
+
+def receipt(action, expected, report=False):
+    deadline = time.monotonic() + 15
+    line = bytearray()
+    while b"\n" not in line:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([desk.stdout], [], [], remaining)[0]:
+            raise SystemExit(f"No complete response after {action} decision")
+        chunk = desk.stdout.read(4096)
+        if not chunk or len(line) + len(chunk) > 65536:
+            raise SystemExit(f"Missing or oversized reply to {action}")
+        line.extend(chunk)
+    if json.loads(line) != expected:
+        raise SystemExit(f"Expected {expected} for {action}")
+    if report:
+        print(json.dumps(expected, separators=(",", ":")), flush=True)
+
+
+def request(window, action, allow, state=None, *, report=True):
+    # Send one request and wait for its receipt before sending another.
+    desk.stdin.write((action + "\n").encode("ascii"))
+    # Allow a full redraw. No completed action may arrive before the click.
+    if select.select([desk.stdout], [], [], 1)[0]:
+        raise SystemExit(f"Unexpected response before {action} approval")
+    geometry = subprocess.check_output(
+        ["xdotool", "getwindowgeometry", "--shell", window], text=True, timeout=5,
+    )
+    fields = dict(line.split("=", 1) for line in geometry.splitlines())
+    x = int(fields["WIDTH"]) * (632 if allow else 852) // 1000
+    y = int(fields["HEIGHT"]) * 770 // 1000
+    subprocess.run(
+        ["xdotool", "mousemove", "--window", window, str(x), str(y), "sleep", "0.08",
+         "click", "1"], check=True, timeout=5,
+    )
+    expected = {"event": "completed", "action": action} if allow else {"event": "denied"}
+    if state is not None:
+        expected["state"] = state
+    receipt(action, expected, report)
+    time.sleep(0.25)
+
+
+try:
+    wait_for_window()
+    # Only the desk may send approval decisions. The request pipe can't vote.
+    desk.stdin.write(b"1 allow\n")
+    receipt("forged approval", {"event": "denied"})
+    # SDL may replace its initial X window on the first surface update.
+    # The receipt arrives only after Fission has confirmed that frame.
+    window = wait_for_window()
+    request(window, "pause", True)
+    request(window, "status", True, "paused")
+    request(window, "resume", False)
+    request(window, "status", True, "paused", report=False)
+    request(window, "resume", True)
+    request(window, "status", True, "running", report=False)
+    request(window, "shutdown", True)
+    if desk.wait(timeout=10) != 0 or desk.stdout.read():
+        raise SystemExit("Unexpected exit or trailing messages after shutdown")
+finally:
+    desk.stdin.close()
+    if desk.poll() is None:
+        desk.terminate()
+        try:
+            desk.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            desk.kill()
+            desk.wait()
+    desk.stdout.close()
+PY
+if [[ -n ${FISSION_TEST_MODEL:-} ]]; then
+    python3 -I -B "$root/tests/assistant_smoke.py" "$launcher" "$image" "$work"
+fi
+if [[ $# == 0 ]]; then cmp "$work/original.img" "$image"; fi
+echo 'Fission desktop approval smoke test passed.'

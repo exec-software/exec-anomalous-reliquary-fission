@@ -1,0 +1,88 @@
+# Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
+# SPDX-License-Identifier: MIT
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
+from chooser import choose_image, show_error
+
+
+class ChooserTests(unittest.TestCase):
+    def setUp(self):
+        display = patch.dict(os.environ, {"DISPLAY": ":private"}, clear=True)
+        display.start()
+        self.addCleanup(display.stop)
+        lookup = patch("chooser.shutil.which", return_value="/usr/bin/zenity")
+        self.which = lookup.start()
+        self.addCleanup(lookup.stop)
+        launch = patch("chooser.subprocess.run")
+        self.run = launch.start()
+        self.addCleanup(launch.stop)
+
+    def reply(self, status=0, output=b"", errors=b""):
+        self.run.return_value = subprocess.CompletedProcess([], status, output, errors)
+
+    def test_exact_filename_filters_and_setup_intent(self):
+        path = "/tmp/Δ disk  $HOME | --save.img  "
+        self.reply(output=os.fsencode(path) + b"\n")
+        self.assertEqual(choose_image(), path)
+        args, = self.run.call_args.args
+        self.assertEqual(args[:2], ["/usr/bin/zenity", "--file-selection"])
+        self.assertNotIn("--multiple", args)
+        self.assertNotIn(path, args)
+        self.assertIn("setup", " ".join(args))
+        for suffix in ("img", "iso", "raw", "qcow2"):
+            self.assertIn("*." + suffix, " ".join(args))
+        self.assertIn("--file-filter=All Files | *", args)
+        self.assertIs(self.run.call_args.kwargs["stdin"], subprocess.DEVNULL)
+        self.assertFalse(self.run.call_args.kwargs.get("shell"))
+
+    def test_cancel_even_with_harmless_gtk_warnings(self):
+        self.reply(1, errors=b"Gtk-Message: GtkDialog mapped without a transient parent.\n")
+        self.assertIsNone(choose_image())
+
+    def test_invalid_or_multiple_paths(self):
+        for output in (b"", b"\n", b"relative.iso\n", b"file:///tmp/guest.iso\n", b"//host/file",
+                       b"/a\n/b\n", b"/a\n\n", b"/a\rb", b"/a\0b", b"/tmp/"):
+            with self.subTest(output=output), self.assertRaises(RuntimeError):
+                self.reply(output=output)
+                choose_image()
+
+    def test_no_display_or_tool(self):
+        del os.environ["DISPLAY"]
+        with self.assertRaisesRegex(RuntimeError, "display"):
+            choose_image()
+        os.environ["WAYLAND_DISPLAY"] = "wayland-private"
+        self.which.return_value = None
+        with self.assertRaisesRegex(RuntimeError, "Zenity"):
+            choose_image()
+        self.run.assert_not_called()
+
+    def test_unreachable_display_backend_or_spawn_error(self):
+        self.reply(1, errors=b"Gtk-WARNING **: Failed to open display\n")
+        with self.assertRaisesRegex(RuntimeError, "display"):
+            choose_image()
+        for status in (2, 255, -9):
+            self.reply(status, errors=b"internal detail")
+            with self.assertRaises(RuntimeError) as error:
+                choose_image()
+            self.assertNotIn("internal detail", str(error.exception))
+        self.run.side_effect = OSError("internal detail")
+        with self.assertRaises(RuntimeError):
+            show_error("Oops")
+
+    def test_error_text_is_literal_and_one_argument(self):
+        self.reply()
+        message = '--file-selection <b>text</b> & "$(false)"'
+        show_error(message)
+        args, = self.run.call_args.args
+        self.assertIn("--error", args)
+        self.assertIn("--no-markup", args)
+        self.assertIn("--text=" + message, args)
+        self.assertNotIn("--file-selection", args)
+        self.assertFalse(self.run.call_args.kwargs.get("shell"))

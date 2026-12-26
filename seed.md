@@ -1,34 +1,223 @@
-# Working on Fission
+# Developing Fission
 
-Start with the [build and preview commands](readme.md) and the
-[roadmap](docs/roadmap.md). Fission is intended to ship as a Reliquary,
-the signed package format used by Anomalous. The current NILData declaration
-describes a hosted preview. It carries no executable authority or signature.
+Follow the [host setup](readme.md) first. Run these checks from the project
+root with `NIL_SDK` set. GNU binutils supplies the assembler and linker for
+the disposable BIOS guest in the integration tests.
 
-## Project files
+```sh
+.execute/djinn.an inspect
+.execute/djinn.an audit --config djinn.fission.nildata
+"$NIL_SDK/nilbuild" check --project nil.project.nildata --sdk "$NIL_SDK"
+"$NIL_SDK/nilbuild" test --project nil.project.nildata --sdk "$NIL_SDK"
+python3 -I -B -m unittest discover -s tests -v
+```
 
-- [Djinn project](djinn.fission.nildata) records the Execute version,
-  languages, layout and audit settings. Pass it explicitly to Djinn audit.
-- [NIL project](nil.project.nildata) builds [the CLI](code/main.ny).
-  Both the CLI and the Dimension preview import [the host module](code/fission.ny).
-- [Fission package](code/fission.nildata) publishes the preview interface.
-  Keep its version in sync with [version](version) and the Djinn project.
+Check the test summary for skips. The live tests require the SDK, QEMU,
+`as` and `ld`. They assemble [a one-sector guest](tests/guest.s) and boot
+it under TCG. Its serial marker follows a successful BIOS disk write.
+The tests compare the complete base disk before and after, check state
+transitions and verify cleanup on timeout and input closure.
+
+## Check the application kit
+
+The optional [Anomalous Dimension](https://github.com/exec-software/exec-anomalous-dimension)
+development kit needs its `dimension` tool and `anomalous.application`
+preview. The standalone VM workflow works without it. With the kit
+checked out beside Fission, run the following.
+
+```sh
+kit=../exec-anomalous-dimension
+"$kit/dimension" reactor code/fission.nildata
+"$kit/dimension" build code/preview.ny .execute/djinn-void/preview.nil anomalous.application
+"$NIL_SDK/nilinterpreter" --no-ai --strict-bounds .execute/djinn-void/preview.nil
+```
+
+The [preview](code/preview.ny) verifies discovery, requested capabilities
+and the rejection of caller-supplied guest overrides. It binds the public
+host summary only. With a kit that includes `anomalous.admission` and the
+Fission integration test, also run the hosted approval checks.
+
+```sh
+FISSION_ROOT="$PWD" bash "$kit/code/tests/fission.sh"
+```
+
+These checks use a simulated caller and guest. They grant no access to
+a live VM. The host must authenticate callers and authorize each action.
+
+## Build the Lambda window
+
+The optional desktop uses Linux, Bash, jq and a graphical session with
+Wayland or X11. Start with the same flat SDK as the CLI. The build reads
+four trusted development trees. Their default locations are siblings of
+this repository. Set the overrides to absolute checkout directories when
+using another layout.
+
+| Override | Sibling directory | Required contents |
+| --- | --- | --- |
+| `DIMENSION_ROOT` | `exec-anomalous-dimension` | `dimension`, `anomalous.admission`, `anomalous.application` and the Lambda bridge |
+| `LAMBDA_ROOT` | `exec-lambda` | Lattice, surface, host and Linux display sources |
+| `NIL_DISPLAY_ROOT` | `exec-nil-framework-display` | Matrix sources and `build/linux-nested.so` from `make` |
+| `NIL_DISPLAY_RUNTIME` | `exec-nil-framework-display-runtime` | Built NIL Framework with `display.v1`, `build/bin` tools and `nilstd/src` |
+
+The tested development revisions are
+[Dimension 86a07cd](https://github.com/exec-software/exec-anomalous-dimension/tree/86a07cda8624e04c077ce4fc91eaa06529493a61)
+from `sdk/dimension-v1-rc.1`,
+[Lambda c6ee778](https://github.com/exec-software/exec-lambda/tree/c6ee7786690390bcf22a93077cc0bc7623dc1ece),
+[NIL Display 1697ff2](https://github.com/exec-software/exec-nil-framework-display/tree/1697ff2e53ab53af219cad5fe81273b45546e3e0)
+and [the display runtime b13a6bd](https://github.com/exec-software/exec-nil-framework/tree/b13a6bd4abaa921a555e7d716bbb973cbb5fec9b).
+Use the display runtime's `build/bin` tools for the window. The flat SDK
+builds the planner and private worker. Dimension `4ca4c77` predates the
+session and receipt API. The desk refuses to boot with that older kit.
+
+```sh
+./fission desk /path/to/an/offline.img
+# To inspect the compiled controller separately, use a new empty directory.
+out=$(mktemp -d)
+bash code/desk-build.sh "$out"
+```
+
+The launcher builds in a private directory and prefers the native Ny
+executable. A bundled NIL VM entry also runs with the same display provider.
+The build selects the appropriate presenter for Lambda's original or
+saved-layer API. Interactive startup builds only one executable. The
+standalone build produces both when native tools are available.
+
+Start one worker per decision so interpreter allocations do not accumulate
+between requests.
+The one-use grant stays inside that worker through consumption or revocation.
+Keep the issued result in one typed function scope. Wrapping the class
+inside `Option<admission_result>` failed validation on three newer NIL VMs.
+The direct version passed issue, consume and replay across all 16 pairings
+of compilers and interpreters from `167ae3a`, `d4441ae`, `dfd0800` and
+`ac6f1bf`. Native lowering of `text.from_bytes` failed on `d4441ae`.
+[NIL 0153d1e](https://github.com/exec-software/exec-nil-framework/tree/0153d1e4824ec63dc4d815d664af9007b5bd308c)
+can assemble and link the bounded reader and the admission worker. Set
+`FISSION_APPROVAL_RUNTIME=native` for that source build. The compatibility
+default is `vm`. A failed native build stops the launch.
+
+## Stage the Linux application
+
+Use the four display and Dimension trees above and a flat native SDK
+with `nilstd`, `LICENSE`, the compiler, assembler, linker and interpreter.
+Add GNU binutils for `strip`. Give the builder a new directory under an
+existing parent. It creates a temporary sibling, compiles the three Ny
+programs, copies the local display provider and Linux adapter, then runs
+the planner, setup display and five issue, consume and replay checks.
+Only a complete build moves into place.
+
+```sh
+out=$(mktemp -d)
+./code/package.py "$out/Fission"
+"$out/Fission/bin/fission" --json status
+"$out/Fission/Fission"                 # GTK picker and Ny setup
+"$out/Fission/bin/fission" open /path/to/image.iso
+```
+
+Keep this directory together when moving it. The top-level launcher
+resolves its own location. The desktop entry under `share/applications`
+expects the prefix's `bin` on `PATH` and `share` in the desktop data
+search path. No menu, MIME default, autostart entry or live Lambda
+installation is modified. The package retains system dependencies listed
+in the [host requirements](readme.md#host-requirements). Install Zenity
+for the file picker and graphical errors. A supplied image skips the
+picker and still requires setup confirmation.
+
+Run `tests/package-smoke.sh` with `desktop-file-validate` and the display
+test tools below. It stages and moves the prefix to a path containing a
+space, clears the SDK overrides, restricts `PATH` to system tools and runs
+the real session tests. Set `FISSION_TEST_MODEL` and `FISSION_LLAMA` as
+below to include offline inference. The setup test checks for the absence
+of QEMU before confirmation and verifies the selected resources after
+startup. The startup display can replace its first X window. Resolve the
+visible window again before sending input.
+
+The [launch decision](docs/adr/0009-linux-desktop-launch.md) covers the
+desktop entry and image selection. The host keeps the reviewed file
+descriptor through setup and launch. A replacement filename gets new
+defaults and a new review. Dismissing **Change image** preserves the
+original descriptor, machine settings and theme. A file can still be
+modified in place by another writer. Use offline images.
+
+### Exercise a real approval
+
+Install Xvfb, xauth and xdotool for the optional display test. Set
+`XVFB` to the executable if it is outside `PATH`. The test creates its
+own X server, QEMU child and writable BIOS fixture. It checks a forged
+approval, pause, an approved status read, denied and approved resume,
+a fresh status after each decision, shutdown and base disk integrity.
+
+```sh
+tests/desk-smoke.sh
+FISSION_TEST_SETUP=1 tests/desk-smoke.sh
+# Or use a trusted offline image in place of the fixture.
+tests/desk-smoke.sh /path/to/an/offline.img
+```
+
+The [boundary tests](tests/test_desk.py) check stale frames, disconnects
+and changes while the planner is running. The
+[admission tests](tests/test_admission.py) exercise the real worker,
+including replay and a changed declaration. They skip if the development
+kit or SDK is absent. The operator chooses media and owns the display.
+An inherited pipe represents one caller for this prototype. See the
+[trust boundary](docs/adr/0007-guest-controls-and-approval.md).
+
+### Test the offline assistant
+
+Use a trusted single-file GGUF model and a local CPU build of
+`llama-completion`. The runner targets x86-64 Linux with glibc and
+Bubblewrap (`bwrap`) with unprivileged user namespaces, `--ro-bind-fd`,
+`--ro-bind-data` and `--disable-userns`. It loads the executable and
+individual CPU libraries from its directory or the system library paths.
+Set `FISSION_LLAMA` to its absolute path or put it on `PATH`.
+
+The real-model check uses Qwen3-0.6B-Q8_0. The runner requests one token
+under a grammar, so other tokenizers may produce an incomplete answer.
+The host accepts only an entire known label and has a 15-second timeout.
+The test below runs the pipe test and a second guest under private Xvfb.
+It types a sentence twice, denies the first proposal, approves the second
+and checks the QMP-confirmed state after each decision.
+
+```sh
+export FISSION_LLAMA=/path/to/llama-completion
+FISSION_TEST_MODEL=/path/to/Qwen3-0.6B-Q8_0.gguf tests/desk-smoke.sh
+```
+
+A model once returned `pause` for “Do not pause this guest.” The desk now
+declines common negations and compound requests before inference, and
+requires explicit disposal wording for shutdown. Never generalize those
+checks into permission to act. Keep the displayed effect and separate
+approval click. See [the decision record](docs/adr/0008-offline-assistant.md).
+The regular unit suite tests model failures, pinning and cancellation
+without requiring a model or GUI.
+
+## Source map
+
+- [Ny core](code/fission.ny) owns profile selection, resource bounds and
+  legal transitions. [The entry point](code/main.ny) serializes decisions.
+- [The launcher](fission) builds one planner snapshot per session.
+  [Media](code/media.py) pins the file and selects fixed devices.
+  [The provider](code/provider.py) owns the child and its private
+  [QMP connection](code/monitor.py).
+- [Desktop packaging](code/package.py) stages the private runtime.
+  [The Linux picker](code/chooser.py) selects a file for the
+  [Ny setup window](code/desk-setup.ny). [Startup](code/startup.py)
+  checks the exact settings response.
+- [The Lambda entry](code/desk.ny) paints the [checked layout](code/desk-layout.ny).
+  [The Linux controller](code/desk.py) separates proposals from decisions.
+  [Admission transport](code/admission.py) keeps the
+  [Ny worker](code/approval.ny) private.
+- [Local inference](code/local_model.py) pins the model and runs one
+  isolated classifier. It receives no guest handle or admission object.
+- [NIL project](nil.project.nildata) names the compiler entry point.
+  Keep [the package](code/fission.nildata), [Djinn project](djinn.fission.nildata)
+  and [version](version) in sync. Keep guest data and screenshots outside Git.
 
 ## Starter provenance
 
-This repository began with a fresh history from the local
-[Execute starter at 1ed2adb](https://github.com/exec-software/exec/tree/1ed2adb1c21b08cadb926c6952a52a10a41f5294).
-The inherited [standards](.execute/djinn-hoard/standards/readme.md)
-and [agent guide](docs/agents.md) describe the shared tools. The starter's
-[own roadmap](https://github.com/exec-software/exec/blob/1ed2adb1c21b08cadb926c6952a52a10a41f5294/docs/roadmap.md)
-belongs to Djinn.
-
-This revision of Djinn can return success after a compiler error because
-its build command continues into a separate audit. Use the NIL SDK commands
-in the README for reliable exit codes. The audit command also defaults to
-the starter's filename, so keep `--config djinn.fission.nildata` in the
-command. Setup verifies the named project without creating another manifest.
-
-Keep local guest disks, snapshots, keys and debug captures out of the
-repository. Use `guests/` for local guest data and `.execute/djinn-void/`
-for disposable build output.
+Fission started from [Execute 1ed2adb](https://github.com/exec-software/exec/tree/1ed2adb1c21b08cadb926c6952a52a10a41f5294).
+The [standards](.execute/djinn-hoard/standards/readme.md) and
+[agent guide](docs/agents.md) describe the inherited tools. That revision
+of Djinn can return success after a compiler failure because its build
+command continues into a separate audit. Use the direct SDK checks above
+for reliable exit codes. Pass the project filename explicitly to audit.
+Review any integrity changes against the Git diff.

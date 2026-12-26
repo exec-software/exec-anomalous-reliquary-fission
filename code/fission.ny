@@ -2,12 +2,119 @@
 # SPDX-License-Identifier: MIT
 
 module fission
+import nil.std.core
 
-# The host status is safe to query before a VM backend is connected.
 pub fn host_status() -> text
-  return "VM hosting is unavailable in this build."
+  return "Fission supports local, disposable x86-64 sessions. Use fission status to check the Linux host."
 end fn
 
-test "the scaffold reports that hosting is unavailable"
-  assert.equal(host_status(), "VM hosting is unavailable in this build.")
+# The provider identifies media through an open descriptor. A package or
+# guest cannot choose a host path, a driver or a list of QEMU flags.
+pub struct launch_plan
+  profile: text
+  memory_mib: i64
+  cpus: i64
+  accelerator: text
+end struct
+
+fn resource(request: text, fallback: i64) -> i64
+  if request == "auto" then return fallback end if
+  let amount = Convert.try_to_i64(request).unwrap_or(-1)
+  if Convert.i64_to_text(amount) != request then return -1 end if
+  return amount
+end fn
+
+pub fn plan_launch(media: text, memory: text, cores: text, requested: text,
+                   kvm_available: bool) -> Result<launch_plan, text>
+  let mut profile = "iso"
+  let mut default_memory: i64 = 512
+  let mut default_cores: i64 = 1
+  if media == "raw" then
+    profile = "anomalous"
+    default_memory = 256
+  else if media == "qcow2" then
+    profile = "lambda"
+    default_memory = 2048
+    default_cores = 2
+  else if media != "iso" then
+    return Result.Error("Unsupported boot medium.")
+  end if
+  let ram = resource(memory, default_memory)
+  let cpus = resource(cores, default_cores)
+  if ram < 64 or ram > 4096 then
+    return Result.Error("Memory must be a whole number from 64 to 4096 MiB.")
+  end if
+  if cpus < 1 or cpus > 4 then
+    return Result.Error("Choose between 1 and 4 virtual CPUs.")
+  end if
+  let mut accelerator = requested
+  if accelerator == "auto" then
+    accelerator = if kvm_available then "kvm" else "tcg" end if
+  end if
+  if accelerator == "kvm" and not kvm_available then
+    return Result.Error("KVM is unavailable. Choose tcg for software emulation.")
+  end if
+  if accelerator != "kvm" and accelerator != "tcg" then
+    return Result.Error("Choose auto, kvm or tcg for acceleration.")
+  end if
+  return Result.Ok(launch_plan {
+    profile: profile, memory_mib: ram, cpus: cpus, accelerator: accelerator
+  })
+end fn
+
+# This predicts the next allowed state. Only a new observation from the
+# provider can confirm it. Machine state conveys no caller authority.
+pub fn next_state(observed: text, action: text) -> Result<text, text>
+  if observed == "prelaunch" and action == "start" then return Result.Ok("running") end if
+  if observed != "running" and observed != "paused" then
+    return Result.Error("The session is outside a controllable state.")
+  end if
+  if action == "status" or action == "screen" then return Result.Ok(observed) end if
+  if action == "shutdown" then return Result.Ok("stopped") end if
+  if observed == "running" and action == "pause" then return Result.Ok("paused") end if
+  if observed == "paused" and action == "resume" then return Result.Ok("running") end if
+  return Result.Error("That command is unavailable while the guest is " + observed + ".")
+end fn
+
+test "choose media profiles and provide a software fallback"
+  let raw = plan_launch("raw", "auto", "auto", "auto", false).unwrap()
+  assert.equal(raw.profile, "anomalous")
+  assert.equal(raw.memory_mib, 256)
+  assert.equal(raw.accelerator, "tcg")
+  let desktop = plan_launch("qcow2", "auto", "auto", "auto", true).unwrap()
+  assert.equal(desktop.cpus, 2)
+  assert.equal(desktop.memory_mib, 2048)
+  assert.equal(desktop.profile, "lambda")
+  assert.equal(desktop.accelerator, "kvm")
+  let disc = plan_launch("iso", "1024", "4", "tcg", true).unwrap()
+  assert.equal(disc.profile, "iso")
+  assert.equal(disc.memory_mib, 1024)
+  assert.equal(disc.cpus, 4)
+  assert.equal(disc.accelerator, "tcg")
+end test
+
+test "reject unknown formats and unavailable or excessive resources"
+  assert.true(plan_launch("path", "auto", "auto", "auto", true).is_error())
+  assert.true(plan_launch("iso", "64", "1", "kvm", false).is_error())
+  assert.true(plan_launch("iso", "64", "1", "-device", true).is_error())
+  assert.true(plan_launch("raw", "4097", "1", "auto", true).is_error())
+  assert.true(plan_launch("raw", "63", "1", "auto", true).is_error())
+  assert.true(plan_launch("raw", "256", "0", "auto", true).is_error())
+  assert.true(plan_launch("raw", "256", "5", "auto", true).is_error())
+  assert.true(plan_launch("raw", "256", "1.0", "auto", true).is_error())
+  assert.true(plan_launch("raw", "64", "4", "auto", true).is_ok())
+end test
+
+test "require a fresh state for each lifecycle operation"
+  assert.equal(next_state("prelaunch", "start").unwrap(), "running")
+  assert.equal(next_state("running", "pause").unwrap(), "paused")
+  assert.equal(next_state("paused", "status").unwrap(), "paused")
+  assert.equal(next_state("paused", "resume").unwrap(), "running")
+  assert.equal(next_state("running", "shutdown").unwrap(), "stopped")
+  assert.equal(next_state("paused", "shutdown").unwrap(), "stopped")
+  assert.true(next_state("paused", "pause").is_error())
+  assert.true(next_state("running", "resume").is_error())
+  assert.true(next_state("stopped", "start").is_error())
+  assert.true(next_state("running", "human-monitor-command").is_error())
+  assert.true(next_state("internal-error", "resume").is_error())
 end test
