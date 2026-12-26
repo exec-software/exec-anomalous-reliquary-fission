@@ -15,16 +15,24 @@
   Dimension worker consumes one approval for one guest action. Verified
   pause, status, denied resume, resume and shutdown on an Anomalous guest.
   A disconnected caller or expired shutdown left the test guest running.
+- The Ny desk accepts typed requests for four guest actions using an
+  optional offline classifier. It requires one click per action and keeps
+  approved status results in the operator window. The model never receives
+  guest state. Tested all four proposal types with Qwen3-0.6B on KVM.
+- Dimension binds each decision to a private provider incarnation and
+  verifies a state-free decision receipt before revocation. Both Lambda
+  cards are searchable in the SDK catalogue by VM and operation.
 
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
    Anomalous person and assistant sessions, revocable guest and media
-   handles, and receipts that disclose no guest state. Connect a model
-   only through that boundary.
+   handles and durable, access-controlled evidence. Use that boundary
+   before accepting requests from a connected assistant service.
 2. **Install into Lambda.** Package the two cards for the desktop catalogue.
    Host the guest console inside the application once the display provider
-   supports foreign content. Publish and pin compatible SDK revisions.
+   supports foreign content. The installed host accepts Monitor and
+   Signal today. Fission still needs a verified host registration.
 3. **Add durable guest storage.** Support explicit disk creation, clean guest
    shutdown, recovery and storage quotas. Keep disposable runs available.
 4. **Ship on Anomalous.** Replace the Linux development adapter with a native

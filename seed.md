@@ -59,13 +59,15 @@ using another layout.
 | `NIL_DISPLAY_ROOT` | `exec-nil-framework-display` | Matrix sources and `build/linux-nested.so` from `make` |
 | `NIL_DISPLAY_RUNTIME` | `exec-nil-framework-display-runtime` | Built NIL Framework with `display.v1`, `build/bin` tools and `nilstd/src` |
 
-Use the [Dimension development SDK](https://github.com/exec-software/exec-anomalous-dimension/tree/4ca4c77f8bcdeab0381916f757aea0fcf575e950)
-at `4ca4c77` on `sdk/dimension-v1-rc.1`. Both APIs are missing from
-main at `23067ac`. The flat SDK alone lacks the display intrinsics. The tested
-[NIL Display](https://github.com/exec-software/exec-nil-framework-display)
-revision was `f3a00b5` with its matching framework `2ec6407`. Use a
-[Lambda](https://github.com/exec-software/exec-lambda) development tree
-with the Linux surface, tested with `e134631`.
+The tested development revisions are
+[Dimension 2eaf386](https://github.com/exec-software/exec-anomalous-dimension/tree/2eaf386776ddf11cff404ce827a9016e7a474f15)
+from `sdk/dimension-v1-rc.1`,
+[Lambda ffa31a5](https://github.com/exec-software/exec-lambda/tree/ffa31a51ca871ee5c355c064819594ba621cf690),
+[NIL Display 1697ff2](https://github.com/exec-software/exec-nil-framework-display/tree/1697ff2e53ab53af219cad5fe81273b45546e3e0)
+and [the display runtime b13a6bd](https://github.com/exec-software/exec-nil-framework/tree/b13a6bd4abaa921a555e7d716bbb973cbb5fec9b).
+Use the display runtime's `build/bin` tools for the window. The flat SDK
+builds the planner and private worker. Dimension `4ca4c77` predates the
+session and receipt API. The desk refuses to boot with that older kit.
 
 ```sh
 ./fission desk /path/to/an/offline.img
@@ -76,8 +78,12 @@ bash code/desk-build.sh "$out"
 
 The launcher builds in a private directory and prefers the native Ny
 executable. A bundled NIL VM entry also runs with the same display provider.
-The flat SDK builds the separate admission worker. Start one worker per
-decision so interpreter allocations do not accumulate between requests.
+The build selects the appropriate presenter for Lambda's original or
+saved-layer API. Interactive startup builds only one executable. The
+standalone build produces both when native tools are available.
+
+Start one worker per decision so interpreter allocations do not accumulate
+between requests.
 The one-use grant stays inside that worker through consumption or revocation.
 Keep the issued result in one typed function scope. Wrapping the class
 inside `Option<admission_result>` failed validation on three newer NIL VMs.
@@ -108,6 +114,35 @@ kit or SDK is absent. The operator chooses media and owns the display.
 An inherited pipe represents one caller for this prototype. See the
 [trust boundary](docs/adr/0007-guest-controls-and-approval.md).
 
+### Test the offline assistant
+
+Use a trusted single-file GGUF model and a local CPU build of
+`llama-completion`. The runner targets x86-64 Linux with glibc and
+Bubblewrap (`bwrap`) with unprivileged user namespaces, `--ro-bind-fd`,
+`--ro-bind-data` and `--disable-userns`. It loads the executable and
+individual CPU libraries from its directory or the system library paths.
+Set `FISSION_LLAMA` to its absolute path or put it on `PATH`.
+
+The real-model check uses Qwen3-0.6B-Q8_0. The runner requests one token
+under a grammar, so other tokenizers may produce an incomplete answer.
+The host accepts only an entire known label and has a 15-second timeout.
+The test below runs the pipe test and a second guest under private Xvfb.
+It types a sentence twice, denies the first proposal, approves the second
+and checks the QMP-confirmed state after each decision.
+
+```sh
+export FISSION_LLAMA=/path/to/llama-completion
+FISSION_TEST_MODEL=/path/to/Qwen3-0.6B-Q8_0.gguf tests/desk-smoke.sh
+```
+
+A model once returned `pause` for “Do not pause this guest.” The desk now
+declines common negations and compound requests before inference, and
+requires explicit disposal wording for shutdown. Never generalize those
+checks into permission to act. Keep the displayed effect and separate
+approval click. See [the decision record](docs/adr/0008-offline-assistant.md).
+The regular unit suite tests model failures, pinning and cancellation
+without requiring a model or GUI.
+
 ## Source map
 
 - [Ny core](code/fission.ny) owns profile selection, resource bounds and
@@ -120,6 +155,8 @@ An inherited pipe represents one caller for this prototype. See the
   [The Linux controller](code/desk.py) separates proposals from decisions.
   [Admission transport](code/admission.py) keeps the
   [Ny worker](code/approval.ny) private.
+- [Local inference](code/local_model.py) pins the model and runs one
+  isolated classifier. It receives no guest handle or admission object.
 - [NIL project](nil.project.nildata) names the compiler entry point.
   Keep [the package](code/fission.nildata), [Djinn project](djinn.fission.nildata)
   and [version](version) in sync. Keep guest data and screenshots outside Git.

@@ -29,6 +29,8 @@ guest image or hypervisor.
 ```sh
 git clone https://github.com/exec-software/exec-anomalous-reliquary-fission.git
 cd exec-anomalous-reliquary-fission
+# For the development build while pull request 1 is open
+git switch feature/first-guest
 ./setup.sh
 "$NIL_SDK/nilbuild" run --project nil.project.nildata --sdk "$NIL_SDK"
 ```
@@ -82,7 +84,33 @@ switch themes. **Q** or closing the control window asks you to confirm
 discarding the guest. **Esc** cancels the prompt. Interrupting the launcher
 or terminating the guest console can still end a disposable session.
 
-### Review local assistant requests
+### Ask Fission with an offline model
+
+This optional input turns one short English request into a proposed guest
+action. It uses an existing local model. Fission does not download weights
+or contact a service. See [the tested setup](seed.md#test-the-offline-assistant)
+for the required runtime and sandbox.
+
+```sh
+export FISSION_LLAMA=/path/to/llama-completion
+./fission desk /path/to/live.iso --assistant /path/to/Qwen3-0.6B-Q8_0.gguf --window
+```
+
+1. Click the **Ask Fission** field or press **/**. Type a request such as
+   “Please pause this guest” and press **Enter**.
+2. Check what the model proposed, which guest it affects and what will
+   happen. The model can misunderstand a request. Press **Esc** or click
+   **Deny** if the proposal is wrong.
+3. Click **Allow once** to perform that one action. A proposal expires
+   after 30 seconds. A shutdown immediately discards the session.
+
+The four actions are pause, resume, status and shutdown. Status appears
+only in your window. The classifier receives your words and fixed examples.
+It has no access to the console, guest disk, status or controls. **Esc**
+also cancels a pending model run. The text field currently supports up to
+96 characters using Latin letters, digits, spaces and basic punctuation.
+
+### Review requests from another local program
 
 Requests are off by default. A trusted local harness can open
 `./fission --json desk IMAGE --requests` with an anonymous stdin pipe.
@@ -101,9 +129,9 @@ the outstanding request and keeps the operator window open.
 | `{"event":"completed","action":"status","state":"paused"}` | The operator approved sharing the current state. |
 | `{"event":"denied"}` | The request was refused without sharing state. |
 
-This is a local integration channel for testing assistant proposals. No
-model is connected. Fission distinguishes the pipe from the operator's
-display but cannot authenticate a person or model through Anomalous yet.
+Choose either `--requests` or `--assistant`. Both are off by default.
+Fission distinguishes the local caller from the operator but cannot yet
+authenticate a person or model through Anomalous.
 Keep the display, launcher and media selection under operator control.
 Never connect an untrusted caller to the unrestricted `run` command.
 
