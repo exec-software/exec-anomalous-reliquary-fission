@@ -11,6 +11,8 @@ software emulation. The optional Ny desktop uses the
 [Dimension application](code/fission.nildata) to lay out Lambda controls
 and check one-use approvals for a single guest.
 
+[Support Execute Software on Ko-fi](https://ko-fi.com/execsoftware)
+
 ## Open a virtual machine
 
 On an x86-64 Linux desktop, launch **Fission** from an unpacked
@@ -255,4 +257,4 @@ the current limits. See the [roadmap](docs/roadmap.md) for release work.
 
 ## Project information
 
-[Development notes](seed.md) · [Execute standards](.execute/djinn-hoard/standards/readme.md) · [MIT License](license) · [Notices](notice.md)
+[Development notes](seed.md) · [Execute standards](.execute/djinn-hoard/standards/readme.md) · [Contributors](contributors.md) · [MIT License](license) · [Notices](notice.md)
