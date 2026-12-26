@@ -13,6 +13,8 @@ import lambda.linux.display
 import nildisplay
 import fission_layout
 import fission_present
+import fission_widgets
+import fission_setup
 
 # The private snapshot contains fixed display fields. A response names the
 # revision actually on screen, never a path, caller, guest or capability.
@@ -42,56 +44,11 @@ fn snapshot(parts: vec<text>) -> panel
   }
 end fn
 
-struct canvas
-  page: Scene
-  words: vec<text>
-  hover: text
-end struct
-
 struct composer
   editing: bool
   draft: text
   submitted: text
 end struct
-
-fn label(c: canvas, x: i32, y: i32, value: text, size: i32, role: i32)
-  let handle = vec_length(c.words)
-  let _ = vec_push(c.words, value)
-  c.page = text_at(c.page, depth_surface, role, x, y, handle, value.len(), size)
-end fn
-
-fn stroke(c: canvas, x: i32, y: i32, x2: i32, y2: i32, role: i32)
-  c.page = line(c.page, depth_surface, role, x, y, x2, y2, false)
-end fn
-
-fn lozenge(c: canvas, x: i32, y: i32, role: i32)
-  stroke(c, x, y - 45, x + 61, y, role)
-  stroke(c, x + 61, y, x, y + 45, role)
-  stroke(c, x, y + 45, x - 61, y, role)
-  stroke(c, x - 61, y, x, y - 45, role)
-end fn
-
-# Three planes of the disposable machine. Lift the live plane while running.
-fn machine(c: canvas, running: bool)
-  let raised = if running then 310 else 330 end if
-  c.page = corner_marks(c.page, depth_surface, role_line, 43, 228, 173, 258, 10)
-  lozenge(c, 129, 398, role_ink)
-  lozenge(c, 129, 388, role_ink)
-  lozenge(c, 129, 359, role_line)
-  c.page = line(c.page, depth_surface, role_line, 68, raised, 68, 392, true)
-  c.page = line(c.page, depth_surface, role_line, 190, raised, 190, 392, true)
-  c.page = line(c.page, depth_surface, role_line, 129, raised + 45, 129, 430, true)
-  lozenge(c, 129, raised, role_accent)
-  lozenge(c, 129, raised + 6, role_accent)
-  if running then
-    stroke(c, 125, raised - 10, 125, raised + 10, role_accent)
-    stroke(c, 125, raised + 10, 136, raised, role_accent)
-    stroke(c, 136, raised, 125, raised - 10, role_accent)
-  else
-    c.page = fill(c.page, depth_surface, role_accent, 124, raised - 8, 3, 18)
-    c.page = fill(c.page, depth_surface, role_accent, 131, raised - 8, 3, 18)
-  end if
-end fn
 
 fn row(c: canvas, edge: i32, y: i32, name: text, value: text)
   stroke(c, 43, y, edge - 43, y, role_line)
@@ -124,25 +81,6 @@ fn guest(c: canvas, p: panel, edge: i32)
   row(c, edge, 681, "Acceleration", if p.engine == "kvm" then "KVM" else "TCG" end if)
   row(c, edge, 749, "Network", "Disconnected")
   row(c, edge, 817, "Storage", if p.profile == "iso" then "Read only" else "Temporary overlay" end if)
-end fn
-
-fn button(c: canvas, left: i32, top: i32, action: text, title: text, key: text, solid: bool)
-  let active = c.hover == action and action != ""
-  let mut ink = role_display
-  let mut border = if active then role_display else role_line end if
-  if action == "" then ink = role_ink_dim end if
-  if solid and action != "" then
-    ink = role_field
-    border = if active then role_accent else role_display end if
-    c.page = fill(c.page, depth_surface, border, left, top, 192, 76)
-  else
-    stroke(c, left, top, left + 192, top, border)
-    stroke(c, left, top + 76, left + 192, top + 76, border)
-    stroke(c, left, top, left, top + 76, border)
-    stroke(c, left + 192, top, left + 192, top + 76, border)
-  end if
-  label(c, left + 16, top + 25, title, text_label, ink)
-  label(c, left + 154, top + 28, key, text_ambient, ink)
 end fn
 
 fn operation(p: panel) -> text
@@ -260,21 +198,7 @@ fn controls(c: canvas, p: panel, edge: i32, entry: composer)
 end fn
 
 fn paint(output: i64, p: panel, edge: i32, dark: bool, hover: text, entry: composer) -> text
-  let c = canvas { page: new_scene(1000, 1000), words: vec_new<text>(), hover: hover }
-  c.page = fill(c.page, depth_surface, role_field, 0, 0, 1000, 1000)
-  stroke(c, 0, 100, 1000, 100, role_line)
-  stroke(c, edge, 100, edge, 914, role_line)
-  stroke(c, 0, 914, 1000, 914, role_line)
-  c.page = fill(c.page, depth_surface, role_display, 43, 31, 5, 37)
-  c.page = fill(c.page, depth_surface, role_display, 51, 31, 15, 7)
-  c.page = fill(c.page, depth_surface, role_accent, 51, 46, 10, 7)
-  label(c, 80, 24, "Fission", text_reading, role_display)
-  label(c, 193, 37, "Virtual machines", text_label, role_ink)
-  let theme_ink = if hover == "theme" then role_accent else role_ink end if
-  c.page = ring(c.page, depth_surface, theme_ink, 861, 50, 10, false)
-  stroke(c, 861, 40, 861, 60, theme_ink)
-  label(c, 878, 37, if dark then "Light" else "Dark" end if, text_label, theme_ink)
-  label(c, 945, 39, "T", text_ambient, role_ink)
+  let c = desk_frame(edge, dark, hover)
   guest(c, p, edge)
   controls(c, p, edge, entry)
   label(c, 43, 945, "Guest " + p.target + "   /   Generation " + p.generation, text_label, role_ink)
@@ -337,8 +261,8 @@ fn type_key(entry: composer, key: i64, modifiers: i64) -> text
   return ""
 end fn
 
-fn run(session: i64, output: i64, edge: i32, path: text, once: bool) -> text
-  let mut dark = false
+fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dark: bool) -> text
+  let mut dark = initial_dark
   let mut last = ""
   let mut revision = ""
   let mut hover = ""
@@ -472,7 +396,15 @@ fn main() -> i32
   let mut issue = ""
   match screen
     Result.Error(why) -> issue = why
-    Result.Ok(output) -> issue = run(session, output, edge, arg(2), arg_count() == 4 and arg(3) == "--once")
+    Result.Ok(output) ->
+      let mode = if arg_count() == 4 then arg(3) else "" end if
+      if mode == "--setup" or mode == "--setup-once" then
+        issue = configure(session, output, edge, arg(2), mode == "--setup-once")
+      else if mode == "" or mode == "--once" or mode == "--dark" then
+        issue = run(session, output, edge, arg(2), mode == "--once", mode == "--dark")
+      else
+        issue = "Unknown display mode."
+      end if
   end match
   let closed = dp_close_session(session)
   if closed.is_error() then issue = closed.unwrap_error() end if

@@ -1,0 +1,215 @@
+# Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
+# SPDX-License-Identifier: MIT
+
+module fission_setup
+
+import nil.std.core
+import nil.std.collections
+import nil.std.io
+import nil.std.text
+import lambda.surface.scene
+import lambda.linux.display
+import nildisplay
+import fission_widgets
+import fission_present
+
+# These are display choices, never a media path or a grant.
+struct settings
+  profile: text
+  memory: i64
+  cores: i64
+  kvm: bool
+  file: text
+  size: text
+  hardware: bool
+  assistant: bool
+  console: bool
+  dark: bool
+end struct
+
+fn step(c: canvas, x: i32, y: i32, name: text, value: text, less: text, more: text)
+  label(c, x, y + 20, name, text_label, role_ink)
+  label(c, x + 159, y + 20, value, text_label, role_display)
+  for side in [0, 1]
+    let left = x + 310 + (side as i32) * 57
+    let action = if side == 0 then less else more end if
+    let mut ink = if c.hover == action then role_accent else role_display end if
+    if action == "" then ink = role_ink_dim end if
+    c.page = corner_marks(c.page, depth_surface, if c.hover == action and action != "" then ink else role_line end if,
+                          left, y, 46, 65, 8)
+    stroke(c, left + 16, y + 32, left + 30, y + 32, ink)
+    if side == 1 then stroke(c, left + 23, y + 21, left + 23, y + 43, ink) end if
+  end for
+end fn
+
+fn toggle(c: canvas, x: i32, y: i32, name: text, value: text, action: text, on: bool)
+  label(c, x, y + 20, name, text_label, role_ink)
+  label(c, x + 159, y + 20, value, text_label, role_display)
+  let mut ink = if on then role_accent else role_line end if
+  if c.hover == action and action != "" then ink = role_display end if
+  c.page = fill(c.page, depth_surface, ink, x + 367, y + 14, 46, 36)
+  let offset = if on then 393 else 371 end if
+  c.page = fill(c.page, depth_surface, role_field, x + offset, y + 20, 16, 24)
+end fn
+
+fn draw_setup(output: i64, p: settings, edge: i32, hover: text) -> text
+  let c = desk_frame(edge, p.dark, hover)
+  label(c, 43, 154, "BOOT IMAGE", text_ambient, role_ink)
+  machine(c, true)
+  let mut medium = "Raw disk"
+  if p.profile == "lambda" then medium = "QCOW2 disk" end if
+  if p.profile == "iso" then medium = "Boot CD" end if
+  label(c, 247, 257, medium, text_reading, role_display)
+  label(c, 247, 328, p.size + "   /   x86-64", text_label, role_ink)
+  label(c, 247, 392, "BIOS boot", text_label, role_ink)
+  label(c, 43, 532, p.file, text_label, role_display)
+  stroke(c, 43, 600, edge - 43, 600, role_line)
+  label(c, 43, 649, "The original image stays unchanged.", text_label, role_ink)
+  label(c, 43, 694, "Ending the session discards all guest changes.", text_label, role_ink)
+  button(c, 43, 779, "choose", "Change image", "O", false)
+
+  let x = edge + 43
+  label(c, x, 154, "MACHINE SETTINGS", text_ambient, role_ink)
+  label(c, x, 222, "New session", text_reading, role_display)
+  step(c, x, 318, "Memory", Convert.i64_to_text(p.memory) + " MiB",
+       if p.memory > 64 then "less" else "" end if, if p.memory < 4096 then "more" else "" end if)
+  step(c, x, 418, "Processors", Convert.i64_to_text(p.cores) + if p.cores == 1 then " vCPU" else " vCPUs" end if,
+       if p.cores > 1 then "fewer" else "" end if, if p.cores < 4 then "add" else "" end if)
+  stroke(c, x, 514, 957, 514, role_line)
+  let engine = if p.kvm then "KVM" else "TCG" end if
+  toggle(c, x, 545, "Acceleration", if p.hardware then engine else "TCG only" end if,
+         if p.hardware then "engine" else "" end if, p.kvm)
+  toggle(c, x, 645, "Guest console", if p.console then "Show window" else "Hidden" end if, "console", p.console)
+  button(c, x, 779, "start", "Start guest", "S", true)
+  button(c, x + 222, 779, "cancel", "Cancel", "ESC", false)
+  label(c, 43, 945, "Network disconnected", text_label, role_ink)
+  label(c, x, 945, if p.assistant then "Local assistant   /   Review every request" else "Assistant off" end if,
+        text_label, role_ink)
+  return present_desk(output, c.page, c.words)
+end fn
+
+fn target_at(p: settings, edge: i32, x: i32, y: i32) -> text
+  if x >= 842 and x <= 966 and y >= 16 and y <= 84 then return "theme" end if
+  let pos = x - edge - 43
+  if y >= 779 and y <= 855 then
+    if x >= 43 and x <= 235 then return "choose" end if
+    if pos >= 0 and pos <= 192 then return "start" end if
+    if pos >= 222 and pos <= 414 then return "cancel" end if
+  end if
+  let minus = pos >= 310 and pos <= 356
+  let plus = pos >= 367 and pos <= 413
+  if y >= 318 and y <= 383 then
+    if minus and p.memory > 64 then return "less" end if
+    if plus and p.memory < 4096 then return "more" end if
+  else if y >= 418 and y <= 483 then
+    if minus and p.cores > 1 then return "fewer" end if
+    if plus and p.cores < 4 then return "add" end if
+  else if pos >= 0 and pos <= 413 then
+    if y >= 545 and y <= 610 and p.hardware then return "engine" end if
+    if y >= 645 and y <= 710 then return "console" end if
+  end if
+  return ""
+end fn
+
+fn key_action(key: i64) -> text
+  if key == 27 then return "cancel" end if
+  if key == 111 then return "choose" end if
+  if key == 115 then return "start" end if
+  if key == 116 then return "theme" end if
+  if key == 109 then return "more" end if
+  if key == 110 then return "less" end if
+  if key == 99 then return "add" end if
+  if key == 120 then return "fewer" end if
+  if key == 97 then return "engine" end if
+  if key == 118 then return "console" end if
+  return ""
+end fn
+
+pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -> text
+  let read = read_text(path)
+  if read.is_error() then return read.unwrap_error() end if
+  let parts = split(read.unwrap(), "|")
+  if vec_length(parts) != 10 then return "Invalid machine settings." end if
+  let p = settings {
+    profile: vec_get(parts, 0).unwrap(), memory: Convert.try_to_i64(vec_get(parts, 1).unwrap()).unwrap_or(0),
+    cores: Convert.try_to_i64(vec_get(parts, 2).unwrap()).unwrap_or(0), kvm: vec_get(parts, 3).unwrap() == "kvm",
+    file: vec_get(parts, 4).unwrap(), size: vec_get(parts, 5).unwrap(),
+    hardware: vec_get(parts, 6).unwrap() == "1", assistant: vec_get(parts, 7).unwrap() == "1",
+    console: vec_get(parts, 8).unwrap() == "1", dark: vec_get(parts, 9).unwrap() == "1"
+  }
+  let mut hover = ""
+  let mut pressed = ""
+  let mut held: i64 = 0
+  let mut dirty = true
+  let mut suspended = false
+  while true
+    if dirty and not suspended then
+      let theme = set_theme(output, p.dark)
+      if theme != "" then return theme end if
+      let issue = draw_setup(output, p, edge, hover)
+      if issue != "" or once then return issue end if
+      dirty = false
+    end if
+    let event = dp_wait(session, 250)
+    if event.is_error() then return event.unwrap_error() end if
+    let handle = event.unwrap()
+    if handle == 0 then continue end if
+    let kind = dp_event_field(handle, "kind").unwrap_or(-1)
+    let mut action = ""
+    if kind == ND_CLOSE_REQUESTED then
+      action = "cancel"
+    else if kind == ND_SESSION_SUSPENDED or kind == ND_SESSION_RESUMED or kind == ND_OUTPUT_CHANGED then
+      if kind != ND_OUTPUT_CHANGED then suspended = kind == ND_SESSION_SUSPENDED end if
+      pressed = ""
+      held = 0
+      dirty = true
+    else if not suspended then
+      if kind == ND_POINTER_MOVED or kind == ND_POINTER_PRESSED or kind == ND_POINTER_RELEASED then
+        let x = dp_event_field(handle, "x_thousandths").unwrap_or(-1) as i32
+        let y = dp_event_field(handle, "y_thousandths").unwrap_or(-1) as i32
+        let target = target_at(p, edge, x, y)
+        if target != hover then
+          hover = target
+          dirty = true
+        end if
+        if dp_event_field(handle, "button").unwrap_or(0) == ND_BUTTON_LEFT then
+          if kind == ND_POINTER_PRESSED then pressed = target end if
+          if kind == ND_POINTER_RELEASED then
+            if pressed == target then action = target end if
+            pressed = ""
+          end if
+        end if
+      else if kind == ND_KEY_PRESSED or kind == ND_KEY_RELEASED then
+        let key = dp_event_field(handle, "keycode").unwrap_or(0)
+        if kind == ND_KEY_RELEASED then
+          if held == key then held = 0 end if
+        else if held == 0 and dp_event_field(handle, "modifiers").unwrap_or(0) % 4096 == 0 then
+          held = key
+          action = key_action(key)
+        end if
+      end if
+    end if
+    let released = dp_release_event(handle)
+    if released.is_error() then return released.unwrap_error() end if
+    if action == "start" or action == "choose" then
+      let engine = if p.kvm then "kvm" else "tcg" end if
+      let window = if p.console then "1" else "0" end if
+      let dark = if p.dark then "1" else "0" end if
+      writeln(action + " " + Convert.i64_to_text(p.memory) + " " + Convert.i64_to_text(p.cores) +
+              " " + engine + " " + window + " " + dark)
+      return ""
+    else if action == "cancel" then
+      writeln(action)
+      return ""
+    end if
+    if action == "less" and p.memory > 64 then p.memory = p.memory / 2 end if
+    if action == "more" and p.memory < 4096 then p.memory = p.memory * 2 end if
+    if action == "fewer" and p.cores > 1 then p.cores = p.cores - 1 end if
+    if action == "add" and p.cores < 4 then p.cores = p.cores + 1 end if
+    if action == "engine" and p.hardware then p.kvm = not p.kvm end if
+    if action == "console" then p.console = not p.console end if
+    if action == "theme" then p.dark = not p.dark end if
+    if action != "" then dirty = true end if
+  end while
+  return ""
+end fn

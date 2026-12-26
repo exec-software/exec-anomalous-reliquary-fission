@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 
-from admission import authorize, build_admission
+from admission import authorize
 from monitor import MonitorError
 from provider import Refused, launch
 
@@ -360,7 +360,7 @@ def control(desk, display, path, plan):
                 desk.request(lines[0] if len(lines) == 1 else b"")
 
 
-def run_desk(root, sdk, scratch, args, executable, media, plan, planner, emit):
+def run_desk(commands, scratch, args, executable, media, plan, planner, emit, dark=False):
     if not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
         raise Refused("The desktop needs a graphical display. Use run for a headless guest.")
     if args.requests and not request_pipe():
@@ -370,15 +370,11 @@ def run_desk(root, sdk, scratch, args, executable, media, plan, planner, emit):
         from local_model import LocalModel
         assistant = closing(LocalModel(args.assistant))
     with assistant as model:
-        scratch = Path(scratch).resolve()
-        bundle = scratch / "display"
-        worker = build_admission(root, sdk, scratch)
-        subprocess.run(["bash", root / "code/desk-build.sh", bundle, "--launch"],
-                       check=True, timeout=120, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
-        binary = bundle / "desk.native"
-        command = [binary] if binary.is_file() else [bundle / "desk", "--memory-mode=safe", "--"]
+        command, worker = commands
         path = scratch / "panel"
-        command.extend([bundle / "linux-nested.so", root / "code/fission.nildata", path])
+        command = [*command, path]
+        if dark:
+            command.append("--dark")
         with launch(executable, media, plan, planner, args.window) as guest:
             supervise(command, guest, worker, model, args.requests, emit, path, plan)
 

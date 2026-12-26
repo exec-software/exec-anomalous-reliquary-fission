@@ -19,6 +19,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "code"))
+# A staged prefix has an explicit runtime and contains no source project.
+RUNTIME = None if (ROOT / "nil.project.nildata").is_file() else ROOT / "runtime"
 
 from media import open_media
 from monitor import MonitorError
@@ -60,9 +62,13 @@ def build_planner(sdk, scratch):
         artifact = Path(scratch) / "fission.nil"
         shutil.copyfile(ROOT / ".execute/djinn-void/build/fission.nil", artifact)
 
+    return planner_command([sdk / "nilinterpreter", "--no-ai", "--strict-bounds", artifact, "--"])
+
+
+def planner_command(command):
     def request(*args):
         reply = subprocess.run(
-            [sdk / "nilinterpreter", "--no-ai", "--strict-bounds", artifact, "--", *args],
+            [*command, *args],
             stdin=subprocess.DEVNULL, cwd=ROOT, capture_output=True, text=True, timeout=5,
         )
         if reply.returncode == 2:
@@ -79,6 +85,11 @@ def parse_args():
     parser.add_argument("--json", action="store_true", help="write one JSON object per observation")
     commands = parser.add_subparsers(dest="mode", required=True)
     commands.add_parser("status", help="check host prerequisites without opening any disk")
+    setup = commands.add_parser("open", help="choose a local image and review settings before boot")
+    setup.add_argument("image", nargs="?", help="skip the file picker with a local image")
+    setup.add_argument("--assistant", type=Path, metavar="MODEL.gguf",
+                       help="enable offline suggestions in the guest controls")
+    setup.set_defaults(requests=False)
     for command, description in (
         ("inspect", "identify media and plan resources without starting QEMU"),
         ("desk", "open a Lambda control window for one disposable guest"),
@@ -108,7 +119,7 @@ def parse_args():
         else:
             part.add_argument("--window", action="store_true", help="show the guest in a GTK window")
     args = parser.parse_args()
-    if args.mode != "status" and any(len(n) > 16 for n in (args.memory, args.cpus)):
+    if args.mode not in ("status", "open") and any(len(n) > 16 for n in (args.memory, args.cpus)):
         parser.error("Invalid memory or CPU count.")
     if args.mode in ("run", "verify"):
         if not 0 < args.timeout <= 300 or not 0 <= getattr(args, "settle", 0) <= 300:
@@ -159,37 +170,97 @@ def interactive(session, act, emit):
     emit("exit", state="stopped")
 
 
-def main():
-    args = parse_args()
+def open_graphical(args, sdk, scratch, executable, emit):
+    from chooser import choose_image
+    from desk import run_desk
+    from startup import desktop_commands, review_machine
 
+    if not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+        raise Refused("Select a graphical session to open Fission.")
+    if not executable:
+        raise Refused("Install qemu-system-x86_64 to run a guest.")
+    image = args.image or choose_image()
+    commands = planner = None
+    while image is not None:
+        with open_media(image) as media:
+            if planner is None:
+                planner = session_planner(sdk, scratch)
+                commands = desktop_commands(ROOT, sdk, scratch, RUNTIME)
+            kvm = has_kvm()
+            suggested = planner("plan", media.kind, "auto", "auto", "auto",
+                                "available" if kvm else "unavailable")
+            choice = None
+            while True:
+                choice = review_machine(commands[0], scratch, image, media, suggested, kvm,
+                                        args.assistant is not None, choice)
+                if choice is None:
+                    return
+                if choice.action == "choose":
+                    replacement = choose_image()
+                    if replacement is None:
+                        # A dismissed picker keeps the reviewed inode and settings.
+                        continue
+                    image = replacement
+                    break
+                plan = planner("plan", media.kind, choice.memory, choice.cores, choice.engine,
+                               "available" if has_kvm() else "unavailable")
+                args.window = choice.console
+                run_desk(commands, scratch, args, executable, media, plan, planner, emit, choice.dark)
+                return
+
+
+def session_planner(sdk, scratch):
+    if RUNTIME is not None:
+        return planner_command([RUNTIME / "planner.native"])
+    return build_planner(sdk, scratch)
+
+
+def main(args):
     def emit(event, **fields):
         if args.json:
             line = json.dumps({"event": event, **fields}, separators=(",", ":"))
         else:
             line = f"{event:>10}  " + "  ".join(f"{k}={v}" for k, v in fields.items())
-        if args.mode == "desk":
+        if args.mode in ("desk", "open"):
             os.write(sys.stdout.fileno(), (line + "\n").encode("ascii"))
         else:
             print(line, flush=True)
 
     executable = shutil.which("qemu-system-x86_64")
-    sdk = sdk_path()
+    sdk = sdk_path() if RUNTIME is None else None
     kvm = has_kvm()
     if args.mode == "status":
+        if RUNTIME is not None:
+            planner = RUNTIME / "planner.native"
+            ready = planner.is_file() and os.access(planner, os.X_OK)
+            if ready:
+                ready = session_planner(None, None)("transition", "running", "pause") == {"expected": "paused"}
+            emit("host", qemu=bool(executable), nil_sdk=False, native_planner=ready, kvm=kvm)
+            return 0 if executable and ready else 1
         ready = bool(sdk and all(os.access(sdk / item, os.X_OK) for item in
                                  ("nilcompiler", "nilbuild", "nilinterpreter", "nilstd")))
         emit("host", qemu=bool(executable), nil_sdk=ready, kvm=kvm)
         return 0 if executable and ready else 1
 
+    if args.mode == "open":
+        with tempfile.TemporaryDirectory(prefix="fission-ny-") as scratch:
+            open_graphical(args, sdk, Path(scratch).resolve(), executable, emit)
+        return 0
+
     with tempfile.TemporaryDirectory(prefix="fission-ny-") as scratch, open_media(args.image) as media:
-        planner = build_planner(sdk, scratch)
+        scratch = Path(scratch).resolve()
+        planner = session_planner(sdk, scratch)
         plan = planner("plan", media.kind, args.memory, args.cpus, args.accel,
                        "available" if kvm else "unavailable")
         if args.mode == "desk":
             from desk import run_desk
+            from startup import desktop_commands
             if not executable:
                 raise Refused("Install qemu-system-x86_64 to run a guest.")
-            run_desk(ROOT, sdk, scratch, args, executable, media, plan, planner, emit)
+            if not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+                raise Refused("The desktop needs a graphical display. Use run for a headless guest.")
+            commands = desktop_commands(ROOT, sdk, scratch, RUNTIME)
+            run_desk(commands, scratch, args, executable, media, plan, planner, emit)
             return 0
         emit("plan", media=media.kind, bytes=media.size, **plan)
         if args.mode == "inspect":
@@ -234,10 +305,17 @@ if __name__ == "__main__":
     os.umask(0o077)
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGHUP, interrupted)
+    args = parse_args()
     try:
-        sys.exit(main())
+        sys.exit(main(args))
     except KeyboardInterrupt:
         sys.exit(130)
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"Fission: {exc}", file=sys.stderr)
+        if args.mode == "open" and (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+            from chooser import show_error
+            try:
+                show_error(str(exc))
+            except (RuntimeError, OSError, subprocess.SubprocessError):
+                pass
         sys.exit(1)

@@ -14,7 +14,10 @@ for tool in "$XVFB" xauth xdotool python3 qemu-system-x86_64; do
     command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }
 done
 root=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
+launcher=${FISSION_LAUNCHER:-"$root/fission"}
 work=$(mktemp -d)
+export XDG_CONFIG_HOME="$work/config" XDG_CACHE_HOME="$work/cache" XDG_DATA_HOME="$work/data"
+export GSETTINGS_BACKEND=memory GTK_A11Y=none GSK_RENDERER=cairo
 xpid=
 cleanup() {
     if [[ -n $xpid ]]; then
@@ -56,7 +59,11 @@ number=$(cat "$work/display")
 export DISPLAY=":$number"
 xauth add "$DISPLAY" . "$cookie"
 
-python3 -I -B - "$root/fission" "$image" <<'PY'
+if [[ ${FISSION_TEST_SETUP:-0} == 1 ]]; then
+    python3 -I -B "$root/tests/startup_smoke.py" "$launcher" "$image" "$work"
+fi
+
+python3 -I -B - "$launcher" "$image" <<'PY'
 import json
 import select
 import subprocess
@@ -155,7 +162,7 @@ finally:
     desk.stdout.close()
 PY
 if [[ -n ${FISSION_TEST_MODEL:-} ]]; then
-    python3 -I -B "$root/tests/assistant_smoke.py" "$root/fission" "$image" "$work"
+    python3 -I -B "$root/tests/assistant_smoke.py" "$launcher" "$image" "$work"
 fi
 if [[ $# == 0 ]]; then cmp "$work/original.img" "$image"; fi
 echo 'Fission desktop approval smoke test passed.'
