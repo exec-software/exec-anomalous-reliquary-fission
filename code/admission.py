@@ -1,0 +1,140 @@
+# Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
+# SPDX-License-Identifier: MIT
+
+"""One private Dimension worker for each attended, host-approved request."""
+
+import os
+from pathlib import Path
+import re
+import select
+import signal
+import subprocess
+import tempfile
+import time
+
+
+_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+_MAX_INT = (1 << 63) - 1
+_WORKER_MS = 3000
+
+
+def _now():
+    return time.monotonic_ns() // 1_000_000
+
+
+def _stop(process):
+    # The Dimension build also starts compiler children. A timeout must not
+    # leave them writing to the session's temporary directory.
+    if process.poll() is None:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            process.wait(timeout=0.5)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("Could not reap the admission process.") from exc
+
+
+def build_admission(root: Path, sdk: Path, scratch: Path) -> list:
+    """Build the worker with Dimension's checked application and warrant imports."""
+    root = Path(root).resolve()
+    kit = Path(os.getenv("DIMENSION_ROOT") or root.parent / "exec-anomalous-dimension").resolve()
+    if not sdk:
+        raise RuntimeError("Set NIL_SDK to the directory containing nilcompiler and nilinterpreter.")
+    sdk = Path(sdk).resolve()
+    artifact = Path(scratch).resolve() / "approval.nil"
+    with tempfile.TemporaryFile(dir=scratch) as errors:
+        build = subprocess.Popen(
+            [kit / "dimension", "build", root / "code/approval.ny", artifact, "anomalous.admission"],
+            env=dict(os.environ, NIL_SDK=str(sdk)), start_new_session=True,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors,
+        )
+        try:
+            if build.wait(timeout=90) or not artifact.is_file():
+                errors.seek(max(0, errors.tell() - 2048))
+                detail = errors.read(2048).decode(errors="replace").strip()
+                raise RuntimeError(f"Could not build the Dimension admission worker. {detail}")
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("Dimension admission build timed out.") from exc
+        finally:
+            _stop(build)
+    return [sdk / "nilinterpreter", "--no-ai", "--strict-bounds", artifact, "--",
+            root / "code/fission.nildata"]
+
+
+def _valid_subject(subject):
+    if type(subject) is not tuple or len(subject) != 5:
+        return False
+    principal, actor, session, target, generation = subject
+    return (type(actor) is str and actor in ("person", "agent")
+            and all(type(v) is str and _ID.fullmatch(v) for v in (principal, session, target))
+            and type(generation) is int and 0 < generation <= _MAX_INT)
+
+
+def _exchange(worker, line, expected, deadline):
+    # Both requests together fit in a Linux pipe. A nonblocking atomic write
+    # lets the worker fail without hanging the UI. Replies have at most 8 bytes.
+    wire = (line + "\n").encode("ascii")
+    if _now() >= deadline or os.write(worker.stdin.fileno(), wire) != len(wire):
+        raise RuntimeError("Admission request timed out or was incomplete.")
+    reply = bytearray()
+    poller = select.poll()
+    poller.register(worker.stdout, select.POLLIN)
+    while b"\n" not in reply:
+        remaining = deadline - _now()
+        if remaining <= 0 or not poller.poll(remaining):
+            raise RuntimeError("Admission worker timed out.")
+        chunk = os.read(worker.stdout.fileno(), 9 - len(reply))
+        if not chunk or len(reply) + len(chunk) > 8:
+            raise RuntimeError("Invalid admission reply.")
+        reply.extend(chunk)
+    if reply == b"denied\n":
+        return False
+    if reply != expected:
+        raise RuntimeError("Unexpected admission reply.")
+    return True
+
+
+def authorize(command, action, subject, resolve, expires) -> bool:
+    """Consume an explicit approval under the caller's serialized session lock.
+
+    resolve() returns the live attended subject, or None if approval is stale.
+    Only the immediate dispatch of this action may use a True result.
+    """
+    if (type(action) is not str or action not in ("status", "start", "pause", "resume", "shutdown")
+            or not _valid_subject(subject) or type(expires) is not int or not _now() < expires <= _MAX_INT):
+        return False
+    current = resolve()
+    if not _valid_subject(current) or current != subject or _now() >= expires:
+        return False
+
+    scope = " ".join((action, *subject[:4], str(subject[4])))
+    deadline = _now() + _WORKER_MS
+    worker = subprocess.Popen(
+        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        bufsize=0, start_new_session=True,
+    )
+    try:
+        os.set_blocking(worker.stdin.fileno(), False)
+        os.set_blocking(worker.stdout.fileno(), False)
+        now = _now()
+        allowed = False
+        if now < expires and _exchange(worker, f"issue {scope} {now} {expires}", b"issued\n", deadline):
+            live = resolve()
+            now = _now()
+            if not _valid_subject(live) or live != subject or now >= expires:
+                _exchange(worker, "revoke", b"revoked\n", deadline)
+            else:
+                # Only the trusted host can attest attendance after its live check.
+                allowed = _exchange(worker, f"consume {scope} {now} 1", b"allowed\n", deadline)
+        worker.stdin.close()
+        if worker.wait(timeout=max(0, deadline - _now()) / 1000) or os.read(worker.stdout.fileno(), 1):
+            raise RuntimeError("Admission worker did not finish cleanly.")
+        return allowed and _now() < expires
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("Admission worker did not exit on EOF.") from exc
+    finally:
+        worker.stdin.close()
+        worker.stdout.close()
+        _stop(worker)

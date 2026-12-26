@@ -94,9 +94,13 @@ class Session:
         except FileExistsError as exc:
             raise Refused("Capture already exists. Choose a new file.") from exc
 
-    def act(self, action, capture=None):
+    def act(self, action, capture=None, *, guard=None):
         before = self.state()
         expected = self.planner("transition", before, action)["expected"]
+        # Planning may wait on a subprocess. Recheck the displayed target
+        # and authorization deadline here, immediately before sending QMP.
+        if guard is not None and not guard(before):
+            raise Refused("The reviewed request is no longer current.")
         # Closed dispatch remains local even if a planner returns a bad operation.
         if action in ("start", "pause", "resume"):
             self.monitor.execute({"start": "cont", "pause": "stop", "resume": "cont"}[action])
