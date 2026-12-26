@@ -116,6 +116,7 @@ def interactive(session, act, emit):
         print("Commands: status, pause, resume, screen, shutdown. EOF discards the session.",
               file=sys.stderr)
     data = bytearray()
+    discarding = False
     while session.process.poll() is None:
         if not select.select([sys.stdin], [], [], 0.25)[0]:
             continue
@@ -126,8 +127,10 @@ def interactive(session, act, emit):
         data.extend(chunk)
         while b"\n" in data:
             line, _, data = data.partition(b"\n")
-            if len(line) > 128:
-                raise Refused("Command line too long.")
+            if discarding or len(line) > 128:
+                discarding = False
+                emit("refused", reason="Command line too long.")
+                continue
             action = line.strip().decode("ascii", errors="replace")
             if action not in ("status", "pause", "resume", "screen", "shutdown"):
                 emit("refused", reason="Expected status, pause, resume, screen or shutdown.")
@@ -140,7 +143,8 @@ def interactive(session, act, emit):
             if action == "shutdown":
                 return
         if len(data) > 128:
-            raise Refused("Command line too long.")
+            discarding = True
+            data.clear()
     if session.process.returncode:
         raise MonitorError(f"QEMU exited with status {session.process.returncode}.")
     emit("exit", state="stopped")
@@ -173,6 +177,8 @@ def main():
             return 0
         if not executable:
             raise Refused("Install qemu-system-x86_64 to run a guest.")
+        if getattr(args, "window", False) and not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+            raise Refused("No graphical display is available. Omit --window for headless mode.")
         with launch(executable, media, plan, planner, getattr(args, "window", False),
                     args.expect_event) as session:
             def act(action):

@@ -135,7 +135,9 @@ def qemu_args(
     if accel not in ("tcg", "kvm") or type(window) is not bool:
         raise ValueError("invalid accelerator or display selection")
 
+    titles = {"anomalous": "Anomalous disk", "lambda": "Lambda disk", "iso": "Boot CD"}
     args = [
+        "-name", "Fission - " + titles[profile],
         "-no-user-config", "-nodefaults", "-no-reboot", "-nic", "none", "-monitor", "none",
         "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
         "-machine", "pc,vmport=off" if profile == "lambda" else "q35",

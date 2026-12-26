@@ -12,5 +12,5 @@ Djinn's project and package model draws on Nora, Execute Software's CMake
 project layer. Djinn uses the NIL Framework (Ny, Matrix and Goblin) and
 Enigma. These are Execute Software projects.
 
-The NIL SDK and Anomalous Dimension are separate development dependencies.
+The NIL SDK, Anomalous Dimension, Python and QEMU are separate dependencies.
 This repository includes no guest operating system or VM image.

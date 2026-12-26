@@ -73,6 +73,13 @@ class GuestTests(unittest.TestCase):
         self.assertEqual(rows[6]["state"], "paused")
         self.assertEqual(rows[-1]["state"], "stopped")
 
+    def test_long_commands_are_discarded_through_the_next_newline(self):
+        commands = " " * 200 + "shutdown\n" + " " * 9000 + "shutdown\nstatus\nshutdown\n"
+        rows, _ = self.invoke("run", self.disk, "--accel", "tcg", commands=commands)
+        self.assertEqual([r["event"] for r in rows],
+                         ["plan", "start", "refused", "refused", "status", "shutdown"])
+        self.assertEqual(rows[4]["state"], "running")
+
     def test_missing_ready_event_fails_and_cleans_up(self):
         rows, error = self.invoke("verify", self.disk, "--accel", "tcg", "--timeout", "0.5",
                                   "--expect-event", "never.ready", success=False)
