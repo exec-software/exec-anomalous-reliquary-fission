@@ -33,6 +33,8 @@ object
         description is "Read the state of the guest selected by the host."
         keywords is an array
           item is "status"
+          item is "vm"
+          item is "virtual machine"
         end array
       end object
       requires is an object
@@ -56,6 +58,12 @@ object
         description is "Request changes to the guest selected by the host."
         keywords is an array
           item is "lifecycle"
+          item is "vm"
+          item is "virtual machine"
+          item is "start"
+          item is "pause"
+          item is "resume"
+          item is "shutdown"
         end array
       end object
       verbs is an array

@@ -154,5 +154,8 @@ finally:
             desk.wait()
     desk.stdout.close()
 PY
+if [[ -n ${FISSION_TEST_MODEL:-} ]]; then
+    python3 -I -B "$root/tests/assistant_smoke.py" "$root/fission" "$image" "$work"
+fi
 if [[ $# == 0 ]]; then cmp "$work/original.img" "$image"; fi
 echo 'Fission desktop approval smoke test passed.'

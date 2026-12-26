@@ -23,6 +23,24 @@ fn card_matches(view: lambda_layout, card: i32, id: text) -> bool
   return text_of(view.names, value_at(view.page.atom_type, atom)) == id
 end fn
 
+# Lambda searches card metadata. Dimension also searches the verbs and
+# headless modules, so its results are intentionally broader.
+fn catalogue_matches(pack: lambda_package) -> bool
+  let status = atom_named(pack.catalogue, pack.names, "org.anomalous.fission.status")
+  let controls = atom_named(pack.catalogue, pack.names, "org.anomalous.fission.lifecycle")
+  if status == not_found or controls == not_found then return false end if
+  for query in ["", "Fission", "vm"]
+    if vec_length(search(pack.catalogue, pack.names, query)) != 2 then return false end if
+  end for
+  let summaries = search(pack.catalogue, pack.names, "status")
+  if vec_length(summaries) != 1 or value_at(summaries, 0) != status then return false end if
+  for verb in ["start", "pause", "resume", "shutdown"]
+    let hits = search(pack.catalogue, pack.names, verb)
+    if vec_length(hits) != 1 or value_at(hits, 0) != controls then return false end if
+  end for
+  return true
+end fn
+
 # Resolve the checked default view once at startup. Painting and hit tests
 # both use the resulting edge in the display provider's 0..1000 coordinates.
 pub fn divider(source: text) -> i32
@@ -31,7 +49,7 @@ pub fn divider(source: text) -> i32
   let pack = opened.unwrap()
   let held = pack.manifest
   if package_count(held) != 1 or module_count(held) != 3 or exposure_count(held) != 2 or
-     vec_length(card_exposures(held)) != 2 or vec_length(search(pack.catalogue, pack.names, "")) != 2 or
+     vec_length(card_exposures(held)) != 2 or not catalogue_matches(pack) or
      text_of(pack.names, value_at(held.package_id, 0)) != "org.anomalous.fission" then
     return -1
   end if

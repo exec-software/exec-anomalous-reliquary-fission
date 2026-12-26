@@ -26,6 +26,7 @@ class DeskTests(unittest.TestCase):
         self.sent = []
         self.emit = Mock()
         guest = Session.__new__(Session)
+        guest.incarnation = "provider-1"
         guest.process = Mock()
         guest.process.poll.return_value = None
         guest.planner = self.plan
@@ -107,7 +108,8 @@ class DeskTests(unittest.TestCase):
         self.emit.assert_called_once()
 
     def test_changes_during_planning_block_the_monitor_command(self):
-        for change in ("time", "attendance", "pipe", "generation", "session", "target", "state"):
+        for change in ("time", "attendance", "pipe", "generation", "session", "target",
+                       "incarnation", "state"):
             with self.subTest(change=change):
                 self.live = self.connected = True
                 self.state = self.desk.state = "running"
@@ -124,6 +126,8 @@ class DeskTests(unittest.TestCase):
                         self.state = "paused"
                     elif change == "generation":
                         self.desk.generation += 1
+                    elif change == "incarnation":
+                        self.desk.guest.incarnation = "provider-2"
                     else:
                         setattr(self.desk, change, "replaced")
                     return plan
@@ -154,6 +158,77 @@ class DeskTests(unittest.TestCase):
         self.emit.assert_called_once_with("denied")
         self.assertEqual(self.sent, [])
         self.assertEqual(self.worker.call_args.args[1], "status")
+
+    def local_assistant(self):
+        model = Mock()
+        self.desk = Desk(self.desk.guest, [], False, self.emit, lambda: self.live,
+                         lambda: False, model)
+        self.desk.state = self.state
+        return model
+
+    def test_local_text_can_only_propose_and_its_result_stays_in_the_window(self):
+        model = self.local_assistant()
+        model.poll.return_value = "status"
+        self.press("ask What is the current state?")
+        model.start.assert_called_once_with(b"What is the current state?")
+        self.press("ask replace")
+        self.press("allow")
+        self.desk.poll_model()
+        self.worker.assert_not_called()
+        self.assertEqual(self.desk.review.action, "status")
+        self.assertEqual(self.desk.review.subject[1], "agent")
+        self.assertNotEqual(self.desk.review.subject[2], self.desk.subject("person")[2])
+        self.clock += 500
+        self.press("allow")
+        self.worker.assert_called_once()
+        self.assertEqual(self.desk.notice, "The guest is running.")
+        self.emit.assert_not_called()
+        model.start.assert_called_once()
+        self.assertEqual(self.sent, [])
+
+    def test_reject_negation_multiple_operations_and_unrequested_discard(self):
+        model = self.local_assistant()
+        for prompt in ("Do not pause", "never shut down", "don't pause", "pause then resume",
+                       "pause and resume", "  ", "x" * 97, "pause\nallow"):
+            self.press("ask " + prompt)
+        model.start.assert_not_called()
+        model.poll.return_value = "shutdown"
+        self.press("ask Stop for a moment")
+        self.desk.poll_model()
+        self.assertIsNone(self.desk.review)
+        self.press("ask Power off the guest")
+        self.desk.poll_model()
+        self.assertEqual(self.desk.review.action, "shutdown")
+        self.press("deny")
+        self.worker.assert_not_called()
+        self.emit.assert_not_called()
+        self.assertEqual(self.sent, [])
+
+    def test_cancel_and_target_replacement_invalidate_inference(self):
+        model = self.local_assistant()
+        model.poll.return_value = "pause"
+        self.press("ask pause")
+        self.press("deny")
+        model.cancel.assert_called_once()
+        self.desk.poll_model()
+        model.poll.assert_not_called()
+        self.press("ask pause")
+        self.desk.guest.incarnation = "different-provider"
+        self.desk.poll_model()
+        self.assertIsNone(self.desk.review)
+        self.assertIsNone(self.desk.thinking)
+        self.worker.assert_not_called()
+
+    def test_model_cannot_approve_or_open_a_terminal(self):
+        model = self.local_assistant()
+        for answer in ("reject", "error", "approve", "start", "screen", "pause\nallow", "1 allow"):
+            model.poll.return_value = answer
+            self.press("ask pause")
+            self.desk.poll_model()
+            self.assertIsNone(self.desk.review)
+            self.assertIsNone(self.desk.thinking)
+        self.assertEqual(self.sent, [])
+        self.worker.assert_not_called()
 
 
 class ChannelTests(unittest.TestCase):

@@ -6,6 +6,7 @@
 import os
 from pathlib import Path
 import re
+import secrets
 import select
 import signal
 import subprocess
@@ -40,6 +41,9 @@ def build_admission(root: Path, sdk: Path, scratch: Path) -> list:
     """Build the worker with Dimension's checked application and warrant imports."""
     root = Path(root).resolve()
     kit = Path(os.getenv("DIMENSION_ROOT") or root.parent / "exec-anomalous-dimension").resolve()
+    source = kit / "code/anomalous.admission/open.ny"
+    if not source.is_file() or "pub fn start_admission_session(" not in source.read_text():
+        raise RuntimeError("Set DIMENSION_ROOT to the Dimension SDK with admission sessions (2eaf386).")
     if not sdk:
         raise RuntimeError("Set NIL_SDK to the directory containing nilcompiler and nilinterpreter.")
     sdk = Path(sdk).resolve()
@@ -64,29 +68,31 @@ def build_admission(root: Path, sdk: Path, scratch: Path) -> list:
 
 
 def _valid_subject(subject):
-    if type(subject) is not tuple or len(subject) != 5:
+    if type(subject) is not tuple or len(subject) != 6:
         return False
-    principal, actor, session, target, generation = subject
+    principal, actor, session, target, generation, incarnation = subject
     return (type(actor) is str and actor in ("person", "agent")
-            and all(type(v) is str and _ID.fullmatch(v) for v in (principal, session, target))
+            and all(type(v) is str and _ID.fullmatch(v)
+                    for v in (principal, session, target, incarnation))
             and type(generation) is int and 0 < generation <= _MAX_INT)
 
 
 def _exchange(worker, line, expected, deadline):
     # Both requests together fit in a Linux pipe. A nonblocking atomic write
-    # lets the worker fail without hanging the UI. Replies have at most 8 bytes.
+    # lets the worker fail without hanging the UI. Accept one exact reply.
     wire = (line + "\n").encode("ascii")
     if _now() >= deadline or os.write(worker.stdin.fileno(), wire) != len(wire):
         raise RuntimeError("Admission request timed out or was incomplete.")
     reply = bytearray()
+    limit = max(len(expected), len(b"denied\n"))
     poller = select.poll()
     poller.register(worker.stdout, select.POLLIN)
     while b"\n" not in reply:
         remaining = deadline - _now()
         if remaining <= 0 or not poller.poll(remaining):
             raise RuntimeError("Admission worker timed out.")
-        chunk = os.read(worker.stdout.fileno(), 9 - len(reply))
-        if not chunk or len(reply) + len(chunk) > 8:
+        chunk = os.read(worker.stdout.fileno(), limit + 1 - len(reply))
+        if not chunk or len(reply) + len(chunk) > limit:
             raise RuntimeError("Invalid admission reply.")
         reply.extend(chunk)
     if reply == b"denied\n":
@@ -110,6 +116,9 @@ def authorize(command, action, subject, resolve, expires) -> bool:
         return False
 
     scope = " ".join((action, *subject[:4], str(subject[4])))
+    # One private session per action. The public receipt tag is unrelated
+    # to the provider incarnation, caller and selected guest.
+    tag = secrets.token_hex(16)
     deadline = _now() + _WORKER_MS
     worker = subprocess.Popen(
         command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -120,14 +129,17 @@ def authorize(command, action, subject, resolve, expires) -> bool:
         os.set_blocking(worker.stdout.fileno(), False)
         now = _now()
         allowed = False
-        if now < expires and _exchange(worker, f"issue {scope} {now} {expires}", b"issued\n", deadline):
+        issue = f"issue {scope} {now} {expires} {subject[5]} {tag}"
+        if now < expires and _exchange(worker, issue, b"issued\n", deadline):
             live = resolve()
             now = _now()
             if not _valid_subject(live) or live != subject or now >= expires:
                 _exchange(worker, "revoke", b"revoked\n", deadline)
             else:
                 # Only the trusted host can attest attendance after its live check.
-                allowed = _exchange(worker, f"consume {scope} {now} 1", b"allowed\n", deadline)
+                consume = f"consume {scope} {now} 1 {live[5]} {tag}"
+                expected = f"allowed {tag} 1\n".encode("ascii")
+                allowed = _exchange(worker, consume, expected, deadline)
         worker.stdin.close()
         if worker.wait(timeout=max(0, deadline - _now()) / 1000) or os.read(worker.stdout.fileno(), 1):
             raise RuntimeError("Admission worker did not finish cleanly.")

@@ -12,9 +12,9 @@ import nil.std.text
 import anomalous.admission
 import anomalous.warrant
 
-# Only the trusted host writes this stream. One worker owns one pending grant.
-# issue   action principal actor session target generation now expires
-# consume action principal actor session target generation now attended
+# Only the trusted host writes this stream. One worker owns one private session and one decision.
+# issue   action principal actor session target generation now expires  incarnation tag
+# consume action principal actor session target generation now attended incarnation tag
 # revoke
 # The host resolves identity, attendance and monotonic time independently.
 struct request
@@ -23,6 +23,8 @@ struct request
   now: i64
   expires: i64
   attended: bool
+  incarnation: text
+  tag: text
 end struct
 
 # Never derive approved rights from an application's own declaration.
@@ -57,9 +59,9 @@ fn number_field(raw: text) -> i64
 end fn
 
 fn parse_request(line: text, operation: text) -> Option<request>
-  if line.len() > 512 then return Option.None end if
+  if line.len() > 768 then return Option.None end if
   let words = split(line, " ")
-  if vec_length(words) != 9 then return Option.None end if
+  if vec_length(words) != 11 then return Option.None end if
   if vec_get(words, 0).unwrap() != operation then return Option.None end if
   let policy = host_rule(vec_get(words, 1).unwrap())
   if not policy.is_some() then return Option.None end if
@@ -71,6 +73,16 @@ fn parse_request(line: text, operation: text) -> Option<request>
     context_id: "fission", instance_id: "console",
     target_id: vec_get(words, 5).unwrap(), target_generation: number_field(vec_get(words, 6).unwrap())
   }
+  # The kit checks identifier syntax and tag separation. The provider's
+  # private incarnation must also be independent of every public identifier.
+  let incarnation = vec_get(words, 9).unwrap()
+  let tag = vec_get(words, 10).unwrap()
+  let revision = Convert.i64_to_text(who.target_generation)
+  if incarnation == tag or incarnation == who.principal_id or incarnation == who.session_id or
+     incarnation == who.target_id or incarnation == who.context_id or
+     incarnation == who.instance_id or incarnation == revision or tag == revision then
+    return Option.None
+  end if
   let now = number_field(vec_get(words, 7).unwrap())
   let last = number_field(vec_get(words, 8).unwrap())
   if now < 0 or last < 0 or (operation == "consume" and last > 1) then
@@ -79,7 +91,7 @@ fn parse_request(line: text, operation: text) -> Option<request>
   return Option.Some(request {
     subject: who, rule: policy.unwrap(), now: now,
     expires: if operation == "issue" then last else 0 end if,
-    attended: operation == "consume" and last == 1
+    attended: operation == "consume" and last == 1, incarnation: incarnation, tag: tag
   })
 end fn
 
@@ -90,50 +102,64 @@ fn declaration(path: text) -> text
   return from_bytes(bytes.unwrap())
 end fn
 
-fn spend(path: text, line: text, grant: admission) -> text
-  let candidate = parse_request(line, "consume")
-  if not candidate.is_some() then
-    let live = revoke_admission(grant)
-    if line == "revoke" and live then return "revoked" end if
-    return "denied"
-  end if
-  let intent = candidate.unwrap()
-  let verdict = consume_admission(grant, declaration(path), intent.subject,
-                                  intent.rule.module_id, intent.rule.verb_id,
-                                  new_object().unwrap(), intent.now, intent.attended)
-  if is_allowed(verdict) then return "allowed" end if
-  return "denied"
-end fn
-
-# Keep the class in one typed scope from issuance to its first use.
-# The only values crossing this boundary are fixed protocol replies.
+# Keep the SDK session and request private, typed and scoped to this decision.
 fn serve(path: text, line: text) -> text
   let candidate = parse_request(line, "issue")
   if not candidate.is_some() then return "denied" end if
   let ask = candidate.unwrap()
-  let issued = issue_admission(declaration(path), ask.subject, ask.rule,
-                               new_object().unwrap(), ask.now, ask.expires)
-  if not is_allowed(issued.verdict) then return "denied" end if
+  let session = start_admission_session(ask.subject, ask.incarnation, ask.tag)
+  let issued = issue_session_admission(session, declaration(path), ask.rule,
+                                       new_object().unwrap(), ask.now, ask.expires)
+  if not is_allowed(issued.verdict) or issued.tag != ask.tag or issued.sequence != 1 then
+    revoke_admission_session(session)
+    return "denied"
+  end if
   writeln("issued")
   flush()
   let response = read_line_option()
   if not response.is_some() then
-    revoke_admission(issued.grant)
+    revoke_admission_session(session)
     return ""
   end if
-  # Malformed and duplicate requests also close the pending grant.
-  return spend(path, response.unwrap(), issued.grant)
+
+  let message = response.unwrap()
+  if message == "revoke" then
+    if revoke_admission_session(session) then return "revoked" end if
+    return "denied"
+  end if
+  let next = parse_request(message, "consume")
+  if not next.is_some() or next.unwrap().tag != issued.tag then
+    revoke_admission_session(session)
+    return "denied"
+  end if
+  let intent = next.unwrap()
+  let receipt = consume_session_admission(session, issued, intent.incarnation, declaration(path),
+                                          intent.subject, intent.rule.module_id, intent.rule.verb_id,
+                                          new_object().unwrap(), intent.now, intent.attended)
+  # An authentic denial is also verifiable. Only the immediate allow result
+  # for this request can be reported, and only after the session closes.
+  let verified = check_admission_receipt(session, receipt)
+  let closed = revoke_admission_session(session)
+  let invalidated = not check_admission_receipt(session, receipt)
+  if not verified or not receipt.allowed or not closed or not invalidated or
+     receipt.tag != issued.tag or receipt.sequence != issued.sequence then
+    return "denied"
+  end if
+  return "allowed " + receipt.tag + " " + Convert.i64_to_text(receipt.sequence)
 end fn
 
 fn main() -> i32
   if arg_count() != 1 then return 2 end if
-  let path = arg(0)
-  while true
-    let input = read_line_option()
-    if not input.is_some() then return 0 end if
-    let reply = serve(path, input.unwrap())
-    if reply == "" then return 0 end if
-    writeln(reply)
+  let input = read_line_option()
+  if not input.is_some() then return 0 end if
+  let reply = serve(arg(0), input.unwrap())
+  if reply == "" then return 0 end if
+  writeln(reply)
+  flush()
+  # The owner closes stdin after the terminal reply. Never open a second
+  # session under a replayed tag, even if another line was already buffered.
+  while read_line_option().is_some()
+    writeln("denied")
     flush()
   end while
   return 0

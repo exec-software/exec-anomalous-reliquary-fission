@@ -12,6 +12,7 @@ import lambda.surface.scene
 import lambda.linux.display
 import nildisplay
 import fission_layout
+import fission_present
 
 # The private snapshot contains fixed display fields. A response names the
 # revision actually on screen, never a path, caller, guest or capability.
@@ -45,6 +46,12 @@ struct canvas
   page: Scene
   words: vec<text>
   hover: text
+end struct
+
+struct composer
+  editing: bool
+  draft: text
+  submitted: text
 end struct
 
 fn label(c: canvas, x: i32, y: i32, value: text, size: i32, role: i32)
@@ -157,10 +164,48 @@ fn consequence(action: text) -> text
   return "The guest will stop and all changes will be lost."
 end fn
 
-fn controls(c: canvas, p: panel, edge: i32)
+fn local_input(c: canvas, p: panel, x: i32, entry: composer)
+  if p.pipe == "busy" then
+    label(c, x, 607, "Reading your request", text_reading, role_display)
+    label(c, x, 677, "The guest stays under your control.", text_label, role_ink)
+    button(c, x + 222, 732, "deny", "Cancel", "ESC", false)
+    return
+  end if
+  label(c, x, 595, "Ask Fission", text_reading, role_display)
+  label(c, x, 660, "Ask to pause, resume, check status or end this session.", text_label, role_ink)
+  let mut ink = role_line
+  if entry.editing or c.hover == "edit" then ink = role_accent end if
+  let top = 718
+  stroke(c, x, top + 67, x + 301, top + 67, ink)
+  let mut visible = entry.draft
+  if visible.len() > 29 then
+    visible = "..." + substring(visible, (visible.len() - 26) as i64, 26)
+  end if
+  if entry.editing then visible = visible + "|" end if
+  if visible == "" then
+    label(c, x, top + 19, "Pause this guest", text_label, role_ink_dim)
+  else
+    label(c, x, top + 19, visible, text_label, role_display)
+  end if
+  let mut shade = role_ink
+  if c.hover == "submit" then shade = role_accent end if
+  c.page = fill(c.page, depth_surface, shade, x + 318, top, 96, 67)
+  label(c, x + 337, top + 20, "Ask", text_label, role_field)
+  label(c, x + 376, top + 23, "ENTER", text_ambient, role_field)
+  let mut note = p.notice
+  if entry.editing then
+    note = "Only your words go to the model. Esc clears the field."
+  else if note == "-" then
+    note = "Press / to type. Every action needs your approval."
+  end if
+  label(c, x, 838, note, text_label, role_ink)
+end fn
+
+fn controls(c: canvas, p: panel, edge: i32, entry: composer)
   let x = edge + 43
   let idle = p.review == "none"
-  let enabled = idle and p.state != "prelaunch"
+  let embedded = p.pipe == "local" or p.pipe == "busy"
+  let enabled = idle and p.state != "prelaunch" and p.pipe != "busy"
   let local = p.review == "end"
   label(c, x, 154, "SESSION CONTROLS", text_ambient, role_ink)
   label(c, x, 222, "Virtual machine", text_reading, role_display)
@@ -170,8 +215,19 @@ fn controls(c: canvas, p: panel, edge: i32)
   button(c, x + 222, 365, if enabled then "end" else "" end if, "End session", "Q", false)
   stroke(c, edge, 502, 1000, 502, role_line)
   let mut heading = "ASSISTANT"
+  if embedded then heading = "LOCAL ASSISTANT" end if
   if local then heading = "CONFIRM SHUTDOWN" else if not idle then heading = "ASSISTANT REQUEST" end if
-  label(c, x, 551, heading, text_ambient, role_ink)
+  if embedded and not local and not idle and entry.submitted != "" then
+    let mut request = entry.submitted
+    if request.len() > 32 then request = substring(request, 0, 29) + "..." end if
+    label(c, x, 547, "You asked   /   " + request, text_label, role_ink)
+  else
+    label(c, x, 551, heading, text_ambient, role_ink)
+  end if
+  if idle and embedded then
+    local_input(c, p, x, entry)
+    return
+  end if
   if idle then
     let mut summary = "Requests off"
     let mut detail = "Only you can control this guest."
@@ -187,16 +243,23 @@ fn controls(c: canvas, p: panel, edge: i32)
     if p.notice != "-" then label(c, x, 791, p.notice, text_label, role_ink) end if
   else
     label(c, x + 351, 547, p.seconds + " s", text_label, role_accent)
-    label(c, x, 600, question(p.review), text_reading, role_display)
-    label(c, x, 666, consequence(p.review), text_label, role_ink)
+    let mut title = question(p.review)
+    let mut effect = consequence(p.review)
+    if embedded and p.review == "status" then
+      title = "Check guest status?"
+      effect = "Show the result here. The model receives no guest data."
+    end if
+    label(c, x, 600, title, text_reading, role_display)
+    label(c, x, 666, effect, text_label, role_ink)
     button(c, x, 732, "allow", if local then "Discard" else "Allow once" end if, "", true)
     button(c, x + 222, 732, "deny", if local then "Cancel" else "Deny" end if, "ESC", false)
-    let by = if local then "Operator" else "Local request pipe" end if
+    let mut by = if local then "Operator" else "Local request pipe" end if
+    if embedded and not local then by = "Local model" end if
     label(c, x, 846, by + "   /   Guest " + p.target + "   /   Gen " + p.generation, text_label, role_ink)
   end if
 end fn
 
-fn paint(output: i64, p: panel, edge: i32, dark: bool, hover: text) -> text
+fn paint(output: i64, p: panel, edge: i32, dark: bool, hover: text, entry: composer) -> text
   let c = canvas { page: new_scene(1000, 1000), words: vec_new<text>(), hover: hover }
   c.page = fill(c.page, depth_surface, role_field, 0, 0, 1000, 1000)
   stroke(c, 0, 100, 1000, 100, role_line)
@@ -213,22 +276,63 @@ fn paint(output: i64, p: panel, edge: i32, dark: bool, hover: text) -> text
   label(c, 878, 37, if dark then "Light" else "Dark" end if, text_label, theme_ink)
   label(c, 945, 39, "T", text_ambient, role_ink)
   guest(c, p, edge)
-  controls(c, p, edge)
+  controls(c, p, edge, entry)
   label(c, 43, 945, "Guest " + p.target + "   /   Generation " + p.generation, text_label, role_ink)
   label(c, edge + 43, 945, "Fission   /   Local session", text_label, role_ink)
-  return present(output, c.page, c.words)
+  return present_desk(output, c.page, c.words)
 end fn
 
 fn hit(p: panel, edge: i32, x: i32, y: i32) -> text
   if x >= 842 and x <= 966 and y >= 16 and y <= 84 then return "theme" end if
   let first = x >= edge + 43 and x <= edge + 235
   let second = x >= edge + 265 and x <= edge + 457
+  if p.pipe == "busy" then
+    if second and y >= 732 and y <= 808 then return "deny" end if
+    return ""
+  end if
+  if p.pipe == "local" and p.review == "none" and y >= 718 and y <= 785 then
+    if x >= edge + 43 and x <= edge + 344 then return "edit" end if
+    if x >= edge + 361 and x <= edge + 457 then return "submit" end if
+  end if
   if p.review == "none" and y >= 365 and y <= 441 then
     if first then return operation(p) end if
     if second then return "end" end if
   else if p.review != "none" and y >= 732 and y <= 808 then
     if first then return "allow" end if
     if second then return "deny" end if
+  end if
+  return ""
+end fn
+
+# NIL Display v1 delivers Latin keycodes. Keep editing distinct from all
+# lifecycle shortcuts. Pressing Enter can only request a proposal.
+fn type_key(entry: composer, key: i64, modifiers: i64) -> text
+  if key == 27 then
+    entry.editing = false
+    entry.draft = ""
+  else if key == 13 then
+    return "submit"
+  else if key == 8 then
+    if entry.draft.len() > 0 then
+      entry.draft = substring(entry.draft, 0, (entry.draft.len() - 1) as i64)
+    end if
+  else if entry.draft.len() < 96 and (modifiers / 64) % 64 == 0 then
+    let shift = modifiers % 4 != 0
+    let mut ch = ""
+    if key >= 97 and key <= 122 then
+      ch = char_at("abcdefghijklmnopqrstuvwxyz", key - 97)
+      if shift then ch = char_at("ABCDEFGHIJKLMNOPQRSTUVWXYZ", key - 97) end if
+    else if key >= 48 and key <= 57 then
+      ch = char_at("0123456789", key - 48)
+      if shift and key == 49 then ch = "!" end if
+    else if key == 32 then ch = " "
+    else if key == 46 then ch = "."
+    else if key == 44 then ch = ","
+    else if key == 39 then ch = "'"
+    else if key == 45 then ch = "-"
+    else if key == 47 then ch = if shift then "?" else "/" end if
+    end if
+    entry.draft = entry.draft + ch
   end if
   return ""
 end fn
@@ -240,6 +344,7 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool) -> text
   let mut hover = ""
   let mut pressed = ""
   let mut held: i64 = 0
+  let entry = composer { editing: false, draft: "", submitted: "" }
   let mut suspended = false
   let mut dirty = true
   let mut issue = set_theme(output, dark)
@@ -254,10 +359,13 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool) -> text
     if revision != p.revision then
       pressed = ""
       hover = ""
+      entry.editing = false
+      entry.draft = ""
+      if p.pipe != "busy" and p.review == "none" then entry.submitted = "" end if
       revision = p.revision
     end if
     if not suspended and (dirty or raw != last) then
-      issue = paint(output, p, edge, dark, hover)
+      issue = paint(output, p, edge, dark, hover, entry)
       if issue != "" or once then return issue end if
       if last == "" then
         writeln("ready")
@@ -299,18 +407,35 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool) -> text
           let key = dp_event_field(handle, "keycode").unwrap_or(0)
           if kind == ND_KEY_RELEASED then
             if held == key then held = 0 end if
+          else if entry.editing then
+            action = type_key(entry, key, dp_event_field(handle, "modifiers").unwrap_or(0))
+            dirty = true
           else if held == 0 then
             held = key
             if key == 116 then action = "theme" end if
-            if key == 27 and p.review != "none" then action = "deny" end if
-            if p.review == "none" and key == 112 then action = operation(p) end if
-            if p.review == "none" and key == 113 then action = "end" end if
+            if key == 27 and (p.review != "none" or p.pipe == "busy") then action = "deny" end if
+            if p.review == "none" and p.pipe != "busy" then
+              if key == 47 and p.pipe == "local" then action = "edit" end if
+              if key == 112 then action = operation(p) end if
+              if key == 113 then action = "end" end if
+            end if
           end if
         end if
       end if
       let released = dp_release_event(handle)
       if released.is_error() then return released.unwrap_error() end if
-      if action == "theme" then
+      if action == "edit" or action == "submit" then
+        if action == "submit" and trim(entry.draft) != "" then
+          writeln(revision + " ask " + entry.draft)
+          flush()
+          entry.submitted = entry.draft
+          entry.draft = ""
+          entry.editing = false
+        else
+          entry.editing = true
+        end if
+        dirty = true
+      else if action == "theme" then
         dark = not dark
         issue = set_theme(output, dark)
         if issue != "" then return issue end if

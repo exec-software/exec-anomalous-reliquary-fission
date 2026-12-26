@@ -94,8 +94,11 @@ def parse_args():
             continue
         if command == "desk":
             part.add_argument("--window", action="store_true", help="also show the guest console")
-            part.add_argument("--requests", action="store_true",
-                              help="review individual guest requests from a local stdin pipe")
+            source = part.add_mutually_exclusive_group()
+            source.add_argument("--requests", action="store_true",
+                                help="review individual guest requests from a local stdin pipe")
+            source.add_argument("--assistant", type=Path, metavar="MODEL.gguf",
+                                help="propose an action from typed text using an offline local model")
             continue
         part.add_argument("--capture", type=Path, metavar="FILE.png", help="new PNG output path")
         part.add_argument("--expect-event", help="require this schema 1 guest serial event")

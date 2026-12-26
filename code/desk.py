@@ -3,9 +3,11 @@
 
 """Serialized Linux owner of one display, one request pipe and one QEMU child."""
 
+from contextlib import closing, nullcontext
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import re
 import secrets
 import select
 import subprocess
@@ -18,6 +20,10 @@ from provider import Refused, launch
 
 
 REVIEW_MS = 30_000
+PROPOSALS = ("status", "pause", "resume", "shutdown")
+# Small classifiers can overlook a negation or collapse a sequence. Decline
+# common examples up front. This is a usability check, never authorization.
+AMBIGUOUS = re.compile(rb"\b(?:no|not|never|dont|cannot|cancel|except|and|then|unless|instead|if)\b|n't\b", re.I)
 
 
 def now_ms():
@@ -32,15 +38,19 @@ class Review:
 
 
 class Desk:
-    def __init__(self, guest, worker, requests, emit, attended, connected):
+    def __init__(self, guest, worker, requests, emit, attended, connected, model=None):
+        if requests and model is not None:
+            raise Refused("Choose one source of assistant requests.")
         self.guest = guest
         self.worker = worker
         self.receipt = emit
         self.attended = attended
         self.connected = connected
         self.pipe = "open" if requests else "off"
+        self.model = model
+        self.thinking = None
         self.operator = f"uid.{os.getuid()}"
-        self.agent = "pipe." + secrets.token_hex(8)
+        self.agent = ("local." if model is not None else "pipe.") + secrets.token_hex(8)
         self.session = secrets.token_hex(16)
         self.target = secrets.token_hex(5).upper()
         self.generation = 1
@@ -51,7 +61,8 @@ class Desk:
 
     def subject(self, actor):
         principal = self.operator if actor == "person" else self.agent
-        return (principal, actor, self.session, self.target, self.generation)
+        return (principal, actor, actor + "." + self.session, self.target, self.generation,
+                self.guest.incarnation)
 
     def proposal(self, action, actor):
         return Review(action, self.subject(actor), now_ms() + REVIEW_MS)
@@ -70,7 +81,8 @@ class Desk:
         def resolve():
             if self.guest.process.poll() is not None or self.guest.state() != self.state:
                 return None
-            if actor == "agent" and (self.pipe != "open" or not self.connected()):
+            if actor == "agent" and self.model is None and (
+                    self.pipe != "open" or not self.connected()):
                 return None
             if not self.attended():
                 return None
@@ -108,14 +120,58 @@ class Desk:
         if self.pipe != "open" or self.review is not None:
             self.emit("denied")
             return
-        if line not in (b"pause", b"resume", b"shutdown", b"status"):
+        action = line.decode("ascii", errors="replace")
+        if action not in PROPOSALS:
             self.emit("denied")
             return
-        self.review = self.proposal(line.decode("ascii"), "agent")
+        self.review = self.proposal(action, "agent")
         self.revision += 1
 
+    def ask(self, prompt):
+        # Only a deliberate submission from the operator's window can start
+        # inference. Neither the snapshot nor private identifiers go with it.
+        if self.model is None or self.review or self.thinking or self.state not in ("paused", "running"):
+            return
+        self.revision += 1
+        self.notice = "-"
+        if (not re.fullmatch(rb"[ -~]{1,96}", prompt) or not prompt.strip()
+                or AMBIGUOUS.search(prompt)):
+            self.notice = "Ask for one action in a short, direct sentence."
+            return
+        try:
+            self.model.start(prompt)
+        except (ValueError, OSError, RuntimeError):
+            self.notice = "Unable to submit this request."
+            return
+        # Never propose destruction based on a guess about an ambiguous "stop".
+        may_discard = bool(re.search(rb"\b(?:shutdown|shut down|power off|discard|end (?:the |this )?session)\b",
+                                     prompt, re.I))
+        self.thinking = (self.subject("agent"), may_discard)
+
+    def poll_model(self):
+        if not self.thinking:
+            return
+        action = self.model.poll()
+        if action is None:
+            return
+        owner, may_discard = self.thinking
+        self.thinking = None
+        self.revision += 1
+        if owner != self.subject("agent") or self.guest.state() != self.state:
+            self.notice = "Guest changed. Ask again."
+        elif action == "reject" or (action == "shutdown" and not may_discard):
+            self.notice = "Try asking for one guest action."
+        elif action not in PROPOSALS:
+            self.notice = "No usable response from the local model."
+        else:
+            # A label opens a review. It can never issue an approval.
+            self.review = self.proposal(action, "agent")
+
     def cancel(self, notice):
-        if self.review and self.review.subject[1] == "agent":
+        if self.thinking:
+            self.model.cancel()
+            self.thinking = None
+        if self.review and self.review.subject[1] == "agent" and self.model is None:
             self.emit("denied")
         self.review = None
         self.revision += 1
@@ -140,6 +196,13 @@ class Desk:
             self.cancel("-")
             self.review = self.proposal("shutdown", "person")
             return
+        if button.startswith(b"ask "):
+            self.ask(button[4:])
+            return
+        if self.thinking:
+            if button == b"deny":
+                self.cancel("Request cancelled.")
+            return
         if self.review:
             if button == b"deny":
                 self.cancel("Request denied." if self.review.subject[1] == "agent" else "Cancelled.")
@@ -163,7 +226,9 @@ class Desk:
         if allowed:
             self.notice = {"pause": "Guest paused.", "resume": "Guest resumed.",
                            "status": "Guest status shared once.", "shutdown": "-"}[decision.action]
-        if decision.subject[1] == "agent":
+        if self.model is not None and allowed and decision.action == "status":
+            self.notice = "The guest is " + self.state + "."
+        if decision.subject[1] == "agent" and self.model is None:
             if not allowed:
                 self.emit("denied")
             elif decision.action == "status":
@@ -177,8 +242,11 @@ class Desk:
         if self.review:
             seconds = max(0, (self.review.expires - now_ms() + 999) // 1000)
             review = self.review.action if self.review.subject[1] == "agent" else "end"
+        channel = self.pipe
+        if self.model is not None:
+            channel = "busy" if self.thinking else "local"
         fields = (self.revision, plan["profile"], plan["memory_mib"], plan["cpus"],
-                  plan["accelerator"], self.state, review, seconds, self.notice, self.pipe,
+                  plan["accelerator"], self.state, review, seconds, self.notice, channel,
                   self.target, self.generation)
         return "|".join(map(str, fields))
 
@@ -186,8 +254,9 @@ class Desk:
 class Lines:
     """Bound a pipe read, including unterminated lines and discarded suffixes."""
 
-    def __init__(self, stream):
+    def __init__(self, stream, limit=64):
         self.fd = stream.fileno()
+        self.limit = limit
         self.buffer = bytearray()
         self.discard = False
 
@@ -199,9 +268,9 @@ class Lines:
         lines = []
         while b"\n" in self.buffer:
             line, _, self.buffer = self.buffer.partition(b"\n")
-            lines.append(b"" if self.discard or len(line) > 64 else bytes(line))
+            lines.append(b"" if self.discard or len(line) > self.limit else bytes(line))
             self.discard = False
-        if len(self.buffer) > 64:
+        if len(self.buffer) > self.limit:
             self.discard = True
             self.buffer.clear()
         return lines
@@ -228,7 +297,7 @@ def request_pipe():
 
 
 def control(desk, display, path, plan):
-    ui = Lines(display.stdout)
+    ui = Lines(display.stdout, limit=128)
     deadline = time.monotonic() + 15
     while True:
         remaining = deadline - time.monotonic()
@@ -262,6 +331,7 @@ def control(desk, display, path, plan):
         if now_ms() >= next_poll:
             desk.observe()
             next_poll = now_ms() + 1000
+        desk.poll_model()
         frame = desk.snapshot(plan)
         if frame != previous:
             publish(path, frame)
@@ -295,29 +365,39 @@ def run_desk(root, sdk, scratch, args, executable, media, plan, planner, emit):
         raise Refused("The desktop needs a graphical display. Use run for a headless guest.")
     if args.requests and not request_pipe():
         raise Refused("Use --requests only with an anonymous input pipe on standard input.")
-    scratch = Path(scratch).resolve()
-    bundle = scratch / "display"
-    worker = build_admission(root, sdk, scratch)
-    subprocess.run(["bash", root / "code/desk-build.sh", bundle], check=True, timeout=120,
-                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
-    binary = bundle / "desk.native"
-    command = [binary] if binary.is_file() else [bundle / "desk", "--memory-mode=safe", "--"]
-    path = scratch / "panel"
-    command.extend([bundle / "linux-nested.so", root / "code/fission.nildata", path])
-    with launch(executable, media, plan, planner, args.window) as guest:
-        desk = Desk(guest, worker, args.requests, emit,
-                    lambda: display.poll() is None, channel_open)
-        publish(path, desk.snapshot(plan))
-        display = subprocess.Popen(command, env=dict(os.environ, SDL_APP_NAME="Fission"),
-                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, bufsize=0)
-        try:
-            control(desk, display, path, plan)
-        finally:
-            display.stdout.close()
-            if display.poll() is None:
-                display.terminate()
-                try:
-                    display.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    display.kill()
-                    display.wait()
+    assistant = nullcontext()
+    if args.assistant is not None:
+        from local_model import LocalModel
+        assistant = closing(LocalModel(args.assistant))
+    with assistant as model:
+        scratch = Path(scratch).resolve()
+        bundle = scratch / "display"
+        worker = build_admission(root, sdk, scratch)
+        subprocess.run(["bash", root / "code/desk-build.sh", bundle, "--launch"],
+                       check=True, timeout=120, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        binary = bundle / "desk.native"
+        command = [binary] if binary.is_file() else [bundle / "desk", "--memory-mode=safe", "--"]
+        path = scratch / "panel"
+        command.extend([bundle / "linux-nested.so", root / "code/fission.nildata", path])
+        with launch(executable, media, plan, planner, args.window) as guest:
+            supervise(command, guest, worker, model, args.requests, emit, path, plan)
+
+
+def supervise(command, guest, worker, model, requests, emit, path, plan):
+    # The launch request authorizes startup only after the initial frame.
+    desk = Desk(guest, worker, requests, emit,
+                lambda: display.poll() is None, channel_open, model)
+    publish(path, desk.snapshot(plan))
+    display = subprocess.Popen(command, env=dict(os.environ, SDL_APP_NAME="Fission"),
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, bufsize=0)
+    try:
+        control(desk, display, path, plan)
+    finally:
+        display.stdout.close()
+        if display.poll() is None:
+            display.terminate()
+            try:
+                display.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                display.kill()
+                display.wait()

@@ -7,6 +7,7 @@ import ctypes
 import json
 import os
 import resource
+import secrets
 import signal
 import socket
 import subprocess
@@ -56,6 +57,8 @@ class SerialWitness:
 
 class Session:
     def __init__(self, process, planner, witness, scratch):
+        # Separate from the public guest label and changing state revision.
+        self.incarnation = secrets.token_hex(16)
         self.process = process
         self.planner = planner
         self.witness = witness

@@ -6,7 +6,8 @@
 set -euo pipefail
 
 fail() { printf 'Fission desktop: %s\n' "$*" >&2; exit 1; }
-[[ $# == 1 && $1 == /* ]] || fail 'Usage: bash code/desk-build.sh /absolute/empty/output-dir'
+[[ $# == 1 || ( $# == 2 && $2 == --launch ) ]] || fail 'Usage: bash code/desk-build.sh /absolute/empty/output-dir [--launch]'
+[[ $1 == /* ]] || fail 'Use an absolute output path.'
 out=$1
 [[ ! -L $out ]] || fail 'Choose a regular output directory.'
 mkdir -p -- "$out"
@@ -42,6 +43,12 @@ sources=(
 if grep -q "^import lambda.host.wiring" "$lambda/src/surface/instruments.ny"; then
     sources+=("$lambda/src/host/wiring.ny" "$lambda/src/surface/peak.ny")
 fi
+# The saved-layer extension changed the Linux presenter signature.
+if grep -q "^pub fn present(.*save_before:" "$lambda/platform/linux/display.ny"; then
+    sources+=("$code/desk-present-layers.ny")
+else
+    sources+=("$code/desk-present.ny")
+fi
 for source in "${sources[@]}"; do
     [[ -f $source ]] || fail "Missing source: $source"
 done
@@ -50,14 +57,16 @@ done
 work=$(mktemp -d "$out/.compile.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 cd -- "$work"
-"$tools/nilcompiler" --quiet -I "$code" -o "$work/desk" "${sources[@]}"
 install -m 755 "$provider" "$work/linux-nested.so"
 if [[ -x $tools/nilassembler && -x $tools/nillinker ]]; then
     "$tools/nilcompiler" --quiet --no-bundle -I "$code" -o "$work/desk.nil" "${sources[@]}"
     "$tools/nilassembler" -o "$work/desk.o" "$work/desk.nil" >/dev/null
     "$tools/nillinker" -o "$work/desk.native" "$work/desk.o" >/dev/null
     mv -- desk.native "$out/"
-else
-    printf 'Native tools unavailable. Built the bundled NIL desktop only.\n' >&2
 fi
-mv -- desk linux-nested.so "$out/"
+# During an interactive launch, build only the executable we will run.
+if [[ ${2:-} != --launch || ! -e $out/desk.native ]]; then
+    "$tools/nilcompiler" --quiet -I "$code" -o "$work/desk" "${sources[@]}"
+    mv -- desk "$out/"
+fi
+mv -- linux-nested.so "$out/"
