@@ -9,18 +9,22 @@
 - Tested the Anomalous bootstrap shell on KVM and TCG, the Debian-hosted
   Lambda Monitor desktop on KVM and Memtest86+ from a BIOS ISO on KVM.
   The three source hashes were unchanged after these runs.
-- Dimension discovers the host summary, private status query and lifecycle
-  operations. Hosted test approvals exercise the declaration without
-  dispatching guest operations.
+- Dimension projects guest status and lifecycle into a Lambda window.
+  The host summary stays headless. The optional GTK console is separate.
+- The operator can review requests from one local pipe. A private
+  Dimension worker consumes one approval for one guest action. Verified
+  pause, status, denied resume, resume and shutdown on an Anomalous guest.
+  A disconnected caller or expired shutdown left the test guest running.
 
 ## Remaining release work
 
-1. **Bind an authorized session.** Authenticate a person and an assistant
-   separately. Exercise one-use approvals against a specific live guest.
-   Prove that revocation, replay and guest replacement prevent execution.
-2. **Build the Lambda controls.** Show live status and the guest console.
-   Keep private state behind its own grant. Route both operator and
-   assistant requests through the same authorization checks.
+1. **Bind real identities.** Replace the local caller roles with trusted
+   Anomalous person and assistant sessions, revocable guest and media
+   handles, and receipts that disclose no guest state. Connect a model
+   only through that boundary.
+2. **Install into Lambda.** Package the two cards for the desktop catalogue.
+   Host the guest console inside the application once the display provider
+   supports foreign content. Publish and pin compatible SDK revisions.
 3. **Add durable guest storage.** Support explicit disk creation, clean guest
    shutdown, recovery and storage quotas. Keep disposable runs available.
 4. **Ship on Anomalous.** Replace the Linux development adapter with a native

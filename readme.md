@@ -7,9 +7,9 @@ discard the session. **Guest writes disappear when the session ends.**
 
 This pre-alpha runs on Linux. Ny chooses the machine profile and checks
 each state transition. A Python host adapter drives QEMU with KVM or
-software emulation. The [Dimension application](code/fission.nildata)
-describes controls for a future Anomalous host. Today, only the local
-operator can use the provider through the foreground launcher.
+software emulation. The optional Ny desktop uses the
+[Dimension application](code/fission.nildata) to lay out Lambda controls
+and check one-use approvals for a single guest.
 
 ## Start a guest
 
@@ -40,6 +40,49 @@ headless session. Type one command per line.
 
 Closing standard input also ends the session. Save any work you need
 elsewhere first. The launcher provides no persistent installation disk.
+
+## Manage a guest in Lambda
+
+Use the [desktop development setup](seed.md#build-the-lambda-window) on a
+Linux graphical session. The desk currently needs a development revision
+of Dimension with admission and the Lambda bridge. The terminal commands
+above still work with the flat SDK alone.
+
+```sh
+./fission desk /path/to/live.iso --window
+```
+
+The Lambda window shows the guest profile, observed state, resources and
+session controls. `--window` adds a separate GTK guest console. Omit it
+to keep just the controls. Press **P** to pause or resume and **T** to
+switch themes. **Q** or closing the control window asks you to confirm
+discarding the guest. **Esc** cancels the prompt. Interrupting the launcher
+or terminating the guest console can still end a disposable session.
+
+### Review local assistant requests
+
+Requests are off by default. A trusted local harness can open
+`./fission --json desk IMAGE --requests` with an anonymous stdin pipe.
+Keep the writer open, send one ASCII line ending in LF and wait for the
+receipt before sending another. The accepted lines are `status`, `pause`,
+`resume` and `shutdown`. The caller cannot boot a guest or select a target.
+
+Every request, including a status read, needs a new **Allow once** click.
+The question names the guest, generation and effect. **Deny**, **Esc** or
+30 seconds without approval leaves the guest alone. Disconnecting cancels
+the outstanding request and keeps the operator window open.
+
+| Example receipt | Meaning |
+| --- | --- |
+| `{"event":"completed","action":"pause"}` | QEMU confirmed the pause. |
+| `{"event":"completed","action":"status","state":"paused"}` | The operator approved sharing the current state. |
+| `{"event":"denied"}` | The request was refused without sharing state. |
+
+This is a local integration channel for testing assistant proposals. No
+model is connected. Fission distinguishes the pipe from the operator's
+display but cannot authenticate a person or model through Anomalous yet.
+Keep the display, launcher and media selection under operator control.
+Never connect an untrusted caller to the unrestricted `run` command.
 
 ## Choose media
 
@@ -81,9 +124,10 @@ the capture. Each capture requires a new filename.
 The global `--json` flag emits one JSON object per observation. A refused
 interactive command reports `refused` and leaves the session available.
 Use a trusted local terminal or test harness. Do not forward untrusted
-input to the launcher.
+input to the terminal command loop.
 
-See [development and tests](seed.md), [host design](docs/adr/0006-local-vm-provider.md)
-and [roadmap](docs/roadmap.md).
+See [development and tests](seed.md), [host design](docs/adr/0006-local-vm-provider.md),
+[approval design](docs/adr/0007-guest-controls-and-approval.md) and
+[roadmap](docs/roadmap.md).
 
 [MIT license](license) · [Notices](notice.md)

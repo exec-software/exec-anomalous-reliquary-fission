@@ -81,6 +81,7 @@ def parse_args():
     commands.add_parser("status", help="check host prerequisites without opening any disk")
     for command, description in (
         ("inspect", "identify media and plan resources without starting QEMU"),
+        ("desk", "open a Lambda control window for one disposable guest"),
         ("run", "start a foreground session, accepting commands on standard input"),
         ("verify", "start, pause, resume and discard a session"),
     ):
@@ -90,6 +91,11 @@ def parse_args():
         part.add_argument("--cpus", default="auto", metavar="N", help="1–4 virtual CPUs")
         part.add_argument("--accel", choices=("auto", "kvm", "tcg"), default="auto")
         if command == "inspect":
+            continue
+        if command == "desk":
+            part.add_argument("--window", action="store_true", help="also show the guest console")
+            part.add_argument("--requests", action="store_true",
+                              help="review individual guest requests from a local stdin pipe")
             continue
         part.add_argument("--capture", type=Path, metavar="FILE.png", help="new PNG output path")
         part.add_argument("--expect-event", help="require this schema 1 guest serial event")
@@ -155,9 +161,13 @@ def main():
 
     def emit(event, **fields):
         if args.json:
-            print(json.dumps({"event": event, **fields}, separators=(",", ":")), flush=True)
+            line = json.dumps({"event": event, **fields}, separators=(",", ":"))
         else:
-            print(f"{event:>10}  " + "  ".join(f"{k}={v}" for k, v in fields.items()), flush=True)
+            line = f"{event:>10}  " + "  ".join(f"{k}={v}" for k, v in fields.items())
+        if args.mode == "desk":
+            os.write(sys.stdout.fileno(), (line + "\n").encode("ascii"))
+        else:
+            print(line, flush=True)
 
     executable = shutil.which("qemu-system-x86_64")
     sdk = sdk_path()
@@ -172,6 +182,12 @@ def main():
         planner = build_planner(sdk, scratch)
         plan = planner("plan", media.kind, args.memory, args.cpus, args.accel,
                        "available" if kvm else "unavailable")
+        if args.mode == "desk":
+            from desk import run_desk
+            if not executable:
+                raise Refused("Install qemu-system-x86_64 to run a guest.")
+            run_desk(ROOT, sdk, scratch, args, executable, media, plan, planner, emit)
+            return 0
         emit("plan", media=media.kind, bytes=media.size, **plan)
         if args.mode == "inspect":
             return 0

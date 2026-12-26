@@ -27,6 +27,7 @@ object
     end object
     item is an object
       id is "org.anomalous.fission.status"
+      kind is "card"
       discovery is an object
         title is "Guest status"
         description is "Read the state of the guest selected by the host."
@@ -49,6 +50,7 @@ object
     end object
     item is an object
       id is "org.anomalous.fission.lifecycle"
+      kind is "card"
       discovery is an object
         title is "Guest lifecycle"
         description is "Request changes to the guest selected by the host."
@@ -86,6 +88,21 @@ object
           end array
         end object
       end array
+    end object
+  end array
+  views is an array
+    item is an object
+      id is "overview"
+      title is "Guest overview"
+      description is "Show the selected guest beside its session controls."
+      default is true
+      lattice is an object
+        arrangement is "columns"
+        modules is an array
+          item is "org.anomalous.fission.status"
+          item is "org.anomalous.fission.lifecycle"
+        end array
+      end object
     end object
   end array
 end object
