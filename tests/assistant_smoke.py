@@ -46,8 +46,17 @@ def exercise(desk, base):
         xdo("type", "--delay", "45", text)
         xdo("key", "Return")
 
+    # Change the guest revision while editing. A typed 'p' must stay in
+    # the field and must never act as a pause shortcut after an update.
+    xdo("key", "slash")
+    xdo("type", "--delay", "45", "Please ")
+    click(810, 318)
+    wait_for(desk, base, "paused", notice="Guest paused.")
+    click(810, 318)
+    wait_for(desk, base, "running", notice="Guest resumed.")
+    xdo("type", "--delay", "45", "pause this guest")
+    xdo("key", "Return")
     # A suggestion must leave QEMU running until the operator accepts it.
-    ask("Please pause this guest")
     wait_for(desk, base, "running", "pause")
     click(1091, 616)
     wait_for(desk, base, "running", notice="Request denied.")

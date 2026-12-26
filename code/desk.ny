@@ -359,8 +359,12 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool) -> text
     if revision != p.revision then
       pressed = ""
       hover = ""
-      entry.editing = false
-      entry.draft = ""
+      # A fresh observation (including a change in the separate console)
+      # must never turn a letter being typed into a lifecycle shortcut.
+      if p.pipe != "local" or p.review != "none" then
+        entry.editing = false
+        entry.draft = ""
+      end if
       if p.pipe != "busy" and p.review == "none" then entry.submitted = "" end if
       revision = p.revision
     end if
