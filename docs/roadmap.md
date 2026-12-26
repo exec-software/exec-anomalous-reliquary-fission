@@ -23,6 +23,12 @@
   verifies a state-free decision receipt before revocation. Both Lambda
   cards are searchable in the SDK catalogue by VM and operation.
 
+## Desktop packaging in progress
+
+Build the planner, admission worker and Lambda view ahead of time. Check
+the resulting Linux prefix away from any SDK. Require a separate startup
+decision after choosing a file and verify that cancellation starts no VM.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted

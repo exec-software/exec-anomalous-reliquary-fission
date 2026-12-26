@@ -1,7 +1,7 @@
 # Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
 # SPDX-License-Identifier: MIT
 
-"""Exercise the real Dimension worker over pipes without booting a guest."""
+"""Exercise the selected Dimension runtime over pipes without booting a guest."""
 
 from contextlib import contextmanager
 import os
@@ -9,8 +9,14 @@ from pathlib import Path
 import select
 import shutil
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
+from admission import authorize, build_admission
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,8 +40,38 @@ def find_sdk(kit):
         if (sdk / "nilstd").is_dir() and all(
             os.access(sdk / tool, os.X_OK) for tool in ("nilcompiler", "nilinterpreter")
         ):
-            return sdk
+            return sdk.resolve()
     raise unittest.SkipTest("Set NIL_SDK to a flat NIL SDK for the admission tests")
+
+
+class BuildTests(unittest.TestCase):
+    def test_runtime_selection_fails_closed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            scratch = Path(temp)
+            with patch.dict(os.environ, FISSION_APPROVAL_RUNTIME="auto"):
+                with self.assertRaisesRegex(RuntimeError, "vm or native"):
+                    build_admission(ROOT, None, scratch)
+            for tool in ("nilcompiler", "nilinterpreter"):
+                (scratch / tool).symlink_to(sys.executable)
+            with patch.dict(os.environ, FISSION_APPROVAL_RUNTIME="native"):
+                with self.assertRaisesRegex(RuntimeError, "nilassembler, nillinker"):
+                    build_admission(ROOT, scratch, scratch)
+
+    def test_failed_assembly_never_publishes_or_selects_an_old_worker(self):
+        with tempfile.TemporaryDirectory() as temp:
+            scratch = Path(temp)
+            sdk = scratch / "sdk"
+            sdk.mkdir()
+            for tool in ("nilcompiler", "nilinterpreter", "nilassembler", "nillinker"):
+                (sdk / tool).symlink_to("/bin/false")
+            previous = scratch / "approval.native"
+            previous.write_bytes(b"previous")
+            with patch.dict(os.environ, FISSION_APPROVAL_RUNTIME="native"), \
+                    patch("admission._compile", return_value=scratch / "approval.nil"):
+                with self.assertRaisesRegex(RuntimeError, "failed in nilassembler"):
+                    build_admission(ROOT, sdk, scratch)
+            self.assertEqual(previous.read_bytes(), b"previous")
+            self.assertEqual(set(scratch.iterdir()), {sdk, previous})
 
 
 class AdmissionTests(unittest.TestCase):
@@ -54,14 +90,9 @@ class AdmissionTests(unittest.TestCase):
         sdk = find_sdk(kit)
         temp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(temp.cleanup)
-        cls.program = Path(temp.name) / "approval.nil"
-        cls.interpreter = sdk / "nilinterpreter"
-        subprocess.run(
-            [kit / "dimension", "build", ROOT / "code/approval.ny", cls.program,
-             "anomalous.admission"],
-            env=dict(os.environ, NIL_SDK=str(sdk)), check=True, timeout=90,
-            stdout=subprocess.DEVNULL,
-        )
+        cls.scratch = Path(temp.name)
+        cls.sdk = sdk
+        cls.command = build_admission(ROOT, sdk, cls.scratch)
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -74,7 +105,7 @@ class AdmissionTests(unittest.TestCase):
     def decision(self):
         # The production host gives each decision a fresh private process.
         worker = subprocess.Popen(
-            [self.interpreter, "--no-ai", "--strict-bounds", self.program, "--", self.declaration],
+            [*self.command[:-1], self.declaration],
             cwd=self.declaration.parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0,
         )
         try:
@@ -101,6 +132,28 @@ class AdmissionTests(unittest.TestCase):
             reply.extend(chunk)
             self.assertLessEqual(len(reply), 139)
         self.assertEqual(reply, (expected + "\n").encode("ascii"), line)
+
+    def test_host_authorizes_only_the_selected_worker(self):
+        declaration = ROOT / "code/fission.nildata"
+        if os.getenv("FISSION_APPROVAL_RUNTIME", "vm") == "native":
+            executable = self.scratch / "approval.native"
+            self.assertEqual(self.command, [executable, declaration])
+            self.assertEqual(list(self.scratch.iterdir()), [executable])
+            # A standalone bundle relocates the executable and declaration together.
+            installed = self.declaration.parent / "approval"
+            shutil.copy2(executable, installed)
+            command = [installed, self.declaration]
+        else:
+            self.assertEqual(self.command, [
+                self.sdk / "nilinterpreter", "--no-ai", "--strict-bounds",
+                self.scratch / "approval.nil", "--", declaration,
+            ])
+            command = self.command
+        subject = ("tool.assistant", "agent", "session-1", "guest-7", 3, INCARNATION)
+        deadline = time.monotonic_ns() // 1_000_000 + 30_000
+        self.assertTrue(authorize(command, "pause", subject, lambda: subject, deadline))
+        observations = iter((subject, None))
+        self.assertFalse(authorize(command, "pause", subject, lambda: next(observations), deadline))
 
     def test_each_guest_action_has_one_public_receipt(self):
         for action in ("start", "status", "pause", "resume", "shutdown"):

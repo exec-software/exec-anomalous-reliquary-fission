@@ -37,20 +37,10 @@ def _stop(process):
             raise RuntimeError("Could not reap the admission process.") from exc
 
 
-def build_admission(root: Path, sdk: Path, scratch: Path) -> list:
-    """Build the worker with Dimension's checked application and warrant imports."""
-    root = Path(root).resolve()
-    kit = Path(os.getenv("DIMENSION_ROOT") or root.parent / "exec-anomalous-dimension").resolve()
-    source = kit / "code/anomalous.admission/open.ny"
-    if not source.is_file() or "pub fn start_admission_session(" not in source.read_text():
-        raise RuntimeError("Set DIMENSION_ROOT to the Dimension SDK with admission sessions (2eaf386).")
-    if not sdk:
-        raise RuntimeError("Set NIL_SDK to the directory containing nilcompiler and nilinterpreter.")
-    sdk = Path(sdk).resolve()
-    artifact = Path(scratch).resolve() / "approval.nil"
-    with tempfile.TemporaryFile(dir=scratch) as errors:
+def _build_step(command, sdk, artifact):
+    with tempfile.TemporaryFile(dir=artifact.parent) as errors:
         build = subprocess.Popen(
-            [kit / "dimension", "build", root / "code/approval.ny", artifact, "anomalous.admission"],
+            command, cwd=artifact.parent,
             env=dict(os.environ, NIL_SDK=str(sdk)), start_new_session=True,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors,
         )
@@ -58,13 +48,64 @@ def build_admission(root: Path, sdk: Path, scratch: Path) -> list:
             if build.wait(timeout=90) or not artifact.is_file():
                 errors.seek(max(0, errors.tell() - 2048))
                 detail = errors.read(2048).decode(errors="replace").strip()
-                raise RuntimeError(f"Could not build the Dimension admission worker. {detail}")
+                raise RuntimeError(f"Admission build failed in {command[0].name}. {detail}")
         except subprocess.TimeoutExpired as exc:
-            raise RuntimeError("Dimension admission build timed out.") from exc
+            raise RuntimeError(f"Admission build timed out in {command[0].name}.") from exc
         finally:
             _stop(build)
-    return [sdk / "nilinterpreter", "--no-ai", "--strict-bounds", artifact, "--",
-            root / "code/fission.nildata"]
+
+
+def _compile(root, sdk, directory):
+    kit = Path(os.getenv("DIMENSION_ROOT") or root.parent / "exec-anomalous-dimension").resolve()
+    source = kit / "code/anomalous.admission/open.ny"
+    if not source.is_file() or "pub fn check_admission_receipt(" not in source.read_text():
+        raise RuntimeError("Set DIMENSION_ROOT to a Dimension SDK with admission receipts.")
+    artifact = directory / "approval.nil"
+    _build_step([kit / "dimension", "build", root / "code/approval.ny", artifact,
+                 "anomalous.admission"], sdk, artifact)
+    return artifact
+
+
+def _tools(sdk, *, native):
+    tools = ["nilcompiler", "nilinterpreter"]
+    if native:
+        tools.extend(("nilassembler", "nillinker"))
+    if not sdk or not all(os.access(Path(sdk) / name, os.X_OK) for name in tools):
+        raise RuntimeError("Set NIL_SDK to a directory containing " + ", ".join(tools) + ".")
+    return Path(sdk).resolve()
+
+
+def build_native_admission(root: Path, sdk: Path, output: Path) -> Path:
+    """Build a Linux worker invoked as [executable, declaration], without the SDK."""
+    sdk = _tools(sdk, native=True)
+    output = Path(output).absolute()
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".approval-") as staging:
+        directory = Path(staging)
+        # Dimension's .o target is freestanding. Assemble the checked hosted
+        # program here so it links against the Linux runtime instead.
+        program = _compile(Path(root).resolve(), sdk, directory)
+        obj = directory / "approval.o"
+        executable = directory / "approval.native"
+        _build_step([sdk / "nilassembler", "-o", obj, program], sdk, obj)
+        _build_step([sdk / "nillinker", "-o", executable, obj], sdk, executable)
+        if not os.access(executable, os.X_OK):
+            raise RuntimeError("The native admission worker is not executable.")
+        return executable.replace(output)
+
+
+def build_admission(root: Path, sdk: Path, scratch: Path) -> list:
+    """Select one hosted worker. A failed native build never falls back to the VM."""
+    root = Path(root).resolve()
+    scratch = Path(scratch).resolve()
+    declaration = root / "code/fission.nildata"
+    runtime = os.getenv("FISSION_APPROVAL_RUNTIME", "vm")
+    if runtime == "native":
+        return [build_native_admission(root, sdk, scratch / "approval.native"), declaration]
+    if runtime != "vm":
+        raise RuntimeError("FISSION_APPROVAL_RUNTIME must be vm or native.")
+    sdk = _tools(sdk, native=False)
+    program = _compile(root, sdk, scratch)
+    return [sdk / "nilinterpreter", "--no-ai", "--strict-bounds", program, "--", declaration]
 
 
 def _valid_subject(subject):
