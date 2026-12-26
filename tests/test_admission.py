@@ -105,6 +105,11 @@ class AdmissionTests(unittest.TestCase):
                 self.exchange(f"consume {action} {SCOPE} 110 0", "denied")
                 self.exchange(use, "denied")
 
+    def test_eof_while_issued_exits_without_an_allow_reply(self):
+        # The registered cleanup sends EOF, checks the exit status and
+        # rejects any additional reply, just as it does for an idle worker.
+        self.exchange(ISSUE, "issued")
+
     def test_mismatches_and_expiry_spend_the_grant(self):
         for old, changed in (
             ("tool.assistant", "other"), ("agent", "person"), ("session-1", "session-2"),

@@ -105,36 +105,34 @@ fn spend(path: text, line: text, grant: admission) -> text
   return "denied"
 end fn
 
-fn request_grant(path: text, line: text) -> Option<admission_result>
+# Keep the class in one typed scope from issuance to its first use.
+# The only values crossing this boundary are fixed protocol replies.
+fn serve(path: text, line: text) -> text
   let candidate = parse_request(line, "issue")
-  if not candidate.is_some() then return Option.None end if
+  if not candidate.is_some() then return "denied" end if
   let ask = candidate.unwrap()
   let issued = issue_admission(declaration(path), ask.subject, ask.rule,
                                new_object().unwrap(), ask.now, ask.expires)
-  if not is_allowed(issued.verdict) then return Option.None end if
-  return Option.Some(issued)
+  if not is_allowed(issued.verdict) then return "denied" end if
+  writeln("issued")
+  flush()
+  let response = read_line_option()
+  if not response.is_some() then
+    revoke_admission(issued.grant)
+    return ""
+  end if
+  # Malformed and duplicate requests also close the pending grant.
+  return spend(path, response.unwrap(), issued.grant)
 end fn
 
 fn main() -> i32
   if arg_count() != 1 then return 2 end if
   let path = arg(0)
-  let mut pending: Option<admission_result> = Option.None
   while true
     let input = read_line_option()
-    if not input.is_some() then
-      if pending.is_some() then revoke_admission(pending.unwrap().grant) end if
-      return 0
-    end if
-    let line = input.unwrap()
-    let mut reply = "denied"
-    if pending.is_some() then
-      # Every attempt closes the old grant, including a malformed or duplicate request.
-      reply = spend(path, line, pending.unwrap().grant)
-      pending = Option.None
-    else
-      pending = request_grant(path, line)
-      if pending.is_some() then reply = "issued" end if
-    end if
+    if not input.is_some() then return 0 end if
+    let reply = serve(path, input.unwrap())
+    if reply == "" then return 0 end if
     writeln(reply)
     flush()
   end while

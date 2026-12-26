@@ -79,6 +79,12 @@ executable. A bundled NIL VM entry also runs with the same display provider.
 The flat SDK builds the separate admission worker. Start one worker per
 decision so interpreter allocations do not accumulate between requests.
 The one-use grant stays inside that worker through consumption or revocation.
+Keep the issued result in one typed function scope. Wrapping the class
+inside `Option<admission_result>` failed validation on three newer NIL VMs.
+The direct version passed issue, consume and replay across all 16 pairings
+of compilers and interpreters from `167ae3a`, `d4441ae`, `dfd0800` and
+`ac6f1bf`. The worker uses the interpreter for bounded file reads and
+byte conversion. Native lowering of `text.from_bytes` failed on `d4441ae`.
 
 ### Exercise a real approval
 
