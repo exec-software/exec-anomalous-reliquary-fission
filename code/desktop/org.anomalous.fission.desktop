@@ -1,0 +1,14 @@
+# Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
+# SPDX-License-Identifier: MIT
+
+[Desktop Entry]
+Type=Application
+Name=Fission
+GenericName=Virtual Machine Host
+Comment=Open a disk image in a temporary virtual machine
+Exec=fission open %f
+Icon=org.anomalous.fission
+Terminal=false
+Categories=System;Emulator;
+Keywords=Anomalous;virtual machine;virtualization;VM;QEMU;KVM;ISO;disk image;
+MimeType=application/vnd.efi.iso;application/vnd.efi.img;application/x-qemu-disk;

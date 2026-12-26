@@ -11,10 +11,39 @@ software emulation. The optional Ny desktop uses the
 [Dimension application](code/fission.nildata) to lay out Lambda controls
 and check one-use approvals for a single guest.
 
+## Open a virtual machine
+
+On an x86-64 Linux desktop, launch **Fission** from an unpacked
+[desktop build](seed.md#stage-the-linux-application) or run
+`./fission open` in a configured development checkout.
+
+1. Pick a trusted, offline BIOS image. You can also pass the file directly
+   with `fission open IMAGE`. Fission checks the file and shows the settings
+   before starting QEMU.
+2. Adjust memory, processors, hardware acceleration and the guest console.
+   **Change image** opens the picker again. Dismissing it keeps your
+   previous selection and settings. **Esc** in setup exits without a VM.
+3. Choose **Start guest**. The controls open in a Lambda window. The
+   separate guest console is on by default. Press **P** in the controls
+   to pause or resume, then **Q** and **Discard** to finish.
+
+Setup keys are **M/N** for more or less memory, **C/X** to add or remove
+a CPU, **A** for KVM or TCG when hardware acceleration is available, **V**
+for the console, **T** for the theme, **O** to change the image and **S**
+to start. The file chooser's Enter key cannot start a guest. The theme
+carries over to the controls for that session.
+
 ## Host requirements
 
-Use an x86-64 Linux host with Python 3.10+, QEMU system x86-64 with
-seccomp, and a [NIL Framework](https://github.com/exec-software/exec-nil-framework)
+Use an x86-64 Linux host with Python 3.10+ and QEMU system x86-64 with
+seccomp. The packaged desktop targets Ubuntu 24.04-class hosts with Bash,
+GTK support for QEMU, Zenity, SDL 2.26+, Pango, Cairo, GLib, libstdc++
+and a Wayland or X11 session. The package includes native Ny executables
+for the planner, approvals and display. No compiler or NIL interpreter
+is required to run it. It includes no guest images or model weights.
+
+For a source checkout, add a
+[NIL Framework](https://github.com/exec-software/exec-nil-framework)
 SDK. Set `NIL_SDK` to the directory containing `nilbuild`, `nilcompiler`,
 `nilinterpreter`, `niltest` and `nilstd`. The launcher also recognizes a
 local SDK under `.execute/djinn-runtime/nil-sdk/bin` or on `PATH`.
@@ -42,7 +71,9 @@ Fission supports local, disposable x86-64 sessions. Use fission status to check 
 ```
 
 Use `./fission --json status` to check the local SDK, QEMU executable and
-access to KVM. Software emulation remains available without KVM.
+access to KVM. In a staged build, `bin/fission --json status` runs a
+native planner check and reports `native_planner` alongside `nil_sdk=false`.
+Software emulation remains available without KVM.
 
 ## Start a guest
 
@@ -68,9 +99,9 @@ elsewhere first. The launcher provides no persistent installation disk.
 
 ## Manage a guest in Lambda
 
-Use the [desktop development setup](seed.md#build-the-lambda-window) on a
-Linux graphical session. The desk currently needs a development revision
-of Dimension with admission and the Lambda bridge. The terminal commands
+Use the [desktop development setup](seed.md#build-the-lambda-window) or
+the packaged `bin/fission`. The direct `desk` command starts the chosen
+guest immediately. Use `open` for the setup screen. The terminal commands
 above still work with the flat SDK alone.
 
 ```sh
@@ -93,6 +124,8 @@ for the required runtime and sandbox.
 
 ```sh
 export FISSION_LLAMA=/path/to/llama-completion
+./fission open --assistant /path/to/Qwen3-0.6B-Q8_0.gguf
+# Or boot a known image directly
 ./fission desk /path/to/live.iso --assistant /path/to/Qwen3-0.6B-Q8_0.gguf --window
 ```
 

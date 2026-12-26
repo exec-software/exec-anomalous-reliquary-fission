@@ -1,0 +1,142 @@
+#!/usr/bin/env -S python3 -I -B
+# Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
+# SPDX-License-Identifier: MIT
+
+"""Build a relocatable Linux prefix without touching a live installation."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "code"))
+
+from admission import build_native_admission
+
+
+def copy(source, destination, mode=0o644):
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, destination)
+    destination.chmod(mode)
+
+
+def build_planner(sdk, work, destination):
+    source = ROOT / "code"
+    program = work / "planner.nil"
+    obj = work / "planner.o"
+    for command in (
+        [sdk / "nilcompiler", "--quiet", "--no-bundle", "-I", source, "-o", program, source / "main.ny"],
+        [sdk / "nilassembler", "-o", obj, program],
+        [sdk / "nillinker", "-o", destination, obj],
+    ):
+        subprocess.run(command, cwd=work, env=dict(os.environ, NIL_STDLIB_PATH=str(sdk / "nilstd")),
+                       check=True, stdin=subprocess.DEVNULL, timeout=120)
+
+
+def build(prefix, work, sdk):
+    lib = prefix / "lib/fission"
+    runtime = lib / "runtime"
+    runtime.mkdir(parents=True)
+    build_planner(sdk, work, runtime / "planner.native")
+    build_native_admission(ROOT, sdk, runtime / "approval.native")
+    display = work / "display"
+    subprocess.run(["bash", ROOT / "code/desk-build.sh", display, "--launch"],
+                   check=True, timeout=180, stdin=subprocess.DEVNULL)
+    if not (display / "desk.native").is_file():
+        raise RuntimeError("The display SDK needs native assembly and linking support.")
+    for name in ("desk.native", "linux-nested.so"):
+        copy(display / name, runtime / name, 0o755)
+    # Do this on the staged copies only. Debug data in the provider
+    # can include absolute paths to the builder's development tree.
+    for binary in runtime.iterdir():
+        subprocess.run(["strip", "--strip-debug", binary], check=True, timeout=30)
+        binary.chmod(0o755)
+
+    # Include only the runtime host modules and the checked declaration.
+    for name in ("admission.py", "chooser.py", "desk.py", "local_model.py", "media.py",
+                 "monitor.py", "provider.py", "startup.py", "fission.nildata"):
+        copy(ROOT / "code" / name, lib / "code" / name)
+    copy(ROOT / "fission", lib / "fission", 0o755)
+    (prefix / "bin").mkdir()
+    (prefix / "bin/fission").symlink_to("../lib/fission/fission")
+    copy(ROOT / "code/desktop/Fission", prefix / "Fission", 0o755)
+    app = "org.anomalous.fission"
+    share = prefix / "share"
+    for suffix, directory in (("desktop", "applications"), ("svg", "icons/hicolor/scalable/apps")):
+        name = f"{app}.{suffix}"
+        copy(ROOT / "code/desktop" / name, share / directory / name)
+    for name in ("readme.md", "notice.md", "version"):
+        copy(ROOT / name, share / "doc/fission" / name)
+
+    licenses = share / "licenses/fission"
+    for name, source in (("Fission", ROOT / "license"), ("NIL", sdk / "LICENSE")):
+        copy(source, licenses / name)
+    for name, variable, sibling, file in (
+        ("Dimension", "DIMENSION_ROOT", "exec-anomalous-dimension", "license"),
+        ("Lambda", "LAMBDA_ROOT", "exec-lambda", "LICENSE"),
+        ("Display", "NIL_DISPLAY_ROOT", "exec-nil-framework-display", "LICENSE"),
+        ("Runtime", "NIL_DISPLAY_RUNTIME", "exec-nil-framework-display-runtime", "LICENSE"),
+    ):
+        checkout = Path(os.environ.get(variable) or ROOT.parent / sibling)
+        copy(checkout / file, licenses / name)
+
+
+def check(prefix, work):
+    # No developer tools are needed to execute any of these three Ny artifacts.
+    runtime = prefix / "lib/fission/runtime"
+    declaration = prefix / "lib/fission/code/fission.nildata"
+    env = {"PATH": os.defpath, "HOME": str(work), "SDL_VIDEODRIVER": "dummy"}
+
+    def run(name, *args, data=b""):
+        return subprocess.run([runtime / name, *args], cwd=work, env=env, input=data,
+                              stdout=subprocess.PIPE, timeout=15, check=True).stdout
+
+    plan = run("planner.native", "plan", "raw", "auto", "auto", "auto", "unavailable")
+    if json.loads(plan) != dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg"):
+        raise RuntimeError("Unexpected native planner response.")
+    if run("approval.native", declaration, data=b"invalid\n") != b"denied\n":
+        raise RuntimeError("Unexpected native approval response.")
+    # Exercise the declaration and both phases of admission without a VM.
+    for action in ("start", "status", "pause", "resume", "shutdown"):
+        subject = f"{action} operator person test-session guest 1"
+        issue = f"issue {subject} 100 200 provider-binding review-tag\n"
+        consume = f"consume {subject} 110 1 provider-binding review-tag\n"
+        reply = run("approval.native", declaration, data=(issue + consume + consume).encode("ascii"))
+        if reply != b"issued\nallowed review-tag 1\ndenied\n":
+            raise RuntimeError(f"The packaged declaration failed the {action} approval check.")
+    setup = work / "setup"
+    setup.write_text("anomalous|256|1|tcg|test.img|1.0 MiB|0|0|1|0", encoding="ascii")
+    run("desk.native", runtime / "linux-nested.so", declaration, setup, "--setup-once")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("prefix", type=Path, help="new output directory in an existing parent")
+    args = parser.parse_args()
+    if not os.getenv("NIL_SDK"):
+        parser.error("Set NIL_SDK to the flat Linux SDK with native tools.")
+    sdk = Path(os.environ["NIL_SDK"]).resolve()
+    destination = args.prefix.absolute()
+    if os.path.lexists(destination):
+        parser.error("Choose a new output directory.")
+    with tempfile.TemporaryDirectory(prefix=".fission-", dir=destination.parent) as temp:
+        work = Path(temp)
+        prefix = work / "prefix"
+        build(prefix, work, sdk)
+        check(prefix, work)
+        if os.path.lexists(destination):
+            raise RuntimeError("The output path is now in use.")
+        prefix.rename(destination)
+    print(f"Fission is ready in {destination}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        sys.exit(f"Fission packaging failed: {exc}")

@@ -1,0 +1,12 @@
+<!-- Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
+     SPDX-License-Identifier: MIT -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <title>Fission</title>
+  <rect x="5" y="5" width="118" height="118" rx="27" fill="#161615"/>
+  <rect x="6" y="6" width="116" height="116" rx="26" fill="none" stroke="#3a3834" stroke-width="2"/>
+  <path fill="#cfcbc2" d="M20 78 61 101Q64 103 67 101L108 78V84Q108 87 105 89L67 110Q64 112 61 110L23 89Q20 87 20 84Z"/>
+  <path fill="#f2eee6" d="M20 61 61 84Q64 86 67 84L108 61V67Q108 70 105 72L67 93Q64 95 61 93L23 72Q20 70 20 67Z"/>
+  <path fill="#d64b1f" d="M20 45H108V51Q108 54 105 56L67 77Q64 79 61 77L23 56Q20 54 20 51Z"/>
+  <path fill="#e56a2b" d="M61 20Q64 18 67 20L106 42Q110 45 106 48L67 70Q64 72 61 70L22 48Q18 45 22 42Z"/>
+  <path fill="#161615" d="M57 34Q57 32 59 33L79 44Q81 45 79 46L59 57Q57 58 57 56Z"/>
+</svg>

@@ -13,7 +13,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LAUNCHER = ROOT / "fission"
+LAUNCHER = Path(os.environ.get("FISSION_LAUNCHER", ROOT / "fission")).resolve()
 
 
 class GuestTests(unittest.TestCase):
@@ -23,7 +23,8 @@ class GuestTests(unittest.TestCase):
             if not shutil.which(tool):
                 raise unittest.SkipTest(f"Missing {tool}")
         status = subprocess.run([LAUNCHER, "--json", "status"], capture_output=True, check=False)
-        if not json.loads(status.stdout)["nil_sdk"]:
+        fields = json.loads(status.stdout)
+        if not (fields["nil_sdk"] or fields.get("native_planner")):
             raise unittest.SkipTest("Set NIL_SDK to run the real guest tests")
 
     def setUp(self):

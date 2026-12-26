@@ -60,9 +60,9 @@ using another layout.
 | `NIL_DISPLAY_RUNTIME` | `exec-nil-framework-display-runtime` | Built NIL Framework with `display.v1`, `build/bin` tools and `nilstd/src` |
 
 The tested development revisions are
-[Dimension 2eaf386](https://github.com/exec-software/exec-anomalous-dimension/tree/2eaf386776ddf11cff404ce827a9016e7a474f15)
+[Dimension 86a07cd](https://github.com/exec-software/exec-anomalous-dimension/tree/86a07cda8624e04c077ce4fc91eaa06529493a61)
 from `sdk/dimension-v1-rc.1`,
-[Lambda ffa31a5](https://github.com/exec-software/exec-lambda/tree/ffa31a51ca871ee5c355c064819594ba621cf690),
+[Lambda c6ee778](https://github.com/exec-software/exec-lambda/tree/c6ee7786690390bcf22a93077cc0bc7623dc1ece),
 [NIL Display 1697ff2](https://github.com/exec-software/exec-nil-framework-display/tree/1697ff2e53ab53af219cad5fe81273b45546e3e0)
 and [the display runtime b13a6bd](https://github.com/exec-software/exec-nil-framework/tree/b13a6bd4abaa921a555e7d716bbb973cbb5fec9b).
 Use the display runtime's `build/bin` tools for the window. The flat SDK
@@ -89,8 +89,54 @@ Keep the issued result in one typed function scope. Wrapping the class
 inside `Option<admission_result>` failed validation on three newer NIL VMs.
 The direct version passed issue, consume and replay across all 16 pairings
 of compilers and interpreters from `167ae3a`, `d4441ae`, `dfd0800` and
-`ac6f1bf`. The worker uses the interpreter for bounded file reads and
-byte conversion. Native lowering of `text.from_bytes` failed on `d4441ae`.
+`ac6f1bf`. Native lowering of `text.from_bytes` failed on `d4441ae`.
+[NIL 0153d1e](https://github.com/exec-software/exec-nil-framework/tree/0153d1e4824ec63dc4d815d664af9007b5bd308c)
+can assemble and link the bounded reader and the admission worker. Set
+`FISSION_APPROVAL_RUNTIME=native` for that source build. The compatibility
+default is `vm`. A failed native build stops the launch.
+
+## Stage the Linux application
+
+Use the four display and Dimension trees above and a flat native SDK
+with `nilstd`, `LICENSE`, the compiler, assembler, linker and interpreter.
+Add GNU binutils for `strip`. Give the builder a new directory under an
+existing parent. It creates a temporary sibling, compiles the three Ny
+programs, copies the local display provider and Linux adapter, then runs
+the planner, setup display and five issue, consume and replay checks.
+Only a complete build moves into place.
+
+```sh
+out=$(mktemp -d)
+./code/package.py "$out/Fission"
+"$out/Fission/bin/fission" --json status
+"$out/Fission/Fission"                 # GTK picker and Ny setup
+"$out/Fission/bin/fission" open /path/to/image.iso
+```
+
+Keep this directory together when moving it. The top-level launcher
+resolves its own location. The desktop entry under `share/applications`
+expects the prefix's `bin` on `PATH` and `share` in the desktop data
+search path. No menu, MIME default, autostart entry or live Lambda
+installation is modified. The package retains system dependencies listed
+in the [host requirements](readme.md#host-requirements). Install Zenity
+for the file picker and graphical errors. A supplied image skips the
+picker and still requires setup confirmation.
+
+Run `tests/package-smoke.sh` with `desktop-file-validate` and the display
+test tools below. It stages and moves the prefix to a path containing a
+space, clears the SDK overrides, restricts `PATH` to system tools and runs
+the real session tests. Set `FISSION_TEST_MODEL` and `FISSION_LLAMA` as
+below to include offline inference. The setup test checks for the absence
+of QEMU before confirmation and verifies the selected resources after
+startup. The startup display can replace its first X window. Resolve the
+visible window again before sending input.
+
+The [launch decision](docs/adr/0009-linux-desktop-launch.md) covers the
+desktop entry and image selection. The host keeps the reviewed file
+descriptor through setup and launch. A replacement filename gets new
+defaults and a new review. Dismissing **Change image** preserves the
+original descriptor, machine settings and theme. A file can still be
+modified in place by another writer. Use offline images.
 
 ### Exercise a real approval
 
@@ -102,6 +148,7 @@ a fresh status after each decision, shutdown and base disk integrity.
 
 ```sh
 tests/desk-smoke.sh
+FISSION_TEST_SETUP=1 tests/desk-smoke.sh
 # Or use a trusted offline image in place of the fixture.
 tests/desk-smoke.sh /path/to/an/offline.img
 ```
@@ -151,6 +198,10 @@ without requiring a model or GUI.
   [Media](code/media.py) pins the file and selects fixed devices.
   [The provider](code/provider.py) owns the child and its private
   [QMP connection](code/monitor.py).
+- [Desktop packaging](code/package.py) stages the private runtime.
+  [The Linux picker](code/chooser.py) selects a file for the
+  [Ny setup window](code/desk-setup.ny). [Startup](code/startup.py)
+  checks the exact settings response.
 - [The Lambda entry](code/desk.ny) paints the [checked layout](code/desk-layout.ny).
   [The Linux controller](code/desk.py) separates proposals from decisions.
   [Admission transport](code/admission.py) keeps the

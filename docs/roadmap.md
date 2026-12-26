@@ -23,11 +23,13 @@
   verifies a state-free decision receipt before revocation. Both Lambda
   cards are searchable in the SDK catalogue by VM and operation.
 
-## Desktop packaging in progress
-
-Build the planner, admission worker and Lambda view ahead of time. Check
-the resulting Linux prefix away from any SDK. Require a separate startup
-decision after choosing a file and verify that cancellation starts no VM.
+- A GTK file picker opens the native Ny setup screen. The operator can
+  change the image, adjust memory and processors, select KVM or TCG and
+  toggle a separate guest window. Cancelling leaves QEMU unstarted.
+- The Linux desktop build stages the native planner, Dimension worker
+  and Lambda display in a movable directory with an icon and desktop
+  entry. Verified the relocated package without an SDK, including a real
+  approval, offline inference, cancellation and disposal.
 
 ## Remaining release work
 
