@@ -11,7 +11,7 @@ software emulation. The optional Ny desktop uses the
 [Dimension application](code/fission.nildata) to lay out Lambda controls
 and check one-use approvals for a single guest.
 
-## Start a guest
+## Host requirements
 
 Use an x86-64 Linux host with Python 3.10+, QEMU system x86-64 with
 seccomp, and a [NIL Framework](https://github.com/exec-software/exec-nil-framework)
@@ -19,9 +19,32 @@ SDK. Set `NIL_SDK` to the directory containing `nilbuild`, `nilcompiler`,
 `nilinterpreter`, `niltest` and `nilstd`. The launcher also recognizes a
 local SDK under `.execute/djinn-runtime/nil-sdk/bin` or on `PATH`.
 
+## Check the host
+
+The [Ny command-line tool](code/main.ny) and the headless Dimension
+interface share one [status function](code/fission.ny). It describes
+what this build supports. You can run it with the SDK alone, without a
+guest image or hypervisor.
+
 ```sh
+git clone https://github.com/exec-software/exec-anomalous-reliquary-fission.git
+cd exec-anomalous-reliquary-fission
 ./setup.sh
-./fission status
+"$NIL_SDK/nilbuild" run --project nil.project.nildata --sdk "$NIL_SDK"
+```
+
+The last line is the same on machines with and without hardware virtualization.
+
+```text
+Fission supports local, disposable x86-64 sessions. Use fission status to check the Linux host.
+```
+
+Use `./fission --json status` to check the local SDK, QEMU executable and
+access to KVM. Software emulation remains available without KVM.
+
+## Start a guest
+
+```sh
 ./fission inspect /path/to/live.iso
 ./fission run /path/to/live.iso --window --memory 1024 --cpus 2
 ```
@@ -126,8 +149,49 @@ interactive command reports `refused` and leaves the session available.
 Use a trusted local terminal or test harness. Do not forward untrusted
 input to the terminal command loop.
 
-See [development and tests](seed.md), [host design](docs/adr/0006-local-vm-provider.md),
-[approval design](docs/adr/0007-guest-controls-and-approval.md) and
-[roadmap](docs/roadmap.md).
+## Verify the build
 
-[MIT license](license) · [Notices](notice.md)
+Djinn checks the repository layout and audits the project. The NIL SDK checks
+the planner and runs its resource and state transition tests.
+
+```sh
+.execute/djinn.an inspect
+.execute/djinn.an audit --config djinn.fission.nildata
+"$NIL_SDK/nilbuild" check --project nil.project.nildata --sdk "$NIL_SDK"
+"$NIL_SDK/nilbuild" test --project nil.project.nildata --sdk "$NIL_SDK"
+```
+
+## Application interface
+
+The [package declaration](code/fission.nildata) exposes a public read-only
+`status` operation on `org.anomalous.fission.host`. It takes no arguments,
+requires no grants, and returns a string. The [Ny preview](code/preview.ny)
+checks the invocation plan against those constraints before calling the same
+function as the CLI. Private guest status and lifecycle actions have
+separate requirements. The preview validates their plans without
+touching a guest.
+
+The optional preview requires a compatible checkout of
+[Anomalous Dimension](https://github.com/exec-software/exec-anomalous-dimension)
+that includes both the `dimension` command and `anomalous.application`.
+If either is missing, the standalone build and tests above still work.
+With that checkout beside Fission, run the following from Fission’s root.
+
+```sh
+kit=../exec-anomalous-dimension/dimension
+"$kit" reactor code/fission.nildata vm
+"$kit" build code/preview.ny .execute/djinn-void/preview.nil anomalous.application
+"$NIL_SDK/nilinterpreter" --no-ai --strict-bounds .execute/djinn-void/preview.nil
+```
+
+The first command finds the host by keyword. The preview then prints the
+status locally without booting Anomalous.
+
+For the desktop build, admission tests and live guest checks, see the
+[development notes](seed.md). The [host design](docs/adr/0006-local-vm-provider.md)
+and [approval design](docs/adr/0007-guest-controls-and-approval.md) explain
+the current limits. See the [roadmap](docs/roadmap.md) for release work.
+
+## Project information
+
+[Development notes](seed.md) · [Execute standards](.execute/djinn-hoard/standards/readme.md) · [MIT License](license) · [Notices](notice.md)
