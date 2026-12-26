@@ -1,0 +1,184 @@
+# Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
+# SPDX-License-Identifier: MIT
+
+"""Linux-only host for one disposable QEMU child. No listener or persistent guest ID."""
+
+import ctypes
+import json
+import os
+import resource
+import signal
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+from media import qemu_args
+from monitor import Monitor, MonitorError
+
+
+class Refused(ValueError):
+    """Ny declined a request. No operation was sent to the monitor."""
+
+
+class SerialWitness:
+    """Drain guest output. Retain only whether a requested JSON event was seen."""
+
+    def __init__(self, channel, event):
+        self.seen = threading.Event()
+        self.channel = channel
+        self.event = event
+
+    def watch(self):
+        # Discard overlong lines in full, including any JSON-looking suffix.
+        try:
+            with self.channel.makefile("rb") as stream:
+                while line := stream.readline(8192):
+                    if not line.endswith(b"\n"):
+                        while line and not line.endswith(b"\n"):
+                            line = stream.readline(8192)
+                        continue
+                    if not self.event or self.seen.is_set() or not line.startswith(b"{"):
+                        continue
+                    try:
+                        row = json.loads(line.decode("utf-8"))
+                    except (ValueError, RecursionError):
+                        continue
+                    if (isinstance(row, dict) and type(row.get("schema")) is int
+                            and row["schema"] == 1 and row.get("event") == self.event):
+                        self.seen.set()
+        except OSError:
+            return
+
+
+class Session:
+    def __init__(self, process, planner, witness, scratch):
+        self.process = process
+        self.planner = planner
+        self.witness = witness
+        self.scratch = scratch
+        self.monitor = Monitor(process.stdout, process.stdin)
+
+    def state(self):
+        response = self.monitor.execute("query-status")
+        if not isinstance(response, dict) or not isinstance(response.get("status"), str):
+            raise MonitorError("Missing QEMU state")
+        return response["status"]
+
+    def wait_for_event(self, timeout):
+        deadline = time.monotonic() + timeout
+        while not self.witness.seen.wait(0.05):
+            if self.process.poll() is not None:
+                raise MonitorError("Guest exited before reporting readiness")
+            if time.monotonic() >= deadline:
+                raise MonitorError(f"Timed out waiting for serial event {self.witness.event!r}")
+
+    def _screen(self, destination):
+        # QEMU only sees our private path. No monitor input is taken from the guest.
+        if destination is None:
+            raise Refused("Specify --capture FILE.png when opening this session.")
+        source = self.scratch / "frame.png"
+        self.monitor.execute("screendump", {"filename": str(source), "format": "png"})
+        if source.stat().st_size > 64 * 1024 * 1024:
+            raise MonitorError("Frame exceeds the capture size limit")
+        frame = source.read_bytes()
+        if not frame.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise MonitorError("QEMU did not produce a PNG frame")
+        # Exclusive creation prevents overwriting a guest disk or an existing capture.
+        try:
+            with open(destination, "xb") as output:
+                output.write(frame)
+        except FileExistsError as exc:
+            raise Refused("Capture already exists. Choose a new file.") from exc
+
+    def act(self, action, capture=None):
+        before = self.state()
+        expected = self.planner("transition", before, action)["expected"]
+        # Closed dispatch remains local even if a planner returns a bad operation.
+        if action in ("start", "pause", "resume"):
+            self.monitor.execute({"start": "cont", "pause": "stop", "resume": "cont"}[action])
+        elif action == "screen":
+            self._screen(capture)
+        elif action == "shutdown":
+            self.monitor.execute("quit")
+            if self.process.wait(timeout=5) != 0:
+                raise MonitorError("QEMU returned a failure on exit")
+        elif action != "status":
+            raise Refused("Unknown guest action")
+        observed = "stopped" if action == "shutdown" else self.state()
+        if observed != expected:
+            raise MonitorError(f"After {action}, expected {expected}, observed {observed}")
+        return observed
+
+
+def _prepare_child(parent):
+    # Called before exec in the single-threaded launcher, before starting the
+    # serial reader. A forcibly killed launcher must not leave a runaway VM.
+    # Limit the disposable overlay even on a large guest disk. Respect a
+    # smaller inherited soft limit, and keep core dumps out of the workspace.
+    soft, _ = resource.getrlimit(resource.RLIMIT_FSIZE)
+    limit = 2 * 1024**3
+    if soft != resource.RLIM_INFINITY:
+        limit = min(soft, limit)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(1, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != parent:
+        os._exit(125)
+
+
+def _reap(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+    process.stdout.close()
+    process.stdin.close()
+
+
+@contextmanager
+def launch(executable, media, plan, planner, window=False, event=None):
+    args = qemu_args(media, plan["profile"], plan["memory_mib"], plan["cpus"],
+                     plan["accelerator"], window)
+    # These are inherited private channels, never network endpoints.
+    parent, child = socket.socketpair()
+    with parent, child, tempfile.TemporaryDirectory(prefix="fission-") as scratch:
+        args += ["-S", "-qmp", "stdio", "-chardev", f"socket,id=guest,fd={child.fileno()}",
+                 "-serial", "chardev:guest"]
+        env = {"PATH": os.defpath, "TMPDIR": scratch, "HOME": scratch, "LC_ALL": "C"}
+        if window:
+            # GTK otherwise tries to spawn a session bus, which is forbidden
+            # by the same QEMU sandbox used in headless mode.
+            env.update(GSETTINGS_BACKEND="memory", GIO_USE_VFS="local",
+                       DBUS_SESSION_BUS_ADDRESS="disabled:", NO_AT_BRIDGE="1")
+            for key in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY"):
+                if key in os.environ:
+                    env[key] = os.environ[key]
+            env.setdefault("XAUTHORITY", str(Path.home() / ".Xauthority"))
+        owner = os.getpid()
+        process = subprocess.Popen(
+            [executable, *args], cwd=scratch, env=env, start_new_session=True,
+            preexec_fn=lambda: _prepare_child(owner), pass_fds=(media.fd, child.fileno()),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0,
+        )
+        child.close()
+        witness = SerialWitness(parent, event)
+        thread = threading.Thread(target=witness.watch, daemon=True)
+        try:
+            thread.start()
+            session = Session(process, planner, witness, Path(scratch))
+            session.monitor.handshake()
+            kvm = session.monitor.execute("query-kvm")
+            if kvm.get("enabled") is not (plan["accelerator"] == "kvm"):
+                raise MonitorError("QEMU did not activate the selected accelerator")
+            yield session
+        finally:
+            _reap(process)
+            if thread.is_alive():
+                thread.join(timeout=1)

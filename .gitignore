@@ -127,3 +127,6 @@ __pycache__/
 *.vhdx
 *.vmdk
 *.iso
+*.img
+*.raw
+/captures/
