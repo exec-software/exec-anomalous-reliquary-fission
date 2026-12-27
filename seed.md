@@ -43,6 +43,24 @@ bounded at 32 GiB. The per-file limit allows up to 1 GiB of additional
 qcow2 metadata. Ordinary overlays still have a 2 GiB file limit.
 See [the disk contract](docs/adr/0010-saved-machines.md).
 
+### Prove offline recovery
+
+The [snapshot tests](tests/test_snapshot.py) cover sparse disks, damaged
+data, private files, concurrent access and failed publication. Compare the
+staged copy with the **source** when taking a snapshot. Recording a digest
+of the destination alone can accept a faulty write. On restore, compare
+the staged disk against the recorded SHA-256 before publication. Hash the
+entire file, including holes. A qcow2 file length can differ from the
+guest-visible capacity. See [the snapshot format](docs/adr/0011-offline-snapshots.md).
+
+The [recovery guest tests](tests/test_snapshot_session.py) use the same
+sector fixture on raw and qcow2. The guest first writes its own boot sector,
+then recognizes it on the next boot. Restore the pre-write snapshot after
+removing the original. A fresh write followed by recognition after deleting
+the snapshot proves both rollback and independence. The [desktop test](tests/snapshot_smoke.py)
+checks cancellation, checksum review and recovery without a guest. Run it
+with `FISSION_TEST_SNAPSHOT=1 tests/desk-smoke.sh` or as part of the package test.
+
 ## Check the application kit
 
 The optional [Anomalous Dimension](https://github.com/exec-software/exec-anomalous-dimension)
@@ -69,6 +87,21 @@ FISSION_ROOT="$PWD" bash "$kit/code/tests/fission.sh"
 These checks use a simulated caller and guest. They grant no access to
 a live VM. The host must authenticate callers and authorize each action.
 
+To check the Studio menu and placement with the SDK revision below,
+set `LAMBDA_ROOT` to the absolute path to the Lambda checkout. Use a
+writable development copy of Dimension for its temporary build files.
+
+```sh
+"$kit/dimension" palette "$PWD/code/fission.nildata"
+FISSION_ROOT="$PWD" DIMENSION_REACTOR_NATIVE=1 make -C "$kit" fission-placement
+```
+
+The menu offers a new profile, the overview layout and each of the two
+guest cards. The headless host stays out. The SDK test places both cards
+in a compatible Studio tile and rejects stale and partial placements.
+It checks native and interpreted results without registering a running
+desktop or granting a guest operation.
+
 ## Build the Lambda window
 
 The optional desktop uses Linux, Bash, jq and a graphical session with
@@ -85,7 +118,7 @@ using another layout.
 | `NIL_DISPLAY_RUNTIME` | `exec-nil-framework-display-runtime` | Built NIL Framework with `display.v1`, `build/bin` tools and `nilstd/src` |
 
 The tested development revisions are
-[Dimension 86a07cd](https://github.com/exec-software/exec-anomalous-dimension/tree/86a07cda8624e04c077ce4fc91eaa06529493a61)
+[Dimension c938294](https://github.com/exec-software/exec-anomalous-dimension/tree/c938294c57d5227fb3fb9e564d94fe01c2c937ce)
 from `sdk/dimension-v1-rc.1`,
 [Lambda c6ee778](https://github.com/exec-software/exec-lambda/tree/c6ee7786690390bcf22a93077cc0bc7623dc1ece),
 [NIL Display 1697ff2](https://github.com/exec-software/exec-nil-framework-display/tree/1697ff2e53ab53af219cad5fe81273b45546e3e0)
