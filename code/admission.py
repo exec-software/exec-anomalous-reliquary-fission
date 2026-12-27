@@ -143,7 +143,7 @@ def _exchange(worker, line, expected, deadline):
     return True
 
 
-def authorize(command, action, subject, resolve, expires) -> bool:
+def authorize(command, action, subject, resolve, expires, *, on_receipt=None) -> bool:
     """Consume an explicit approval under the caller's serialized session lock.
 
     resolve() returns the live attended subject, or None if approval is stale.
@@ -184,7 +184,13 @@ def authorize(command, action, subject, resolve, expires) -> bool:
         worker.stdin.close()
         if worker.wait(timeout=max(0, deadline - _now()) / 1000) or os.read(worker.stdout.fileno(), 1):
             raise RuntimeError("Admission worker did not finish cleanly.")
-        return allowed and _now() < expires
+        if not allowed or _now() >= expires:
+            return False
+        # Expose the public tag only after the exact terminal reply, clean
+        # exit and EOF. Recording may take time. Never extend the deadline.
+        if on_receipt is not None and not on_receipt(tag):
+            return False
+        return _now() < expires
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError("Admission worker did not exit on EOF.") from exc
     finally:

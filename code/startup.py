@@ -17,10 +17,19 @@ from storage import StorageError, enclosing_folder, folder_usage
 
 
 def desktop_commands(root, sdk, scratch, runtime):
+    if runtime is None:
+        worker = build_admission(root, sdk, scratch)
+    else:
+        worker = [runtime / "approval.native", root / "code/fission.nildata"]
+        if not worker[0].is_file() or not os.access(worker[0], os.X_OK):
+            raise Refused("Incomplete Fission installation. Check approval.native.")
+    return display_command(root, scratch, runtime), worker
+
+
+def display_command(root, scratch, runtime):
     declaration = root / "code/fission.nildata"
     if runtime is None:
         bundle = scratch / "display"
-        worker = build_admission(root, sdk, scratch)
         subprocess.run(["bash", root / "code/desk-build.sh", bundle, "--launch"],
                        check=True, timeout=120, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
         binary = bundle / "desk.native"
@@ -28,12 +37,11 @@ def desktop_commands(root, sdk, scratch, runtime):
     else:
         bundle = runtime
         command = [bundle / "desk.native"]
-        worker = [bundle / "approval.native", declaration]
-        for path in (command[0], worker[0], bundle / "linux-nested.so", declaration):
-            access = os.X_OK if path in (command[0], worker[0]) else os.R_OK
+        for path in (command[0], bundle / "linux-nested.so", declaration):
+            access = os.X_OK if path == command[0] else os.R_OK
             if not path.is_file() or not os.access(path, access):
                 raise Refused(f"Incomplete Fission installation. Check {path.name}.")
-    return command + [bundle / "linux-nested.so", declaration], worker
+    return command + [bundle / "linux-nested.so", declaration]
 
 
 def image_label(image):

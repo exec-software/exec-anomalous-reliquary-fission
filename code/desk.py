@@ -15,6 +15,7 @@ import sys
 import time
 
 from admission import authorize
+from history import recording
 from monitor import MonitorError
 from provider import Refused, launch
 
@@ -39,7 +40,7 @@ class Review:
 
 
 class Desk:
-    def __init__(self, guest, worker, requests, emit, attended, connected, model=None):
+    def __init__(self, guest, worker, requests, emit, attended, connected, model=None, recorder=None):
         if requests and model is not None:
             raise Refused("Choose one source of assistant requests.")
         self.guest = guest
@@ -54,7 +55,9 @@ class Desk:
         self.operator = f"uid.{os.getuid()}"
         self.agent = ("local." if model is not None else "pipe.") + secrets.token_hex(8)
         self.session = secrets.token_hex(16)
-        self.target = secrets.token_hex(5).upper()
+        self.recorder = recorder
+        self.history_failed = False
+        self.target = recorder.history.guest if recorder else secrets.token_hex(5).upper()
         self.generation = 1
         self.revision = 1
         self.review = None
@@ -74,6 +77,32 @@ class Desk:
             self.receipt(event, **fields)
         except (BrokenPipeError, BlockingIOError):
             self.pipe = "closed"
+
+    def record(self, event, proposal=None):
+        if self.recorder is None:
+            return True
+        if self.history_failed:
+            return False
+        try:
+            if proposal is not None:
+                self.recorder.review(proposal.subject[4], proposal.action)
+            else:
+                self.recorder.event(event)
+            return True
+        except (OSError, ValueError):
+            self.history_failed = True
+            self.revision += 1
+            print("Assistant history unavailable. Further requests disabled.", file=sys.stderr)
+            return False
+
+    def offer(self, action):
+        proposal = self.proposal(action, "agent")
+        if not self.record("review", proposal):
+            if self.model is None:
+                self.emit("denied")
+            return
+        self.review = proposal
+        self.revision += 1
 
     def dispatch(self, proposal):
         # The exact child, current machine state and attended display must
@@ -98,7 +127,10 @@ class Desk:
 
         action = proposal.action
         try:
-            approved = authorize(self.worker, action, proposal.subject, resolve, proposal.expires)
+            options = {}
+            if actor == "agent" and self.recorder is not None:
+                options["on_receipt"] = lambda tag: self.record("receipt " + tag)
+            approved = authorize(self.worker, action, proposal.subject, resolve, proposal.expires, **options)
         except MonitorError:
             raise
         except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
@@ -124,20 +156,20 @@ class Desk:
                 raise Refused(f"Dimension refused the operator's {action} request.")
 
     def request(self, line):
-        if self.pipe != "open" or self.review is not None:
+        if self.pipe != "open" or self.review is not None or self.history_failed:
             self.emit("denied")
             return
         action = line.decode("ascii", errors="replace")
         if action not in PROPOSALS or (self.saved and self.state != "running" and action == "shutdown"):
             self.emit("denied")
             return
-        self.review = self.proposal(action, "agent")
-        self.revision += 1
+        self.offer(action)
 
     def ask(self, prompt):
         # Only a deliberate submission from the operator's window can start
         # inference. Neither the snapshot nor private identifiers go with it.
-        if self.model is None or self.review or self.thinking or self.state not in ("paused", "running"):
+        if (self.history_failed or self.model is None or self.review or self.thinking
+                or self.state not in ("paused", "running")):
             return
         self.revision += 1
         self.notice = "-"
@@ -174,14 +206,16 @@ class Desk:
             self.notice = "No usable response from the local model."
         else:
             # A label opens a review. It can never issue an approval.
-            self.review = self.proposal(action, "agent")
+            self.offer(action)
 
-    def cancel(self, notice):
+    def cancel(self, notice, decision="cancelled"):
         if self.thinking:
             self.model.cancel()
             self.thinking = None
-        if self.review and self.review.subject[1] == "agent" and self.model is None:
-            self.emit("denied")
+        if self.review and self.review.subject[1] == "agent":
+            self.record(decision)
+            if self.model is None and self.pipe == "open":
+                self.emit("denied")
         self.review = None
         self.revision += 1
         self.notice = notice
@@ -220,13 +254,17 @@ class Desk:
             return
         if self.review:
             if button == b"deny":
-                self.cancel("Request denied." if self.review.subject[1] == "agent" else "Cancelled.")
+                self.cancel("Request denied." if self.review.subject[1] == "agent" else "Cancelled.", "denied")
                 return
             if button != b"allow":
                 return
             decision = self.review
             # A rapid second click must not authorize the next request.
-            if decision.expires - now_ms() > REVIEW_MS - 450:
+            remaining = decision.expires - now_ms()
+            if remaining <= 0:
+                self.cancel("Request expired.", "expired")
+                return
+            if remaining > REVIEW_MS - 450:
                 return
             self.review = None
         elif ((button == b"pause" and self.state == "running") or
@@ -236,12 +274,16 @@ class Desk:
             return
 
         self.revision += 1
-        allowed = self.dispatch(decision)
+        agent = decision.subject[1] == "agent"
+        allowed = (not agent or self.record("allowed")) and self.dispatch(decision)
         self.notice = "Action declined or expired."
         if allowed:
             self.notice = {"pause": "Guest paused.", "resume": "Guest resumed.",
                            "status": "Guest status shared once.", "shutdown": "-"}[decision.action]
         requested = self.saved and decision.action == "shutdown" and not decision.force
+        if agent:
+            outcome = "requested" if requested else "completed"
+            self.record(outcome if allowed else "blocked")
         if allowed and requested:
             self.notice = "Power request sent. Waiting for the guest to shut down."
         if self.model is not None and allowed and decision.action == "status":
@@ -267,8 +309,12 @@ class Desk:
         channel = self.pipe
         if self.model is not None:
             channel = "busy" if self.thinking else "local"
+        notice = self.notice
+        if self.history_failed:
+            channel = "off"
+            notice = "History unavailable. Assistant disabled."
         fields = (self.revision, plan["profile"], plan["memory_mib"], plan["cpus"],
-                  plan["accelerator"], self.state, review, seconds, self.notice, channel,
+                  plan["accelerator"], self.state, review, seconds, notice, channel,
                   self.target, self.generation, "saved" if self.saved else "temporary")
         return "|".join(map(str, fields))
 
@@ -345,11 +391,9 @@ def control(desk, display, path, plan):
             desk.pipe = "closed"
             caller = None
             if desk.review and desk.review.subject[1] == "agent":
-                desk.review = None
-                desk.revision += 1
-                desk.notice = "Request cancelled. Input closed."
+                desk.cancel("Request cancelled. Input closed.")
         if desk.review and now_ms() >= desk.review.expires:
-            desk.cancel("Request expired.")
+            desk.cancel("Request expired.", "expired")
         if now_ms() >= next_poll:
             desk.observe()
             next_poll = now_ms() + 1000
@@ -391,26 +435,29 @@ def run_desk(commands, scratch, args, executable, media, plan, planner, emit, da
     if args.assistant is not None:
         from local_model import LocalModel
         assistant = closing(LocalModel(args.assistant))
-    with assistant as model:
+    source = "pipe" if args.requests else "local" if args.assistant is not None else None
+    with assistant as model, recording(getattr(args, "record", None), source) as recorder:
         command, worker = commands
         path = scratch / "panel"
         command = [*command, path]
         if dark:
             command.append("--dark")
         with launch(executable, media, plan, planner, args.window, cdrom=cdrom) as guest:
-            supervise(command, guest, worker, model, args.requests, emit, path, plan)
+            supervise(command, guest, worker, model, args.requests, emit, path, plan, recorder)
 
 
-def supervise(command, guest, worker, model, requests, emit, path, plan):
+def supervise(command, guest, worker, model, requests, emit, path, plan, recorder=None):
     # The launch request authorizes startup only after the initial frame.
     desk = Desk(guest, worker, requests, emit,
-                lambda: display.poll() is None, channel_open, model)
+                lambda: display.poll() is None, channel_open, model, recorder)
     publish(path, desk.snapshot(plan))
     display = subprocess.Popen(command, env=dict(os.environ, SDL_APP_NAME="Fission"),
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, bufsize=0)
     try:
         control(desk, display, path, plan)
     finally:
+        if desk.review and desk.review.subject[1] == "agent":
+            desk.record("cancelled")
         display.stdout.close()
         if display.poll() is None:
             display.terminate()

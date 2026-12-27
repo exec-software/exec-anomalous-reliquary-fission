@@ -63,11 +63,17 @@
   during setup stopped launch before QEMU. A fresh registration booted
   a disposable guest under TCG.
 
+- A private [assistant history](adr/0015-assistant-history.md) records
+  operator decisions, verified Dimension tags and guest outcomes on
+  request. Compared seven live reviews with their pipe responses and
+  reopened the Ny viewer without a guest. Simulated a write failure on
+  each side of dispatch. Manual controls remained available.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
    Anomalous person and assistant sessions, revocable guest and media
-   handles and durable, access-controlled evidence. Use that boundary
+   handles and independently verifiable evidence. Use that boundary
    before accepting requests from a connected assistant service.
 2. **Install into Lambda.** Add verified Fission registration to the
    installed host, which currently accepts Monitor and Signal. Host the
