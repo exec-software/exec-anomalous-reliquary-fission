@@ -118,3 +118,39 @@ test "require a fresh state for each lifecycle operation"
   assert.true(next_state("running", "human-monitor-command").is_error())
   assert.true(next_state("internal-error", "resume").is_error())
 end test
+
+# The host measures logical capacity. No file path reaches the planner.
+pub fn saved_capacity(media: text, measured: text, requested: text) -> Result<i64, text>
+  let gib: i64 = 1073741824
+  if media == "iso" then
+    let amount = resource(requested, 8)
+    if measured != "0" or amount < 1 or amount > 32 then
+      return Result.Error("Choose a blank disk of 1 to 32 whole GiB.")
+    end if
+    return Result.Ok(amount * gib)
+  end if
+  if media != "raw" and media != "qcow2" then return Result.Error("Unsupported disk format.") end if
+  if requested != "auto" then return Result.Error("Only a blank installation disk can be sized.") end if
+  let size = resource(measured, -1)
+  if size < 512 or size > 32 * gib or size % 512 != 0 then
+    return Result.Error("Use a sector-aligned disk of at most 32 GiB.")
+  end if
+  return Result.Ok(size)
+end fn
+
+test "preserve disk capacity and bound new installation disks"
+  let gib: i64 = 1073741824
+  assert.equal(saved_capacity("iso", "0", "auto").unwrap(), 8 * gib)
+  assert.equal(saved_capacity("iso", "0", "1").unwrap(), gib)
+  assert.equal(saved_capacity("iso", "0", "32").unwrap(), 32 * gib)
+  assert.equal(saved_capacity("raw", "512", "auto").unwrap(), 512)
+  assert.equal(saved_capacity("qcow2", "34359738368", "auto").unwrap(), 32 * gib)
+  assert.true(saved_capacity("iso", "0", "33").is_error())
+  assert.true(saved_capacity("iso", "0", "0").is_error())
+  assert.true(saved_capacity("iso", "0", "01").is_error())
+  assert.true(saved_capacity("iso", "0", "1.5").is_error())
+  assert.true(saved_capacity("raw", "1024", "1").is_error())
+  assert.true(saved_capacity("raw", "513", "auto").is_error())
+  assert.true(saved_capacity("qcow2", "34359738880", "auto").is_error())
+  assert.true(saved_capacity("path", "512", "auto").is_error())
+end test

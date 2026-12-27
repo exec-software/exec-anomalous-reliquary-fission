@@ -31,6 +31,11 @@
   entry. Verified the relocated package without an SDK, including a real
   approval, offline inference, cancellation and disposal.
 
+## In progress
+
+Add explicit saved machines and ISO installation. Verify guest reads after
+a second boot and prove that ordinary images still discard writes.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
