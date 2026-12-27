@@ -121,6 +121,7 @@ __pycache__/
 *.unsealed
 /.execute/djinn-runtime/vault/
 /guests/
+*.fission
 *.qcow2
 *.vdi
 *.vhd

@@ -2,9 +2,10 @@
 # Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
 # SPDX-License-Identifier: MIT
 
-"""Start or verify a disposable local VM through the Fission Ny planner."""
+"""Create, start or verify a local VM through the Fission Ny planner."""
 
 import argparse
+from contextlib import ExitStack
 import fcntl
 import json
 import os
@@ -22,6 +23,7 @@ sys.path.insert(0, str(ROOT / "code"))
 # A staged prefix has an explicit runtime and contains no source project.
 RUNTIME = None if (ROOT / "nil.project.nildata").is_file() else ROOT / "runtime"
 
+from machine import capacity_bytes, create_machine, open_machine
 from media import open_media
 from monitor import MonitorError
 from provider import Refused, launch
@@ -85,6 +87,10 @@ def parse_args():
     parser.add_argument("--json", action="store_true", help="write one JSON object per observation")
     commands = parser.add_subparsers(dest="mode", required=True)
     commands.add_parser("status", help="check host prerequisites without opening any disk")
+    create = commands.add_parser("create", help="create an independent writable machine without booting it")
+    create.add_argument("image", help="offline raw disk, standalone qcow2 or installer ISO")
+    create.add_argument("destination", type=Path, help="new NAME.fission directory")
+    create.add_argument("--capacity", metavar="GiB", default="auto", help="blank disk for an ISO, 1–32 GiB (default 8)")
     setup = commands.add_parser("open", help="choose a local image and review settings before boot")
     setup.add_argument("image", nargs="?", help="skip the file picker with a local image")
     setup.add_argument("--assistant", type=Path, metavar="MODEL.gguf",
@@ -92,17 +98,18 @@ def parse_args():
     setup.set_defaults(requests=False)
     for command, description in (
         ("inspect", "identify media and plan resources without starting QEMU"),
-        ("desk", "open a Lambda control window for one disposable guest"),
+        ("desk", "open a Lambda control window for one guest"),
         ("run", "start a foreground session, accepting commands on standard input"),
-        ("verify", "start, pause, resume and discard a session"),
+        ("verify", "start, pause, resume and power off a guest"),
     ):
         part = commands.add_parser(command, help=description, description=description)
-        part.add_argument("image", help="local BIOS ISO, Anomalous raw disk or Lambda qcow2 base")
+        part.add_argument("image", help="offline BIOS image or saved .fission machine")
         part.add_argument("--memory", default="auto", metavar="MiB", help="64–4096 MiB")
         part.add_argument("--cpus", default="auto", metavar="N", help="1–4 virtual CPUs")
         part.add_argument("--accel", choices=("auto", "kvm", "tcg"), default="auto")
         if command == "inspect":
             continue
+        part.add_argument("--cdrom", metavar="ISO", help="boot a saved raw machine from this read-only installer")
         if command == "desk":
             part.add_argument("--window", action="store_true", help="also show the guest console")
             source = part.add_mutually_exclusive_group()
@@ -119,7 +126,9 @@ def parse_args():
         else:
             part.add_argument("--window", action="store_true", help="show the guest in a GTK window")
     args = parser.parse_args()
-    if args.mode not in ("status", "open") and any(len(n) > 16 for n in (args.memory, args.cpus)):
+    if args.mode == "create" and len(args.capacity) > 12:
+        parser.error("Invalid disk capacity.")
+    if args.mode not in ("status", "open", "create") and any(len(n) > 16 for n in (args.memory, args.cpus)):
         parser.error("Invalid memory or CPU count.")
     if args.mode in ("run", "verify"):
         if not 0 < args.timeout <= 300 or not 0 <= getattr(args, "settle", 0) <= 300:
@@ -133,8 +142,9 @@ def parse_args():
 
 def interactive(session, act, emit):
     if sys.stdin.isatty():
-        print("Commands: status, pause, resume, screen, shutdown. EOF discards the session.",
-              file=sys.stderr)
+        note = ("powerdown requests guest shutdown. EOF or shutdown cuts power." if session.persistent
+                else "EOF or shutdown discards this session.")
+        print("Commands: status, pause, resume, screen, shutdown.", note, file=sys.stderr)
     data = bytearray()
     discarding = False
     while session.process.poll() is None:
@@ -152,8 +162,8 @@ def interactive(session, act, emit):
                 emit("refused", reason="Command line too long.")
                 continue
             action = line.strip().decode("ascii", errors="replace")
-            if action not in ("status", "pause", "resume", "screen", "shutdown"):
-                emit("refused", reason="Expected status, pause, resume, screen or shutdown.")
+            if action not in ("status", "pause", "resume", "screen", "shutdown", "powerdown"):
+                emit("refused", reason="Expected status, pause, resume, screen, powerdown or shutdown.")
                 continue
             try:
                 act(action)
@@ -170,8 +180,28 @@ def interactive(session, act, emit):
     emit("exit", state="stopped")
 
 
+def selected_media(path):
+    if Path(path).suffix == ".fission":
+        return open_machine(path)
+    return open_media(path)
+
+
+def new_machine(planner, source, destination, requested):
+    capacity = planner("storage", source.kind, str(capacity_bytes(source)), requested)["capacity"]
+    return create_machine(destination, source, capacity)
+
+
+def installer(stack, media, path):
+    if not media.persistent or media.kind != "raw":
+        raise Refused("An installer requires a saved raw machine.")
+    cd = stack.enter_context(open_media(path))
+    if cd.kind != "iso":
+        raise Refused("Choose a bootable BIOS ISO for the installer.")
+    return cd
+
+
 def open_graphical(args, sdk, scratch, executable, emit):
-    from chooser import choose_image
+    from chooser import choose_image, choose_installer, choose_machine
     from desk import run_desk
     from startup import desktop_commands, review_machine
 
@@ -182,7 +212,8 @@ def open_graphical(args, sdk, scratch, executable, emit):
     image = args.image or choose_image()
     commands = planner = None
     while image is not None:
-        with open_media(image) as media:
+        with selected_media(image) as media, ExitStack() as disks, ExitStack() as optical:
+            cdrom = cd_path = None
             if planner is None:
                 planner = session_planner(sdk, scratch)
                 commands = desktop_commands(ROOT, sdk, scratch, RUNTIME)
@@ -191,8 +222,9 @@ def open_graphical(args, sdk, scratch, executable, emit):
                                 "available" if kvm else "unavailable")
             choice = None
             while True:
+                options = {"cdrom": cd_path} if cd_path else {}
                 choice = review_machine(commands[0], scratch, image, media, suggested, kvm,
-                                        args.assistant is not None, choice)
+                                        args.assistant is not None, choice, **options)
                 if choice is None:
                     return
                 if choice.action == "choose":
@@ -202,10 +234,33 @@ def open_graphical(args, sdk, scratch, executable, emit):
                         continue
                     image = replacement
                     break
-                plan = planner("plan", media.kind, choice.memory, choice.cores, choice.engine,
+                if choice.action == "cdrom":
+                    if cdrom is not None:
+                        optical.close()
+                        cdrom = cd_path = None
+                    else:
+                        cd_path = choose_installer()
+                        if cd_path is not None:
+                            cdrom = installer(optical, media, cd_path)
+                    continue
+
+                creating = choice.storage == "create"
+                if creating:
+                    destination = choose_machine()
+                    if destination is None:
+                        continue
+                installing = creating and media.kind == "iso"
+                kind = "raw" if installing else media.kind
+                plan = planner("plan", kind, choice.memory, choice.cores, choice.engine,
                                "available" if has_kvm() else "unavailable")
+                disk = media
+                if creating:
+                    capacity = choice.capacity if installing else "auto"
+                    disk = disks.enter_context(new_machine(planner, media, destination, capacity))
+                    if installing:
+                        cdrom = media
                 args.window = choice.console
-                run_desk(commands, scratch, args, executable, media, plan, planner, emit, choice.dark)
+                run_desk(commands, scratch, args, executable, disk, plan, planner, emit, choice.dark, cdrom)
                 return
 
 
@@ -247,8 +302,16 @@ def main(args):
             open_graphical(args, sdk, Path(scratch).resolve(), executable, emit)
         return 0
 
-    with tempfile.TemporaryDirectory(prefix="fission-ny-") as scratch, open_media(args.image) as media:
+    with tempfile.TemporaryDirectory(prefix="fission-ny-") as scratch, ExitStack() as stack:
         scratch = Path(scratch).resolve()
+        if args.mode == "create":
+            source = stack.enter_context(open_media(args.image))
+            planner = session_planner(sdk, scratch)
+            with new_machine(planner, source, args.destination, args.capacity) as disk:
+                emit("created", media=disk.kind, capacity=disk.size, installer=source.kind == "iso")
+            return 0
+        media = stack.enter_context(selected_media(args.image))
+        cdrom = installer(stack, media, args.cdrom) if getattr(args, "cdrom", None) is not None else None
         planner = session_planner(sdk, scratch)
         plan = planner("plan", media.kind, args.memory, args.cpus, args.accel,
                        "available" if kvm else "unavailable")
@@ -260,9 +323,9 @@ def main(args):
             if not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
                 raise Refused("The desktop needs a graphical display. Use run for a headless guest.")
             commands = desktop_commands(ROOT, sdk, scratch, RUNTIME)
-            run_desk(commands, scratch, args, executable, media, plan, planner, emit)
+            run_desk(commands, scratch, args, executable, media, plan, planner, emit, cdrom=cdrom)
             return 0
-        emit("plan", media=media.kind, bytes=media.size, **plan)
+        emit("plan", media=media.kind, bytes=media.size, persistent=media.persistent, cdrom=cdrom is not None, **plan)
         if args.mode == "inspect":
             return 0
         if not executable:
@@ -270,8 +333,12 @@ def main(args):
         if getattr(args, "window", False) and not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
             raise Refused("No graphical display is available. Omit --window for headless mode.")
         with launch(executable, media, plan, planner, getattr(args, "window", False),
-                    args.expect_event) as session:
+                    args.expect_event, cdrom=cdrom) as session:
             def act(action):
+                if action == "powerdown":
+                    session.powerdown()
+                    emit("powerdown", requested=True)
+                    return
                 state = session.act(action, args.capture)
                 emit(action, state=state)
 

@@ -36,9 +36,28 @@ def choose_image() -> str | None:
     """Return one local filename for setup, or None if the operator cancels."""
     output = _dialog(
         "--file-selection", "--title=Fission — Choose an image for setup",
-        "--file-filter=Boot images | *.img *.iso *.raw *.qcow2 *.IMG *.ISO *.RAW *.QCOW2",
+        "--file-filter=Images and machines | *.img *.iso *.raw *.qcow2 *.IMG *.ISO *.RAW *.QCOW2 machine.fission",
         "--file-filter=All Files | *",
     )
+    return _path(output)
+
+
+def choose_machine() -> str | None:
+    """Choose a name for a new directory. Existing machines are never replaced."""
+    output = _dialog("--file-selection", "--save", "--title=Fission — Save a new machine",
+                     "--filename=New machine.fission")
+    path = _path(output)
+    if path is None or path.endswith(".fission"):
+        return path
+    return path + ".fission"
+
+
+def choose_installer() -> str | None:
+    return _path(_dialog("--file-selection", "--title=Fission — Attach installer for this boot",
+                         "--file-filter=BIOS installer | *.iso *.ISO", "--file-filter=All Files | *"))
+
+
+def _path(output: bytes | None) -> str | None:
     if output is None:
         return None
     # Discard only Zenity's record terminator. Spaces are part of the filename.

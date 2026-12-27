@@ -69,7 +69,7 @@ object
       verbs is an array
         item is an object
           id is "start"
-          description is "Request a new temporary guest session."
+          description is "Request startup of the disposable or saved machine selected by the operator."
           requires is an array
             item is "fission.vm.start"
           end array
@@ -90,7 +90,7 @@ object
         end object
         item is an object
           id is "shutdown"
-          description is "Request that the host discard the temporary session. Unsaved guest data will be lost."
+          description is "Request guest shutdown. Disposable changes are discarded. Saved guests receive a power request."
           requires is an array
             item is "fission.vm.shutdown"
           end array
