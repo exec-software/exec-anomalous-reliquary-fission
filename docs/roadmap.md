@@ -61,7 +61,8 @@
    Host the guest console inside the application once the display provider
    supports foreign content. The installed host accepts Monitor and
    Signal today. Fission still needs a verified host registration.
-3. **Extend disk management.** Add aggregate storage quotas across
-   saved machines and independent snapshots.
+3. **Extend disk management.** Implement and verify the optional
+   [folder capacity limit](adr/0013-folder-storage.md) across saved
+   machines and independent snapshots.
 4. **Ship on Anomalous.** Replace the Linux development adapter with a native
    provider, sign a Reliquary and verify normal installation and execution.
