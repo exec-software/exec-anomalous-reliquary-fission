@@ -182,7 +182,7 @@ using another layout.
 
 | Override | Sibling directory | Required contents |
 | --- | --- | --- |
-| `DIMENSION_ROOT` | `exec-anomalous-dimension` | `dimension`, `anomalous.admission`, `anomalous.application`, `anomalous.settings` and the Lambda bridge |
+| `DIMENSION_ROOT` | `exec-anomalous-dimension` | `dimension`, `anomalous.admission`, `anomalous.application`, `anomalous.inventory`, `anomalous.settings` and the Lambda bridge |
 | `LAMBDA_ROOT` | `exec-lambda` | Lattice, surface, host and Linux display sources |
 | `NIL_DISPLAY_ROOT` | `exec-nil-framework-display` | Matrix sources and `build/linux-nested.so` from `make` |
 | `NIL_DISPLAY_RUNTIME` | `exec-nil-framework-display-runtime` | Built NIL Framework with `display.v1`, `build/bin` tools and `nilstd/src` |
@@ -194,8 +194,9 @@ from `sdk/dimension-v1-rc.1`,
 [NIL Display 1697ff2](https://github.com/exec-software/exec-nilf-display/tree/1697ff2e53ab53af219cad5fe81273b45546e3e0)
 and [the display runtime b13a6bd](https://github.com/exec-software/exec-nilf/tree/b13a6bd4abaa921a555e7d716bbb973cbb5fec9b).
 Use the display runtime's `build/bin` tools for the window. The flat SDK
-builds the planner and private worker. Dimension `4ca4c77` predates the
-session and receipt API. The desk refuses to boot with that older kit.
+builds the planner and private worker. The worker now imports
+`anomalous.inventory` even for direct sessions. Use a kit with the
+inventory, session and receipt APIs when building from source.
 
 ```sh
 ./fission desk /path/to/an/offline.img
@@ -236,6 +237,8 @@ takes a snapshot and compares the recovered bytes with the original.
 It verifies that reset and recovery both return to profile defaults.
 It registers the staged prefix in a temporary Dimension inventory and
 verifies the four Reactor commands and the two-card Lambda placement.
+The same inventory must admit a reviewed status read, pause, resume
+and shutdown, refuse a stale revision and reject assistant startup.
 SDL's dummy backend renders the catalogue, ordinary setup, snapshot
 review, restored setup and folder usage.
 Only a complete build moves into place.
@@ -263,10 +266,18 @@ space, clears the SDK overrides, restricts `PATH` to system tools and runs
 the real session tests. [Catalogue checks](tests/catalogue_smoke.py) use
 a private copy with only Python on PATH. They move the package, change
 a worker, add an unexpected view and try stale and damaged inventories.
+The [admission test](tests/catalogue_admission_smoke.py) uses the real
+packaged worker with a simulated QMP monitor. It changes the build or
+registration after planning starts and checks lock contention in both
+directions against Dimension.
 With `FISSION_TEST_CATALOGUE=1`, the display test also withdraws the
 registration during setup, verifies no provider invocation and boots
 through the replacement registration. Use a packaged `FISSION_LAUNCHER`
-for this check. With `FISSION_TEST_HISTORY=1`, the [history test](tests/history_smoke.py)
+for this check. With the offline model enabled, the
+[live test](tests/catalogue_assistant_smoke.py) withdraws during review
+and replaces a registration during text entry. Check that pending work
+is cancelled, typing cannot issue commands and manual control survives.
+With `FISSION_TEST_HISTORY=1`, the [history test](tests/history_smoke.py)
 compares seven live proposals with the file, including pending rows,
 denials, approved status reads and distinct receipt tags. It opens the
 Ny viewer after shutdown and verifies the file is unchanged.
@@ -363,7 +374,12 @@ without requiring a model or GUI.
 - [The Lambda entry](code/desk.ny) paints the [checked layout](code/desk-layout.ny).
   [The Linux controller](code/desk.py) separates proposals from decisions.
   [Admission transport](code/admission.py) keeps the
-  [Ny worker](code/approval.ny) private.
+  [Ny worker](code/approval.ny) private. For catalogue assistants, pass
+  only the reviewed directory descriptor and edition to the worker. It
+  verifies the inventory receipt and closes the session before replying.
+  After planning, hold Dimension’s inventory lock through the final
+  checks and provider operation. Never hold it during inference or review.
+  See [ADR 0016](docs/adr/0016-catalogue-admission.md).
 - [Private history](code/history.py) records an opt-in sequence of reviewed
   proposals, decisions, verified public tags and provider outcomes. A live
   reader copies only the observed prefix. Never hold a reader lock across

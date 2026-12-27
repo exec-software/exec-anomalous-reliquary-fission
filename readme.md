@@ -227,8 +227,19 @@ Moving the whole package preserves its fingerprint. For a changed build,
 review a fresh plan from that build before applying it. To remove the
 registration, use `cards plan "$store" --withdraw` and
 `cards apply "$store" --withdraw --approve REVIEW_DIGEST` with the new
-digest. Withdrawal blocks future catalogue launches and leaves running
-guests alone.
+digest. Withdrawal blocks future catalogue launches. A guest that is
+already running stays under your control.
+
+If you opened the guest with `cards open --assistant`, withdrawing or
+replacing the registration disconnects that window’s assistant. Fission
+also checks the installed files before acting. A pending suggestion is
+cancelled. If you already clicked **Allow once** and the final check fails,
+history shows **Blocked**. Reinstalling the same build cannot revive the
+old request. Open a fresh session to use the assistant again.
+
+If disconnection interrupts a draft, Fission clears the text. Press **Esc**
+before using keyboard shortcuts again. The on-screen controls still work.
+Direct launches outside the catalogue are unaffected.
 
 The catalogue belongs to your Linux account. It records a build fingerprint
 and revision. It cannot verify who published the software, install cards
@@ -261,8 +272,8 @@ guest image or hypervisor.
 ```sh
 git clone https://github.com/exec-software/exec-anomalous-reliquary-fission.git
 cd exec-anomalous-reliquary-fission
-# For the assistant history development branch
-git switch feature/assistant-history
+# For the catalogue admission development branch
+git switch feature/catalogue-admission
 ./setup.sh
 "$NIL_SDK/nilbuild" run --project nil.project.nildata --sdk "$NIL_SDK"
 ```
