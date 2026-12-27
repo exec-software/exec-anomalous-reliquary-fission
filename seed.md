@@ -160,7 +160,10 @@ with `nilstd`, `LICENSE`, the compiler, assembler, linker and interpreter.
 Add GNU binutils for `strip`. Give the builder a new directory under an
 existing parent. It creates a temporary sibling, compiles the three Ny
 programs, copies the local display provider and Linux adapter, then runs
-the planner, setup display and five issue, consume and replay checks.
+the planner and five issue, consume and replay checks. It also creates a
+tiny saved disk, takes a snapshot, checks it and compares the recovered
+bytes with the original. It renders ordinary setup, snapshot review and
+restored setup with the packaged display using SDL's dummy backend.
 Only a complete build moves into place.
 
 ```sh

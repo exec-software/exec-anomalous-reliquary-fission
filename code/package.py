@@ -111,9 +111,28 @@ def check(prefix, work):
         reply = run("approval.native", declaration, data=(issue + consume + consume).encode("ascii"))
         if reply != b"issued\nallowed review-tag 1\ndenied\n":
             raise RuntimeError(f"The packaged declaration failed the {action} approval check.")
+    # Exercise the packaged launcher and both display paths without an
+    # SDK, a host display or a running guest.
+    def offline(action, *args):
+        result = subprocess.run([prefix / "bin/fission", "--json", action, *args], cwd=work, env=env,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=20, check=True)
+        return json.loads(result.stdout)
+
+    source = work / "test.img"
+    source.write_bytes(bytes(510) + b"\x55\xaa")
+    offline("create", source, "Test.fission")
+    digest = offline("snapshot", "Test.fission", "Copy.fission-snapshot")["sha256"]
+    checked = offline("check-snapshot", "Copy.fission-snapshot")
+    restored = offline("restore", "Copy.fission-snapshot", "Recovered.fission")
+    if (checked["sha256"] != digest or restored["sha256"] != digest
+            or (work / "Recovered.fission/disk.img").read_bytes() != source.read_bytes()):
+        raise RuntimeError("The packaged disk recovery check failed.")
     setup = work / "setup"
-    setup.write_text("anomalous|256|1|tcg|test.img|1.0 MiB|0|0|1|0|temporary|8|-", encoding="ascii")
-    run("desk.native", runtime / "linux-nested.so", declaration, setup, "--setup-once")
+    for name, details in (("test.img", "temporary|8|-|-|-|-"),
+                          ("Copy.fission-snapshot", f"snapshot|8|-|-|{digest[:32]}|{digest[32:]}"),
+                          ("Recovered.fission", "saved|8|-|Machine restored.|-|-")):
+        setup.write_text(f"anomalous|256|1|tcg|{name}|0.5 KiB|0|0|1|0|{details}", encoding="ascii")
+        run("desk.native", runtime / "linux-nested.so", declaration, setup, "--setup-once")
 
 
 def main():
