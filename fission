@@ -282,9 +282,9 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None):
     commands = planner = None
     if registration:
         from startup import review_catalogue
-        edition, recheck = registration
+        recheck = registration.recheck
         commands = desktop_commands(ROOT, sdk, scratch, RUNTIME)
-        if not review_catalogue(commands[0], scratch, edition):
+        if not review_catalogue(commands[0], scratch, registration.edition):
             return
     image = args.image or choose_image()
     resources = Resources(ROOT, sdk, scratch, RUNTIME)
@@ -415,7 +415,8 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None):
                 if registration:
                     recheck()
                 args.window = choice.console
-                run_desk(commands, scratch, args, executable, disk, plan, planner, emit, choice.dark, cdrom)
+                run_desk(commands, scratch, args, executable, disk, plan, planner, emit, choice.dark, cdrom,
+                         registration)
                 return
 
 

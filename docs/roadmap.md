@@ -69,6 +69,12 @@
   reopened the Ny viewer without a guest. Simulated a write failure on
   each side of dispatch. Manual controls remained available.
 
+- [Catalogue admission](adr/0016-catalogue-admission.md) keeps an active
+  local assistant tied to the reviewed build. Withdrew a pending pause
+  on a running guest and reinstalled the same build. Manual controls
+  still worked and the assistant stayed disconnected. Verified that a
+  change after approval blocked the simulated monitor command.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted

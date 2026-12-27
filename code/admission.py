@@ -57,12 +57,12 @@ def _build_step(command, sdk, artifact):
 
 def _compile(root, sdk, directory):
     kit = Path(os.getenv("DIMENSION_ROOT") or root.parent / "exec-anomalous-dimension").resolve()
-    source = kit / "code/anomalous.admission/open.ny"
-    if not source.is_file() or "pub fn check_admission_receipt(" not in source.read_text():
-        raise RuntimeError("Set DIMENSION_ROOT to a Dimension SDK with admission receipts.")
+    source = kit / "code/anomalous.inventory/open.ny"
+    if not source.is_file() or "pub fn check_inventory_receipt(" not in source.read_text():
+        raise RuntimeError("Set DIMENSION_ROOT to a Dimension SDK with inventory admission receipts.")
     artifact = directory / "approval.nil"
     _build_step([kit / "dimension", "build", root / "code/approval.ny", artifact,
-                 "anomalous.admission"], sdk, artifact)
+                 "anomalous.inventory"], sdk, artifact)
     return artifact
 
 
@@ -143,7 +143,7 @@ def _exchange(worker, line, expected, deadline):
     return True
 
 
-def authorize(command, action, subject, resolve, expires, *, on_receipt=None) -> bool:
+def authorize(command, action, subject, resolve, expires, *, on_receipt=None, pass_fds=()) -> bool:
     """Consume an explicit approval under the caller's serialized session lock.
 
     resolve() returns the live attended subject, or None if approval is stale.
@@ -163,7 +163,7 @@ def authorize(command, action, subject, resolve, expires, *, on_receipt=None) ->
     deadline = _now() + _WORKER_MS
     worker = subprocess.Popen(
         command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        bufsize=0, start_new_session=True,
+        bufsize=0, start_new_session=True, pass_fds=pass_fds,
     )
     try:
         os.set_blocking(worker.stdin.fileno(), False)

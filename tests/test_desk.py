@@ -301,6 +301,45 @@ class DeskTests(unittest.TestCase):
         self.desk.state = self.state
         return model
 
+    def test_withdrawal_stops_inference_and_reinstall_cannot_restart_it(self):
+        model = self.local_assistant()
+        self.desk.registration = Mock()
+        self.desk.registration.current.return_value = True
+        self.press("ask Please pause")
+        self.desk.registration.current.return_value = False
+        self.desk.observe()
+        model.cancel.assert_called_once_with()
+        self.assertTrue(self.desk.withdrawn)
+        self.desk.registration.current.return_value = True
+        self.press("ask Resume")
+        self.desk.poll_model()
+        self.desk.offer("pause")
+        self.assertIsNone(self.desk.review)
+        model.start.assert_called_once_with(b"Please pause")
+        model.poll.assert_not_called()
+        self.worker.assert_not_called()
+        self.assertEqual(self.sent, [])
+        self.press("pause")
+        self.assertEqual(self.sent, ["stop"])
+        self.assertEqual(self.desk.notice, "Guest paused.")
+
+    def test_withdrawal_preserves_operator_review_but_invalidates_old_click(self):
+        self.local_assistant()
+        self.saved_guest()
+        self.press("end")
+        review = self.desk.review
+        old = self.desk.revision
+        self.desk.registration = Mock()
+        self.desk.registration.current.return_value = False
+        self.desk.observe()
+        self.assertIs(self.desk.review, review)
+        self.clock += 500
+        self.desk.input(f"{old} allow".encode())
+        self.worker.assert_not_called()
+        self.press("allow")
+        self.assertEqual(self.sent, ["system_powerdown"])
+        self.assertIn("Power request sent", self.desk.notice)
+
     def test_local_text_can_only_propose_and_its_result_stays_in_the_window(self):
         model = self.local_assistant()
         model.poll.return_value = "status"
