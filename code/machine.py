@@ -5,8 +5,10 @@
 
 from contextlib import contextmanager, ExitStack
 import ctypes
+from dataclasses import dataclass
 import errno
 import fcntl
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -14,13 +16,24 @@ import stat
 import tempfile
 from typing import Iterator
 
-from media import MAX_DISK_BYTES, QCOW_METADATA_BYTES, Media, _identify, validate_disk
+from media import MAX_DISK_BYTES, QCOW_METADATA_BYTES, Media, _check_drive, _identify, validate_disk
 
 
 _MARKER = "machine.fission"
+_SNAPSHOT = "snapshot.fission"
 _DISKS = {"raw": "disk.img", "qcow2": "disk.qcow2"}
 _DIRECTORY = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _CREATE = os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    """A pinned, read-only disk with a recorded capacity and file checksum."""
+
+    fd: int
+    kind: str
+    size: int
+    digest: str
 
 
 def capacity_bytes(source: Media) -> int:
@@ -71,11 +84,12 @@ def _private(fd, directory=False):
     return info
 
 
-def _lock(fd):
+def _lock(fd, *, snapshot=False):
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        raise ValueError("This saved machine is already in use.") from None
+        label = "snapshot" if snapshot else "saved machine"
+        raise ValueError(f"This {label} is already in use.") from None
 
 
 @contextmanager
@@ -94,52 +108,111 @@ def _file(directory, name, flags):
 
 
 @contextmanager
-def open_machine(path) -> Iterator[Media]:
-    """Keep the directory and disk locked through the entire review and run."""
+def _open_bundle(path, *, snapshot):
     path = Path(path)
-    if path.name == _MARKER and not stat.S_ISDIR(path.lstat().st_mode):
+    name = _SNAPSHOT if snapshot else _MARKER
+    suffix = ".fission-snapshot" if snapshot else ".fission"
+    if path.name == name and not stat.S_ISDIR(path.lstat().st_mode):
         path = path.parent
-    if path.suffix != ".fission":
-        raise ValueError("Select a .fission directory or its machine.fission file.")
+    if path.suffix != suffix:
+        raise ValueError(f"Select a {suffix} directory or its {name} file.")
     with _directory(path) as directory:
         _private(directory, directory=True)
-        _lock(directory)
-        with _file(directory, _MARKER, os.O_RDONLY) as marker:
-            match = re.fullmatch(rb"fission\.machine\.v1 (raw|qcow2) ([1-9][0-9]{0,10})\n",
-                                 os.pread(marker, 64, 0))
+        _lock(directory, snapshot=snapshot)
+        with _file(directory, name, os.O_RDONLY) as marker:
+            pattern = (rb"fission\.snapshot\.v1 (raw|qcow2) ([1-9][0-9]{0,10}) ([0-9a-f]{64})\n" if snapshot
+                       else rb"fission\.machine\.v1 (raw|qcow2) ([1-9][0-9]{0,10})\n")
+            match = re.fullmatch(pattern, os.pread(marker, 128, 0))
         if match is None:
-            raise ValueError("Unknown or malformed Fission machine descriptor.")
+            raise ValueError(f"Unknown or malformed {name} descriptor.")
         kind = match[1].decode("ascii")
         capacity = int(match[2])
         _capacity(capacity)
-        with _file(directory, _DISKS[kind], os.O_RDWR) as fd:
-            _lock(fd)
+        with _file(directory, _DISKS[kind], os.O_RDONLY if snapshot else os.O_RDWR) as fd:
+            _lock(fd, snapshot=snapshot)
             _private(fd)
             validate_disk(fd, kind, capacity)
-            try:
-                yield Media(fd, kind, capacity, persistent=True)
-            finally:
-                os.fsync(fd)
+            yield fd, kind, capacity, match[3].decode("ascii") if snapshot else None
+
+
+@contextmanager
+def open_machine(path) -> Iterator[Media]:
+    """Keep the directory and disk locked through the entire review and run."""
+    with _open_bundle(path, snapshot=False) as (fd, kind, capacity, _):
+        try:
+            yield Media(fd, kind, capacity, persistent=True)
+        finally:
+            os.fsync(fd)
+
+
+@contextmanager
+def open_snapshot(path) -> Iterator[Snapshot]:
+    """Check format and geometry now. Verify the full checksum on restore."""
+    with _open_bundle(path, snapshot=True) as fields:
+        yield Snapshot(*fields)
+
+
+def _version(fd):
+    info = os.fstat(fd)
+    return info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _digest(fd):
+    # Include holes as zeroes so copying to a different filesystem preserves
+    # the checksum. A qcow2 file can be much shorter than its virtual disk.
+    before = _version(fd)
+    digest = hashlib.sha256()
+    offset = 0
+    while offset < before[0]:
+        block = os.pread(fd, min(before[0] - offset, 1024 ** 2), offset)
+        if not block:
+            raise ValueError("Disk truncated during checksum verification.")
+        digest.update(block)
+        offset += len(block)
+    if _version(fd) != before:
+        raise ValueError("Disk changed during checksum verification.")
+    return digest.hexdigest()
+
+
+def _check_snapshot(snapshot):
+    if (not isinstance(snapshot, Snapshot)
+            or fcntl.fcntl(snapshot.fd, fcntl.F_GETFL) & os.O_ACCMODE != os.O_RDONLY):
+        raise ValueError("Choose a read-only snapshot.")
+    _private(snapshot.fd)
+    validate_disk(snapshot.fd, snapshot.kind, snapshot.size)
+
+
+def _verify(fd, expected):
+    if _digest(fd) != expected:
+        raise ValueError("Snapshot checksum mismatch. The disk may be damaged.")
+
+
+def verify_snapshot(snapshot: Snapshot) -> None:
+    """Check the complete snapshot disk without creating a machine."""
+    _check_snapshot(snapshot)
+    _verify(snapshot.fd, snapshot.digest)
 
 
 def _copy_disk(source, target):
-    before = os.fstat(source.fd)
-    if before.st_size != source.size:
+    before = _version(source.fd)
+    managed = isinstance(source, Snapshot) or source.persistent
+    size = before[0]
+    if (not managed and size != source.size) or size > source.size + QCOW_METADATA_BYTES:
         raise ValueError("The source disk changed before copying.")
     # Skip holes. Filesystems without extent lookups can still produce a
     # sparse destination by skipping chunks that contain only zeroes.
-    os.ftruncate(target, source.size)
+    os.ftruncate(target, size)
     offset = 0
-    while offset < source.size:
+    while offset < size:
         try:
             offset = os.lseek(source.fd, offset, os.SEEK_DATA)
-            end = min(os.lseek(source.fd, offset, os.SEEK_HOLE), source.size)
+            end = min(os.lseek(source.fd, offset, os.SEEK_HOLE), size)
         except OSError as exc:
             if exc.errno == errno.ENXIO:
                 break
             if exc.errno not in (errno.EINVAL, errno.EOPNOTSUPP):
                 raise
-            end = source.size
+            end = size
         while offset < end:
             block = os.pread(source.fd, min(end - offset, 1024 ** 2), offset)
             if not block:
@@ -147,9 +220,8 @@ def _copy_disk(source, target):
             if block.count(0) != len(block) and os.pwrite(target, block, offset) != len(block):
                 raise OSError("Incomplete disk copy.")
             offset += len(block)
-    after = os.fstat(source.fd)
-    if (after.st_size != before.st_size or after.st_mtime_ns != before.st_mtime_ns
-            or after.st_ctime_ns != before.st_ctime_ns or _identify(target, source.size) != source.kind):
+    # A managed raw disk can be blank or contain a guest-written boot sector.
+    if _version(source.fd) != before or (not managed and _identify(target, size) != source.kind):
         raise ValueError("The source disk changed while copying.")
 
 
@@ -167,11 +239,9 @@ def _publish(parent, staging, name):
 @contextmanager
 def create_machine(destination, source: Media, capacity: int) -> Iterator[Media]:
     """Publish a complete independent clone or blank install disk, then hold it."""
-    path = Path(destination)
-    if path.suffix != ".fission":
-        raise ValueError("Choose a new directory ending in .fission.")
     _capacity(capacity)
-    if source.persistent or fcntl.fcntl(source.fd, fcntl.F_GETFL) & os.O_ACCMODE != os.O_RDONLY:
+    if (not isinstance(source, Media) or source.persistent
+            or fcntl.fcntl(source.fd, fcntl.F_GETFL) & os.O_ACCMODE != os.O_RDONLY):
         raise ValueError("Choose a read-only source image.")
     if source.kind == "iso":
         if capacity % 1024**3:
@@ -182,13 +252,45 @@ def create_machine(destination, source: Media, capacity: int) -> Iterator[Media]
             raise ValueError("The requested capacity does not match the source disk.")
         kind = source.kind
 
+    with _create_bundle(destination, source, kind, capacity) as (fd, _):
+        yield Media(fd, kind, capacity, persistent=True)
+
+
+def create_snapshot(destination, source: Media) -> str:
+    """Copy an exclusively held saved machine to a new offline snapshot."""
+    if not isinstance(source, Media) or not source.persistent:
+        raise ValueError("Choose a saved machine to snapshot.")
+    _check_drive(source)
+    with _create_bundle(destination, source, source.kind, source.size, snapshot=True) as (_, digest):
+        return digest
+
+
+@contextmanager
+def restore_snapshot(destination, snapshot: Snapshot) -> Iterator[Media]:
+    """Verify the restored copy before publishing it as a new machine."""
+    _check_snapshot(snapshot)
+    with _create_bundle(destination, snapshot, snapshot.kind, snapshot.size) as (fd, _):
+        yield Media(fd, snapshot.kind, snapshot.size, persistent=True)
+
+
+@contextmanager
+def _create_bundle(destination, source, kind, capacity, *, snapshot=False):
+    path = Path(destination)
+    suffix = ".fission-snapshot" if snapshot else ".fission"
+    if path.suffix != suffix:
+        raise ValueError(f"Choose a new directory ending in {suffix}.")
     with ExitStack() as held, _directory(path.parent) as parent:
+        # Check the pinned parent so relative paths from inside an existing
+        # machine or snapshot cannot nest one bundle within another.
+        location = Path(os.readlink(f"/proc/self/fd/{parent}"))
+        if any(part.endswith((".fission", ".fission-snapshot")) for part in location.parts):
+            raise ValueError("Choose a location outside the machine or snapshot folder.")
         try:
             os.stat(path.name, dir_fd=parent, follow_symlinks=False)
         except FileNotFoundError:
             pass
         else:
-            raise FileExistsError("Choose a new machine directory. That name already exists.")
+            raise FileExistsError("Choose a new directory. That name already exists.")
         with tempfile.TemporaryDirectory(prefix=".fission-", dir=f"/proc/self/fd/{parent}") as temp:
             staging = Path(temp).name
             directory = os.open(staging, _DIRECTORY | os.O_RDONLY, dir_fd=parent)
@@ -205,12 +307,23 @@ def create_machine(destination, source: Media, capacity: int) -> Iterator[Media]
             _private(fd)
             validate_disk(fd, kind, capacity)
             os.fsync(fd)
-            marker = os.open(_MARKER, _CREATE | os.O_WRONLY, 0o600, dir_fd=directory)
+            digest = None
+            if snapshot:
+                # Check the bytes on both sides of the copy. Recording only
+                # the target's digest would bless a faulty write.
+                digest = _digest(source.fd)
+                _verify(fd, digest)
+                data = f"fission.snapshot.v1 {kind} {capacity} {digest}\n".encode("ascii")
+            else:
+                if isinstance(source, Snapshot):
+                    _verify(fd, source.digest)
+                data = f"fission.machine.v1 {kind} {capacity}\n".encode("ascii")
+            name = _SNAPSHOT if snapshot else _MARKER
+            marker = os.open(name, _CREATE | os.O_WRONLY, 0o600, dir_fd=directory)
             try:
                 _private(marker)
-                data = f"fission.machine.v1 {kind} {capacity}\n".encode("ascii")
                 if os.write(marker, data) != len(data):
-                    raise OSError("Incomplete machine descriptor.")
+                    raise OSError(f"Incomplete {name} descriptor.")
                 os.fsync(marker)
             finally:
                 os.close(marker)
@@ -218,6 +331,7 @@ def create_machine(destination, source: Media, capacity: int) -> Iterator[Media]
             _publish(parent, staging, path.name)
             os.fsync(parent)
         try:
-            yield Media(fd, kind, capacity, persistent=True)
+            yield fd, digest
         finally:
-            os.fsync(fd)
+            if not snapshot:
+                os.fsync(fd)

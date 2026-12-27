@@ -5,6 +5,7 @@
 
 import fcntl
 import os
+from pathlib import Path
 import stat
 import struct
 from contextlib import contextmanager
@@ -107,6 +108,11 @@ def _identify(fd: int, size: int) -> str:
 @contextmanager
 def open_media(path: str) -> Iterator[Media]:
     """Pin one regular file until QEMU inherits it through pass_fds."""
+    # The graphical picker can show the internal disk beside its marker.
+    # Do not mistake it for an ordinary image and skip snapshot verification.
+    target = Path(path).absolute()
+    if target.parent.suffix == ".fission-snapshot" and target.name in ("disk.img", "disk.qcow2"):
+        raise ValueError("Select snapshot.fission to verify and restore this disk.")
     # O_PATH allows us to reject devices, FIFOs and symlinks before opening
     # them for I/O. Reopen the pinned inode, never the caller's name.
     ref = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
