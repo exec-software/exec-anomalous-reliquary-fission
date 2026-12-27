@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
-from media import open_media, qemu_args
+from media import MAX_DISK_BYTES, QCOW_METADATA_BYTES, Media, open_media, qemu_args
 
 
 def bios_disk():
@@ -92,6 +92,82 @@ class MediaTests(unittest.TestCase):
             args = qemu_args(media, "iso", 512, 1, "tcg", False)
             self.assertIn(f"file=/proc/self/fd/{media.fd},format=raw,media=cdrom,readonly=on", args)
             self.assertIn("order=d", args)
+
+    def test_install_requires_a_separate_read_only_disc_and_writable_saved_disk(self):
+        self.path.write_bytes(hybrid_disc())
+        self.path.chmod(0o600)
+        disk = self.path.with_suffix(".img")
+        disk.write_bytes(bytes(1024))
+        disk.chmod(0o600)
+        with open_media(self.path) as disc, disk.open("r+b") as target, self.path.open("r+b") as rw:
+            saved = Media(target.fileno(), "raw", 1024, persistent=True)
+            args = qemu_args(saved, "anomalous", 512, 2, "tcg", False, cdrom=disc)
+            self.assertIn(f"file=/proc/self/fd/{saved.fd},format=raw,cache=writethrough", args)
+            self.assertIn(f"file=/proc/self/fd/{disc.fd},format=raw,media=cdrom,readonly=on", args)
+            self.assertIn("order=c,once=d", args)
+            self.assertNotIn("snapshot=on", " ".join(args))
+            self.assertNotIn(str(self.path), " ".join(args))
+            for wrong in (
+                Media(rw.fileno(), "iso", disc.size),
+                Media(disc.fd, "iso", disc.size, persistent=True),
+                Media(disc.fd, "raw", disc.size),
+                Media(disc.fd, "iso", disc.size - 512),
+            ):
+                with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                    qemu_args(saved, "anomalous", 512, 2, "tcg", False, cdrom=wrong)
+            # A hybrid ISO cannot serve as both target disk and source CD.
+            hybrid = Media(rw.fileno(), "raw", disc.size, persistent=True)
+            with self.assertRaises(ValueError):
+                qemu_args(hybrid, "anomalous", 512, 2, "tcg", False, cdrom=disc)
+            with self.assertRaises(ValueError):
+                qemu_args(disc, "iso", 512, 2, "tcg", False, cdrom=disc)
+
+    def test_read_only_source_cannot_turn_into_a_saved_disk(self):
+        self.path.write_bytes(bios_disk())
+        with open_media(self.path) as source:
+            self.assertFalse(source.persistent)
+            for mode in (True, 1, "yes"):
+                with self.subTest(mode=mode), self.assertRaises(ValueError):
+                    disk = Media(source.fd, source.kind, source.size, persistent=mode)
+                    qemu_args(disk, "anomalous", 256, 1, "tcg", False)
+
+    def test_recheck_saved_disk_capacity_and_backing_files_at_launch(self):
+        self.path.write_bytes(qcow_header())
+        self.path.chmod(0o600)
+        with self.path.open("r+b") as disk:
+            saved = Media(disk.fileno(), "qcow2", 1 << 24, persistent=True)
+            args = qemu_args(saved, "lambda", 256, 1, "tcg", False)
+            self.assertIn(f"file=/proc/self/fd/{saved.fd},format=qcow2,if=virtio,cache=writethrough", args)
+            for capacity in (512, 513, MAX_DISK_BYTES + 512):
+                with self.subTest(capacity=capacity), self.assertRaises(ValueError):
+                    changed = Media(saved.fd, "qcow2", capacity, persistent=True)
+                    qemu_args(changed, "lambda", 256, 1, "tcg", False)
+            os.pwrite(saved.fd, b"\x01", 15)
+            with self.assertRaisesRegex(ValueError, "backing"):
+                qemu_args(saved, "lambda", 256, 1, "tcg", False)
+            os.pwrite(saved.fd, b"\0", 15)
+            disk.truncate(saved.size + QCOW_METADATA_BYTES + 1)
+            with self.assertRaises(ValueError):
+                qemu_args(saved, "lambda", 256, 1, "tcg", False)
+            with self.assertRaises(ValueError):
+                qemu_args(Media(saved.fd, "raw", 512, True), "anomalous", 256, 1, "tcg", False)
+
+    def test_saved_disk_must_still_be_private_and_linked_at_launch(self):
+        self.path.write_bytes(bios_disk())
+        with self.path.open("r+b") as disk:
+            saved = Media(disk.fileno(), "raw", 512, True)
+            self.path.chmod(0o640)
+            with self.assertRaisesRegex(ValueError, "private"):
+                qemu_args(saved, "anomalous", 64, 1, "tcg", False)
+            self.path.chmod(0o600)
+            other = self.path.with_suffix(".link")
+            os.link(self.path, other)
+            with self.assertRaisesRegex(ValueError, "private"):
+                qemu_args(saved, "anomalous", 64, 1, "tcg", False)
+            other.unlink()
+            self.path.unlink()
+            with self.assertRaisesRegex(ValueError, "private"):
+                qemu_args(saved, "anomalous", 64, 1, "tcg", False)
 
     def test_nonbootable_or_damaged_iso_is_not_treated_as_raw(self):
         for offset in (17 * 2048, 18 * 2048 + 28, 18 * 2048 + 32, 18 * 2048 + 40):

@@ -1,8 +1,9 @@
 # Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
 # SPDX-License-Identifier: MIT
 
-"""Read-only, descriptor-pinned boot media for the hosted Linux backend."""
+"""Descriptor-pinned boot images and private machine disks on Linux."""
 
+import fcntl
 import os
 import stat
 import struct
@@ -11,11 +12,17 @@ from dataclasses import dataclass
 from typing import Iterator
 
 
+MAX_DISK_BYTES = 32 * 1024**3
+QCOW_METADATA_BYTES = 1024**3
+
+
 @dataclass(frozen=True)
 class Media:
     fd: int
     kind: str
+    # Source length for read-only inputs, virtual capacity for a saved disk.
     size: int
+    persistent: bool = False
 
 
 def _check_qcow2(fd: int, header: bytes, size: int) -> None:
@@ -116,6 +123,43 @@ def open_media(path: str) -> Iterator[Media]:
         os.close(fd)
 
 
+def validate_disk(fd: int, kind: str, capacity: int) -> None:
+    """Recheck saved geometry on open and again at the end of setup."""
+    if (kind not in ("raw", "qcow2") or type(capacity) is not int
+            or not 512 <= capacity <= MAX_DISK_BYTES or capacity % 512):
+        raise ValueError("invalid saved disk capacity or format")
+    size = os.fstat(fd).st_size
+    if kind == "raw":
+        # A blank installer target need not have a boot signature yet.
+        if size != capacity:
+            raise ValueError("The raw disk size differs from its saved capacity.")
+    else:
+        header = os.pread(fd, 512, 0)
+        if (header[:4] != b"QFI\xfb" or size > capacity + QCOW_METADATA_BYTES
+                or int.from_bytes(header[24:32], "big") != capacity):
+            raise ValueError("The qcow2 disk does not match its saved geometry.")
+        _check_qcow2(fd, header, size)
+
+
+def _check_drive(media: Media) -> os.stat_result:
+    # QEMU reopens the inode via /proc. Check the original access mode before
+    # building a writable drive, even when the caller owns the source image.
+    if type(media.persistent) is not bool:
+        raise ValueError("invalid disk mode")
+    expected = os.O_RDWR if media.persistent else os.O_RDONLY
+    flags = fcntl.fcntl(media.fd, fcntl.F_GETFL)
+    info = os.fstat(media.fd)
+    if not stat.S_ISREG(info.st_mode) or flags & os.O_PATH or flags & os.O_ACCMODE != expected:
+        raise ValueError("drive descriptor does not match the requested disk mode")
+    if media.persistent:
+        # A change during review must not turn this into a shared or
+        # unlinked disk whose writes would disappear after the last close.
+        if info.st_nlink != 1 or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
+            raise ValueError("saved disk is no longer a private, singly linked file")
+        validate_disk(media.fd, media.kind, media.size)
+    return info
+
+
 def qemu_args(
     media: Media,
     profile: str,
@@ -123,6 +167,7 @@ def qemu_args(
     cpus: int,
     accel: str,
     window: bool,
+    cdrom: Media | None = None,
 ) -> list[str]:
     """Build a fixed x86-64 device layout. The caller supplies QMP and serial channels."""
     expected = {"anomalous": "raw", "lambda": "qcow2", "iso": "iso"}
@@ -135,6 +180,15 @@ def qemu_args(
     if accel not in ("tcg", "kvm") or type(window) is not bool:
         raise ValueError("invalid accelerator or display selection")
 
+    disk = _check_drive(media)
+    if cdrom is not None:
+        if not media.persistent or media.kind != "raw" or cdrom.kind != "iso" or cdrom.persistent:
+            raise ValueError("installation requires a saved raw disk and a read-only BIOS ISO")
+        disc = _check_drive(cdrom)
+        if (os.path.samestat(disk, disc) or disc.st_size != cdrom.size
+                or _identify(cdrom.fd, disc.st_size) != "iso"):
+            raise ValueError("invalid or changed installation disc")
+
     titles = {"anomalous": "Anomalous disk", "lambda": "Lambda disk", "iso": "Boot CD"}
     args = [
         "-name", "Fission - " + titles[profile],
@@ -146,19 +200,23 @@ def qemu_args(
         "-display", "gtk,gl=off" if window else "none",
     ]
     # The original pathname never reaches QEMU's comma-separated argument
-    # parser. The guest may write to temporary overlays only.
+    # parser. Only the separate, writable machine disk bypasses snapshots.
     drive = f"file=/proc/self/fd/{media.fd}"
+    writes = ",cache=writethrough" if media.persistent else ",snapshot=on"
     if profile == "lambda":
         args += [
             "-device", "virtio-rng-pci",
             "-device", "virtio-vga,edid=off,xres=1280,yres=800",
             "-global", "isa-fdc.fdtypeA=none",
-            "-drive", drive + ",format=qcow2,if=virtio,snapshot=on",
+            "-drive", drive + ",format=qcow2,if=virtio" + writes,
         ]
     else:
         args += ["-vga", "std"]
         if profile == "iso":
             args += ["-drive", drive + ",format=raw,media=cdrom,readonly=on", "-boot", "order=d"]
         else:
-            args += ["-drive", drive + ",format=raw,snapshot=on"]
+            args += ["-drive", drive + ",format=raw" + writes]
+            if cdrom is not None:
+                args += ["-drive", f"file=/proc/self/fd/{cdrom.fd},format=raw,media=cdrom,readonly=on",
+                         "-boot", "order=c,once=d"]
     return args

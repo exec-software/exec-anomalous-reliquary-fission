@@ -1,7 +1,7 @@
 # Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
 # SPDX-License-Identifier: MIT
 
-"""Linux-only host for one disposable QEMU child. No listener or persistent guest ID."""
+"""Linux-only host for one QEMU child. No listener or persistent guest ID."""
 
 import ctypes
 import json
@@ -17,7 +17,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from media import qemu_args
+from media import QCOW_METADATA_BYTES, qemu_args
 from monitor import Monitor, MonitorError
 
 
@@ -56,13 +56,14 @@ class SerialWitness:
 
 
 class Session:
-    def __init__(self, process, planner, witness, scratch):
+    def __init__(self, process, planner, witness, scratch, persistent=False):
         # Separate from the public guest label and changing state revision.
         self.incarnation = secrets.token_hex(16)
         self.process = process
         self.planner = planner
         self.witness = witness
         self.scratch = scratch
+        self.persistent = persistent
         self.monitor = Monitor(process.stdout, process.stdin)
 
     def state(self):
@@ -97,6 +98,16 @@ class Session:
         except FileExistsError as exc:
             raise Refused("Capture already exists. Choose a new file.") from exc
 
+    def powerdown(self, *, guard=None):
+        """Signal the guest's ACPI power button. Only process exit confirms a stop."""
+        if not self.persistent or self.state() != "running":
+            raise Refused("Guest shutdown needs a running saved machine.")
+        expected = self.planner("transition", "running", "shutdown")["expected"]
+        if (expected != "stopped" or self.state() != "running"
+                or (guard is not None and not guard("running"))):
+            raise Refused("The reviewed shutdown request is no longer current.")
+        self.monitor.execute("system_powerdown")
+
     def act(self, action, capture=None, *, guard=None):
         before = self.state()
         expected = self.planner("transition", before, action)["expected"]
@@ -121,13 +132,23 @@ class Session:
         return observed
 
 
-def _prepare_child(parent):
+def _file_limit(media):
+    if not media.persistent:
+        return 2 * 1024**3
+    # RLIMIT_FSIZE applies to each file, including the private PNG capture.
+    # The raw block device has a fixed length even for very small guests.
+    capacity = media.size + (QCOW_METADATA_BYTES if media.kind == "qcow2" else 0)
+    soft, _ = resource.getrlimit(resource.RLIMIT_FSIZE)
+    if soft != resource.RLIM_INFINITY and soft < capacity:
+        raise Refused("The host file size limit is too low for this saved disk.")
+    return max(64 * 1024**2, capacity)
+
+
+def _prepare_child(parent, limit):
     # Called before exec in the single-threaded launcher, before starting the
     # serial reader. A forcibly killed launcher must not leave a runaway VM.
-    # Limit the disposable overlay even on a large guest disk. Respect a
-    # smaller inherited soft limit, and keep core dumps out of the workspace.
+    # Respect a smaller inherited soft limit and keep core dumps out of the workspace.
     soft, _ = resource.getrlimit(resource.RLIMIT_FSIZE)
-    limit = 2 * 1024**3
     if soft != resource.RLIM_INFINITY:
         limit = min(soft, limit)
     resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
@@ -150,9 +171,10 @@ def _reap(process):
 
 
 @contextmanager
-def launch(executable, media, plan, planner, window=False, event=None):
+def launch(executable, media, plan, planner, window=False, event=None, cdrom=None):
     args = qemu_args(media, plan["profile"], plan["memory_mib"], plan["cpus"],
-                     plan["accelerator"], window)
+                     plan["accelerator"], window, cdrom)
+    limit = _file_limit(media)
     # These are inherited private channels, never network endpoints.
     parent, child = socket.socketpair()
     with parent, child, tempfile.TemporaryDirectory(prefix="fission-") as scratch:
@@ -169,9 +191,12 @@ def launch(executable, media, plan, planner, window=False, event=None):
                     env[key] = os.environ[key]
             env.setdefault("XAUTHORITY", str(Path.home() / ".Xauthority"))
         owner = os.getpid()
+        pass_fds = (media.fd, child.fileno())
+        if cdrom is not None:
+            pass_fds += (cdrom.fd,)
         process = subprocess.Popen(
             [executable, *args], cwd=scratch, env=env, start_new_session=True,
-            preexec_fn=lambda: _prepare_child(owner), pass_fds=(media.fd, child.fileno()),
+            preexec_fn=lambda: _prepare_child(owner, limit), pass_fds=pass_fds,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0,
         )
         child.close()
@@ -179,7 +204,7 @@ def launch(executable, media, plan, planner, window=False, event=None):
         thread = threading.Thread(target=witness.watch, daemon=True)
         try:
             thread.start()
-            session = Session(process, planner, witness, Path(scratch))
+            session = Session(process, planner, witness, Path(scratch), media.persistent)
             session.monitor.handshake()
             kvm = session.monitor.execute("query-kvm")
             if kvm.get("enabled") is not (plan["accelerator"] == "kvm"):
@@ -189,3 +214,5 @@ def launch(executable, media, plan, planner, window=False, event=None):
             _reap(process)
             if thread.is_alive():
                 thread.join(timeout=1)
+            if media.persistent:
+                os.fsync(media.fd)
