@@ -4,26 +4,20 @@
 """Private Linux machine directories. Only the managed disk is writable by QEMU."""
 
 from contextlib import contextmanager, ExitStack
-import ctypes
 from dataclasses import dataclass
 import errno
 import fcntl
 import hashlib
 import os
 from pathlib import Path
-import re
 import stat
 import tempfile
 from typing import Iterator
 
-from media import MAX_DISK_BYTES, QCOW_METADATA_BYTES, Media, _check_drive, _identify, validate_disk
-
-
-_MARKER = "machine.fission"
-_SNAPSHOT = "snapshot.fission"
-_DISKS = {"raw": "disk.img", "qcow2": "disk.qcow2"}
-_DIRECTORY = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-_CREATE = os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+from bundle import (_CREATE, _DIRECTORY, _DISKS, _MARKER, _SNAPSHOT, _capacity, _directory,
+                    _file, _private, _publish, descriptor, folder_path)
+from media import QCOW_METADATA_BYTES, Media, _check_drive, _identify, validate_disk
+from storage import admit_disk
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -41,6 +35,7 @@ class Snapshot:
     kind: str
     size: int
     digest: str
+    directory: int = -1
 
 
 def capacity_bytes(source: Media) -> int:
@@ -56,62 +51,12 @@ def capacity_bytes(source: Media) -> int:
     raise ValueError("Invalid source disk geometry.")
 
 
-def _capacity(value):
-    if type(value) is not int or not 512 <= value <= MAX_DISK_BYTES or value % 512:
-        raise ValueError("Saved disks must use whole sectors and fit within 32 GiB.")
-
-
-@contextmanager
-def _directory(path):
-    # Walk from a pinned starting point. Do not follow a symlink even in
-    # the parent of a machine.fission selected through a file picker.
-    fd = os.open(path.anchor or ".", _DIRECTORY | os.O_PATH)
-    try:
-        for part in path.parts:
-            if part == path.anchor:
-                continue
-            child = os.open(part, _DIRECTORY | os.O_PATH, dir_fd=fd)
-            os.close(fd)
-            fd = child
-        readable = os.open(".", _DIRECTORY | os.O_RDONLY, dir_fd=fd)
-        try:
-            yield readable
-        finally:
-            os.close(readable)
-    finally:
-        os.close(fd)
-
-
-def _private(fd, directory=False):
-    info = os.fstat(fd)
-    kind = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
-    mode = 0o700 if directory else 0o600
-    if not kind or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != mode:
-        raise ValueError("Expected an owner-only machine directory and private regular files without hard links.")
-    return info
-
-
 def _lock(fd, *, snapshot=False):
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         label = "snapshot" if snapshot else "saved machine"
         raise ValueError(f"This {label} is already in use.") from None
-
-
-@contextmanager
-def _file(directory, name, flags):
-    # Reject special files before requesting any access to their contents.
-    ref = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
-    try:
-        _private(ref)
-        fd = os.open(f"/proc/self/fd/{ref}", flags | os.O_CLOEXEC)
-    finally:
-        os.close(ref)
-    try:
-        yield fd
-    finally:
-        os.close(fd)
 
 
 @contextmanager
@@ -126,20 +71,12 @@ def _open_bundle(path, *, snapshot):
     with _directory(path) as directory:
         _private(directory, directory=True)
         _lock(directory, snapshot=snapshot)
-        with _file(directory, name, os.O_RDONLY) as marker:
-            pattern = (rb"fission\.snapshot\.v1 (raw|qcow2) ([1-9][0-9]{0,10}) ([0-9a-f]{64})\n" if snapshot
-                       else rb"fission\.machine\.v1 (raw|qcow2) ([1-9][0-9]{0,10})\n")
-            match = re.fullmatch(pattern, os.pread(marker, 128, 0))
-        if match is None:
-            raise ValueError(f"Unknown or malformed {name} descriptor.")
-        kind = match[1].decode("ascii")
-        capacity = int(match[2])
-        _capacity(capacity)
+        kind, capacity, digest = descriptor(directory, snapshot=snapshot)
         with _file(directory, _DISKS[kind], os.O_RDONLY if snapshot else os.O_RDWR) as fd:
             _lock(fd, snapshot=snapshot)
             _private(fd)
             validate_disk(fd, kind, capacity)
-            yield directory, fd, kind, capacity, match[3].decode("ascii") if snapshot else None
+            yield directory, fd, kind, capacity, digest
 
 
 @contextmanager
@@ -156,7 +93,7 @@ def open_machine(path) -> Iterator[Machine]:
 def open_snapshot(path) -> Iterator[Snapshot]:
     """Check format and geometry now. Verify the full checksum on restore."""
     with _open_bundle(path, snapshot=True) as fields:
-        yield Snapshot(*fields[1:])
+        yield Snapshot(*fields[1:], directory=fields[0])
 
 
 def _version(fd):
@@ -232,17 +169,6 @@ def _copy_disk(source, target):
         raise ValueError("The source disk changed while copying.")
 
 
-def _publish(parent, staging, name):
-    # Plain rename can replace an empty directory created during the copy.
-    # Linux RENAME_NOREPLACE makes the final name reservation atomic.
-    libc = ctypes.CDLL(None, use_errno=True)
-    if not hasattr(libc, "renameat2"):
-        raise OSError("Machine creation requires Linux renameat2.")
-    if libc.renameat2(parent, os.fsencode(staging), parent, os.fsencode(name), 1) != 0:
-        code = ctypes.get_errno()
-        raise OSError(code, os.strerror(code), name)
-
-
 @contextmanager
 def create_machine(destination, source: Media, capacity: int, *, initialize=None) -> Iterator[Machine]:
     """Publish a complete independent clone or blank install disk, then hold it."""
@@ -287,18 +213,15 @@ def _create_bundle(destination, source, kind, capacity, *, snapshot=False, initi
     if path.suffix != suffix:
         raise ValueError(f"Choose a new directory ending in {suffix}.")
     with ExitStack() as held, _directory(path.parent) as parent:
-        # Check the pinned parent so relative paths from inside an existing
-        # machine or snapshot cannot nest one bundle within another.
-        location = Path(os.readlink(f"/proc/self/fd/{parent}"))
-        if any(part.endswith((".fission", ".fission-snapshot")) for part in location.parts):
-            raise ValueError("Choose a location outside the machine or snapshot folder.")
+        folder_path(parent)
         try:
             os.stat(path.name, dir_fd=parent, follow_symlinks=False)
         except FileNotFoundError:
             pass
         else:
             raise FileExistsError("Choose a new directory. That name already exists.")
-        with tempfile.TemporaryDirectory(prefix=".fission-", dir=f"/proc/self/fd/{parent}") as temp:
+        with admit_disk(parent, capacity), \
+                tempfile.TemporaryDirectory(prefix=".fission-", dir=f"/proc/self/fd/{parent}") as temp:
             staging = Path(temp).name
             directory = os.open(staging, _DIRECTORY | os.O_RDONLY, dir_fd=parent)
             held.callback(os.close, directory)

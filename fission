@@ -30,6 +30,7 @@ from media import open_media
 from monitor import MonitorError
 from provider import Refused, launch
 from resources import Defaults, Resources
+from storage import MAX_GIB, StorageError, storage
 
 
 def has_kvm():
@@ -90,6 +91,11 @@ def parse_args():
     parser.add_argument("--json", action="store_true", help="write one JSON object per observation")
     commands = parser.add_subparsers(dest="mode", required=True)
     commands.add_parser("status", help="check host prerequisites without opening any disk")
+    usage = commands.add_parser("storage", help="inspect or limit the virtual disk capacity in one folder")
+    usage.add_argument("directory", type=Path, help="parent of saved machines and snapshots")
+    policy = usage.add_mutually_exclusive_group()
+    policy.add_argument("--limit", metavar="GiB", help="set the folder limit in whole GiB (1–65536)")
+    policy.add_argument("--clear", action="store_true", help="remove the limit without touching any disks")
     create = commands.add_parser("create", help="create an independent writable machine without booting it")
     create.add_argument("image", help="offline raw disk, standalone qcow2 or installer ISO")
     create.add_argument("destination", type=Path, help="new NAME.fission directory")
@@ -142,6 +148,10 @@ def parse_args():
         else:
             part.add_argument("--window", action="store_true", help="show the guest in a GTK window")
     args = parser.parse_args()
+    if args.mode == "storage" and args.limit is not None:
+        if not re.fullmatch(r"[1-9][0-9]{0,4}", args.limit) or int(args.limit) > MAX_GIB:
+            parser.error("Choose a storage limit of 1 to 65536 whole GiB.")
+        args.limit = int(args.limit)
     if args.mode == "create" and len(args.capacity) > 12:
         parser.error("Invalid disk capacity.")
     if args.mode in ("configure", "inspect", "desk", "run", "verify"):
@@ -228,7 +238,7 @@ def installer(stack, media, path):
 def open_graphical(args, sdk, scratch, executable, emit):
     from chooser import choose_copy, choose_image, choose_installer, choose_machine, disk_progress, show_error
     from desk import run_desk
-    from startup import desktop_commands, review_machine
+    from startup import desktop_commands, review_folder, review_machine
 
     if not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
         raise Refused("Select a graphical session to open Fission.")
@@ -268,6 +278,17 @@ def open_graphical(args, sdk, scratch, executable, emit):
                 # host can fall back to TCG. An unavailable toggle retains
                 # the existing preference, even on a software-only host.
                 preference = ("auto" if choice.engine == "kvm" else "tcg") if kvm else defaults.preference
+                if choice.action == "usage":
+                    try:
+                        result = review_folder(commands[0], scratch, image, media, suggested, kvm,
+                                               args.assistant is not None, choice)
+                        if result is None:
+                            return
+                        if result:
+                            notice = result
+                    except (OSError, ValueError) as exc:
+                        show_error(str(exc), title="Folder storage unavailable")
+                    continue
                 if choice.action in ("save", "reset"):
                     if choice.action == "reset":
                         suggested = Defaults().plan(planner, media.kind, kvm)
@@ -337,7 +358,11 @@ def open_graphical(args, sdk, scratch, executable, emit):
                     initialize = None
                     if choice.remember:
                         initialize = partial(resources.save, current=Defaults(), plan=plan, preference=preference)
-                    disk = disks.enter_context(new_machine(planner, media, destination, capacity, initialize=initialize))
+                    try:
+                        disk = disks.enter_context(new_machine(planner, media, destination, capacity, initialize=initialize))
+                    except StorageError as exc:
+                        show_error(str(exc), title="Disk operation failed")
+                        continue
                     if installing:
                         cdrom = media
                 args.window = choice.console
@@ -364,6 +389,13 @@ def main(args):
 
     # Offline recovery needs only the disk adapter. It never initializes
     # a session, builds the SDK or starts the provider.
+    if args.mode == "storage":
+        usage = storage(args.directory, 0 if args.clear else args.limit)
+        if args.json:
+            emit("storage", **usage.details())
+        else:
+            print(usage.summary())
+        return 0
     if args.mode == "snapshot":
         with open_machine(args.machine) as disk:
             digest = create_snapshot(args.destination, disk)
