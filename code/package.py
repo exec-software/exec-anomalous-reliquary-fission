@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "code"))
 
 from admission import build_native_admission
+from resources import build_preferences
 
 
 def copy(source, destination, mode=0o644):
@@ -25,24 +26,28 @@ def copy(source, destination, mode=0o644):
     destination.chmod(mode)
 
 
-def build_planner(sdk, work, destination):
-    source = ROOT / "code"
-    program = work / "planner.nil"
-    obj = work / "planner.o"
+def link_native(sdk, program, destination):
+    obj = program.with_suffix(".o")
     for command in (
-        [sdk / "nilcompiler", "--quiet", "--no-bundle", "-I", source, "-o", program, source / "main.ny"],
         [sdk / "nilassembler", "-o", obj, program],
         [sdk / "nillinker", "-o", destination, obj],
     ):
-        subprocess.run(command, cwd=work, env=dict(os.environ, NIL_STDLIB_PATH=str(sdk / "nilstd")),
-                       check=True, stdin=subprocess.DEVNULL, timeout=120)
+        subprocess.run(command, cwd=program.parent, check=True, stdin=subprocess.DEVNULL, timeout=120)
 
 
 def build(prefix, work, sdk):
     lib = prefix / "lib/fission"
     runtime = lib / "runtime"
     runtime.mkdir(parents=True)
-    build_planner(sdk, work, runtime / "planner.native")
+    source = ROOT / "code"
+    planner = work / "planner.nil"
+    subprocess.run([sdk / "nilcompiler", "--quiet", "--no-bundle", "-I", source, "-o", planner, source / "main.ny"],
+                   cwd=work, env=dict(os.environ, NIL_STDLIB_PATH=str(sdk / "nilstd")),
+                   check=True, stdin=subprocess.DEVNULL, timeout=120)
+    link_native(sdk, planner, runtime / "planner.native")
+    preferences = work / "preferences.nil"
+    build_preferences(ROOT, sdk, preferences)
+    link_native(sdk, preferences, runtime / "preferences.native")
     build_native_admission(ROOT, sdk, runtime / "approval.native")
     display = work / "display"
     subprocess.run(["bash", ROOT / "code/desk-build.sh", display, "--launch"],
@@ -59,7 +64,7 @@ def build(prefix, work, sdk):
 
     # Include only the runtime host modules and the checked declaration.
     for name in ("admission.py", "chooser.py", "desk.py", "local_model.py", "media.py",
-                 "machine.py", "monitor.py", "provider.py", "startup.py", "fission.nildata"):
+                 "machine.py", "monitor.py", "provider.py", "resources.py", "startup.py", "fission.nildata"):
         copy(ROOT / "code" / name, lib / "code" / name)
     copy(ROOT / "fission", lib / "fission", 0o755)
     (prefix / "bin").mkdir()
@@ -87,7 +92,7 @@ def build(prefix, work, sdk):
 
 
 def check(prefix, work):
-    # No developer tools are needed to execute any of these three Ny artifacts.
+    # No developer tools are needed to execute any of these four Ny artifacts.
     runtime = prefix / "lib/fission/runtime"
     declaration = prefix / "lib/fission/code/fission.nildata"
     env = {"PATH": os.defpath, "HOME": str(work), "SDL_VIDEODRIVER": "dummy"}
@@ -121,17 +126,25 @@ def check(prefix, work):
     source = work / "test.img"
     source.write_bytes(bytes(510) + b"\x55\xaa")
     offline("create", source, "Test.fission")
+    offline("configure", "Test.fission", "--memory", "384", "--cpus", "2", "--accel", "tcg")
+    configured = offline("inspect", "Test.fission")
+    if (configured["memory_mib"], configured["cpus"], configured["accelerator"]) != (384, 2, "tcg"):
+        raise RuntimeError("Packaged machine defaults did not survive reopening.")
     digest = offline("snapshot", "Test.fission", "Copy.fission-snapshot")["sha256"]
     checked = offline("check-snapshot", "Copy.fission-snapshot")
     restored = offline("restore", "Copy.fission-snapshot", "Recovered.fission")
     if (checked["sha256"] != digest or restored["sha256"] != digest
             or (work / "Recovered.fission/disk.img").read_bytes() != source.read_bytes()):
         raise RuntimeError("The packaged disk recovery check failed.")
+    if (offline("configure", "Recovered.fission")["customized"]
+            or offline("configure", "Test.fission", "--reset")["customized"]
+            or offline("configure", "Test.fission")["customized"]):
+        raise RuntimeError("Packaged machine defaults leaked through recovery or reset.")
     setup = work / "setup"
     for name, details in (("test.img", "temporary|8|-|-|-|-"),
                           ("Copy.fission-snapshot", f"snapshot|8|-|-|{digest[:32]}|{digest[32:]}"),
                           ("Recovered.fission", "saved|8|-|Machine restored.|-|-")):
-        setup.write_text(f"anomalous|256|1|tcg|{name}|0.5 KiB|0|0|1|0|{details}", encoding="ascii")
+        setup.write_text(f"anomalous|256|1|tcg|{name}|0.5 KiB|0|0|1|0|{details}|0", encoding="ascii")
         run("desk.native", runtime / "linux-nested.so", declaration, setup, "--setup-once")
 
 

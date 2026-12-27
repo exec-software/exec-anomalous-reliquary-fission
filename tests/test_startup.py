@@ -41,12 +41,41 @@ class SettingsTests(unittest.TestCase):
             with self.subTest(reply=reply), self.assertRaises(Refused):
                 parse_setup(reply)
 
+    def test_remember_requires_new_machine_and_exact_resource_bounds(self):
+        self.assertTrue(parse_setup(b"start 320 3 tcg 1 0 create 8 remember\n").remember)
+        self.assertEqual(parse_setup(b"save 365 1 tcg 0 1 saved 8\n").memory, "365")
+        for mode in (b"saved", b"temporary", b"snapshot"):
+            with self.assertRaises(Refused):
+                parse_setup(b"start 256 1 tcg 1 0 " + mode + b" 8 remember\n")
+        for size in (b"63", b"4097", b"0128", b"+128", b"99999"):
+            with self.assertRaises(Refused):
+                parse_setup(b"save " + size + b" 1 tcg 1 0 saved 8\n")
+
     def test_label_does_not_leak_directories_or_extend_the_record(self):
         name = image_label("/hidden/location/" + "x" * 90 + "\u202e|\n.iso")
         self.assertLessEqual(len(name), 42)
         self.assertTrue(name.endswith(".iso") and name.isascii())
         for char in ("/", "|", "\n", "\r"):
             self.assertNotIn(char, name)
+
+    def test_return_from_picker_does_not_report_unsaved_values_as_saved(self):
+        plan = dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg")
+        media = Namespace(kind="raw", persistent=True, size=512)
+        choice = Choice("choose", "256", "1", "tcg", True, False, "saved")
+        captured = []
+
+        def show(command, **kwargs):
+            captured.append(command[-2].read_text().split("|")[13])
+            return subprocess.CompletedProcess(command, 0, b"cancel\n")
+
+        with tempfile.TemporaryDirectory() as base, patch("startup.subprocess.run", side_effect=show):
+            for review in (choice, choice._replace(memory="384"), choice._replace(cores="2"),
+                           choice._replace(engine="kvm"), choice._replace(console=False)):
+                review_machine(["desk"], Path(base), "Lab.fission", media, plan, True, False,
+                               review, notice="Defaults saved.")
+        self.assertEqual(captured[0], "Defaults saved.")
+        self.assertEqual(captured[-1], "Defaults saved.")
+        self.assertTrue(all("apply once" in hint for hint in captured[1:-1]))
 
     def test_failed_display_cannot_return_a_start(self):
         plan = dict(profile="iso", memory_mib=512, cpus=1, accelerator="tcg")
@@ -79,6 +108,8 @@ class SettingsTests(unittest.TestCase):
                 (snapshot, "snapshot", "cdrom"), (snapshot, "snapshot", "snapshot"),
                 (saved, "saved", "restore"), (saved, "saved", "check"), (saved, "saved", "cdrom"),
                 (plain, "create", "snapshot"), (plain, "temporary", "check"),
+                (snapshot, "snapshot", "save"), (snapshot, "snapshot", "reset"),
+                (plain, "create", "reset"), (plain, "temporary", "save"),
             ):
                 reply = f"{action} 256 1 tcg 1 0 {mode} 8\n".encode("ascii")
                 run.return_value = subprocess.CompletedProcess([], 0, reply)
@@ -196,6 +227,17 @@ class SelectionTests(unittest.TestCase):
         self.planner.assert_called_with("storage", "raw", "512", "auto")
         self.run_desk.assert_called_once()
         self.assertEqual(self.disk.read_bytes(), (dest / "disk.img").read_bytes())
+
+    def test_failed_initial_defaults_do_not_publish_or_boot_a_machine(self):
+        dest = self.base / "New.fission"
+        create = Choice("start", "512", "2", "tcg", False, True, "create", "8", True)
+        self.planner.side_effect = [self.planner.return_value, self.planner.return_value, {"capacity": 512}]
+        with patch("chooser.choose_machine", return_value=dest), patch("startup.review_machine", return_value=create), \
+                patch("resources.Resources.save", side_effect=ValueError("write failed")), \
+                self.assertRaisesRegex(ValueError, "write failed"):
+            self.launch()
+        self.assertEqual(list(self.base.iterdir()), [self.disk])
+        self.run_desk.assert_not_called()
 
     def make_snapshot(self):
         machine = self.base / "Source.fission"

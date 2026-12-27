@@ -7,6 +7,7 @@
 import argparse
 from contextlib import ExitStack
 import fcntl
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -28,6 +29,7 @@ from machine import (Snapshot, capacity_bytes, create_machine, create_snapshot, 
 from media import open_media
 from monitor import MonitorError
 from provider import Refused, launch
+from resources import Defaults, Resources
 
 
 def has_kvm():
@@ -106,16 +108,21 @@ def parse_args():
                        help="enable offline suggestions in the guest controls")
     setup.set_defaults(requests=False)
     for command, description in (
+        ("configure", "show, save or reset a powered-off machine's resource defaults"),
         ("inspect", "identify media and plan resources without starting QEMU"),
         ("desk", "open a Lambda control window for one guest"),
         ("run", "start a foreground session, accepting commands on standard input"),
         ("verify", "start, pause, resume and power off a guest"),
     ):
         part = commands.add_parser(command, help=description, description=description)
-        part.add_argument("image", help="offline BIOS image or saved .fission machine")
-        part.add_argument("--memory", default="auto", metavar="MiB", help="64–4096 MiB")
-        part.add_argument("--cpus", default="auto", metavar="N", help="1–4 virtual CPUs")
-        part.add_argument("--accel", choices=("auto", "kvm", "tcg"), default="auto")
+        configuring = command == "configure"
+        part.add_argument("image", help="saved .fission machine" if configuring else "offline BIOS image or saved machine")
+        part.add_argument("--memory", metavar="MiB", help="64–4096 MiB or auto")
+        part.add_argument("--cpus", metavar="N", help="1–4 virtual CPUs or auto")
+        part.add_argument("--accel", choices=("auto", "tcg") if configuring else ("auto", "kvm", "tcg"))
+        if configuring:
+            part.add_argument("--reset", action="store_true", help="restore automatic profile defaults")
+            continue
         if command == "inspect":
             continue
         part.add_argument("--cdrom", metavar="ISO", help="boot a saved raw machine from this read-only installer")
@@ -137,8 +144,11 @@ def parse_args():
     args = parser.parse_args()
     if args.mode == "create" and len(args.capacity) > 12:
         parser.error("Invalid disk capacity.")
-    if args.mode in ("inspect", "desk", "run", "verify") and any(len(n) > 16 for n in (args.memory, args.cpus)):
-        parser.error("Invalid memory or CPU count.")
+    if args.mode in ("configure", "inspect", "desk", "run", "verify"):
+        if any(n is not None and len(n) > 16 for n in (args.memory, args.cpus)):
+            parser.error("Invalid memory or CPU count.")
+        if args.mode == "configure" and args.reset and any(n is not None for n in (args.memory, args.cpus, args.accel)):
+            parser.error("Use --reset on its own, without resource options.")
     if args.mode in ("run", "verify"):
         if not 0 < args.timeout <= 300 or not 0 <= getattr(args, "settle", 0) <= 300:
             parser.error("Use a timeout above zero and a delay from 0 to 300 seconds (maximum 300).")
@@ -201,9 +211,9 @@ def selected_media(path, *, setup=False):
     return open_media(path)
 
 
-def new_machine(planner, source, destination, requested):
+def new_machine(planner, source, destination, requested, *, initialize=None):
     capacity = planner("storage", source.kind, str(capacity_bytes(source)), requested)["capacity"]
-    return create_machine(destination, source, capacity)
+    return create_machine(destination, source, capacity, initialize=initialize)
 
 
 def installer(stack, media, path):
@@ -224,6 +234,7 @@ def open_graphical(args, sdk, scratch, executable, emit):
         raise Refused("Select a graphical session to open Fission.")
     image = args.image or choose_image()
     commands = planner = None
+    resources = Resources(ROOT, sdk, scratch, RUNTIME)
     while image is not None:
         with ExitStack() as selected, ExitStack() as disks, ExitStack() as optical:
             media = selected.enter_context(selected_media(image, setup=True))
@@ -233,8 +244,10 @@ def open_graphical(args, sdk, scratch, executable, emit):
                 planner = session_planner(sdk, scratch)
                 commands = desktop_commands(ROOT, sdk, scratch, RUNTIME)
             kvm = has_kvm()
-            suggested = planner("plan", media.kind, "auto", "auto", "auto",
-                                "available" if kvm else "unavailable")
+            defaults = resources.read(media)
+            suggested = defaults.plan(planner, media.kind, kvm)
+            if defaults.customized:
+                notice = "Using saved defaults."
             choice = None
             while True:
                 options = {"cdrom": cd_path} if cd_path else {}
@@ -251,6 +264,22 @@ def open_graphical(args, sdk, scratch, executable, emit):
                         continue
                     image = replacement
                     break
+                # Selecting KVM saves an automatic preference so a different
+                # host can fall back to TCG. An unavailable toggle retains
+                # the existing preference, even on a software-only host.
+                preference = ("auto" if choice.engine == "kvm" else "tcg") if kvm else defaults.preference
+                if choice.action in ("save", "reset"):
+                    if choice.action == "reset":
+                        suggested = Defaults().plan(planner, media.kind, kvm)
+                        defaults = resources.save(media, defaults)
+                        notice = "Defaults reset."
+                    else:
+                        suggested = defaults.plan(planner, media.kind, kvm, choice.memory, choice.cores, preference)
+                        defaults = resources.save(media, defaults, suggested, preference)
+                        notice = "Defaults saved."
+                    choice = choice._replace(memory=str(suggested["memory_mib"]), cores=str(suggested["cpus"]),
+                                             engine=suggested["accelerator"])
+                    continue
                 if choice.action in ("snapshot", "check", "restore"):
                     notice = ""
                     try:
@@ -305,7 +334,10 @@ def open_graphical(args, sdk, scratch, executable, emit):
                 disk = media
                 if creating:
                     capacity = choice.capacity if installing else "auto"
-                    disk = disks.enter_context(new_machine(planner, media, destination, capacity))
+                    initialize = None
+                    if choice.remember:
+                        initialize = partial(resources.save, current=Defaults(), plan=plan, preference=preference)
+                    disk = disks.enter_context(new_machine(planner, media, destination, capacity, initialize=initialize))
                     if installing:
                         cdrom = media
                 args.window = choice.console
@@ -377,11 +409,22 @@ def main(args):
             with new_machine(planner, source, args.destination, args.capacity) as disk:
                 emit("created", media=disk.kind, capacity=disk.size, installer=source.kind == "iso")
             return 0
-        media = stack.enter_context(selected_media(args.image))
+        source = open_machine(args.image) if args.mode == "configure" else selected_media(args.image)
+        media = stack.enter_context(source)
         cdrom = installer(stack, media, args.cdrom) if getattr(args, "cdrom", None) is not None else None
+        resources = Resources(ROOT, sdk, scratch, RUNTIME)
+        defaults = resources.read(media)
         planner = session_planner(sdk, scratch)
-        plan = planner("plan", media.kind, args.memory, args.cpus, args.accel,
-                       "available" if kvm else "unavailable")
+        if args.mode == "configure" and args.reset:
+            plan = Defaults().plan(planner, media.kind, kvm)
+            defaults = resources.save(media, defaults)
+        else:
+            plan = defaults.plan(planner, media.kind, kvm, args.memory, args.cpus, args.accel)
+            if args.mode == "configure" and any(n is not None for n in (args.memory, args.cpus, args.accel)):
+                defaults = resources.save(media, defaults, plan, args.accel or defaults.preference)
+        if args.mode == "configure":
+            emit("settings", customized=defaults.customized, preference=defaults.preference, **plan)
+            return 0
         if args.mode == "desk":
             from desk import run_desk
             from startup import desktop_commands

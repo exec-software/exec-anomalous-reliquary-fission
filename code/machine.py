@@ -26,6 +26,13 @@ _DIRECTORY = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _CREATE = os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
+@dataclass(frozen=True, kw_only=True)
+class Machine(Media):
+    """The host retains the locked directory. Only the disk goes to QEMU."""
+
+    directory: int
+
+
 @dataclass(frozen=True)
 class Snapshot:
     """A pinned, read-only disk with a recorded capacity and file checksum."""
@@ -132,15 +139,15 @@ def _open_bundle(path, *, snapshot):
             _lock(fd, snapshot=snapshot)
             _private(fd)
             validate_disk(fd, kind, capacity)
-            yield fd, kind, capacity, match[3].decode("ascii") if snapshot else None
+            yield directory, fd, kind, capacity, match[3].decode("ascii") if snapshot else None
 
 
 @contextmanager
-def open_machine(path) -> Iterator[Media]:
+def open_machine(path) -> Iterator[Machine]:
     """Keep the directory and disk locked through the entire review and run."""
-    with _open_bundle(path, snapshot=False) as (fd, kind, capacity, _):
+    with _open_bundle(path, snapshot=False) as (directory, fd, kind, capacity, _):
         try:
-            yield Media(fd, kind, capacity, persistent=True)
+            yield Machine(fd, kind, capacity, persistent=True, directory=directory)
         finally:
             os.fsync(fd)
 
@@ -149,7 +156,7 @@ def open_machine(path) -> Iterator[Media]:
 def open_snapshot(path) -> Iterator[Snapshot]:
     """Check format and geometry now. Verify the full checksum on restore."""
     with _open_bundle(path, snapshot=True) as fields:
-        yield Snapshot(*fields)
+        yield Snapshot(*fields[1:])
 
 
 def _version(fd):
@@ -237,7 +244,7 @@ def _publish(parent, staging, name):
 
 
 @contextmanager
-def create_machine(destination, source: Media, capacity: int) -> Iterator[Media]:
+def create_machine(destination, source: Media, capacity: int, *, initialize=None) -> Iterator[Machine]:
     """Publish a complete independent clone or blank install disk, then hold it."""
     _capacity(capacity)
     if (not isinstance(source, Media) or source.persistent
@@ -252,8 +259,8 @@ def create_machine(destination, source: Media, capacity: int) -> Iterator[Media]
             raise ValueError("The requested capacity does not match the source disk.")
         kind = source.kind
 
-    with _create_bundle(destination, source, kind, capacity) as (fd, _):
-        yield Media(fd, kind, capacity, persistent=True)
+    with _create_bundle(destination, source, kind, capacity, initialize=initialize) as (directory, fd, _):
+        yield Machine(fd, kind, capacity, persistent=True, directory=directory)
 
 
 def create_snapshot(destination, source: Media) -> str:
@@ -261,20 +268,20 @@ def create_snapshot(destination, source: Media) -> str:
     if not isinstance(source, Media) or not source.persistent:
         raise ValueError("Choose a saved machine to snapshot.")
     _check_drive(source)
-    with _create_bundle(destination, source, source.kind, source.size, snapshot=True) as (_, digest):
+    with _create_bundle(destination, source, source.kind, source.size, snapshot=True) as (_, _, digest):
         return digest
 
 
 @contextmanager
-def restore_snapshot(destination, snapshot: Snapshot) -> Iterator[Media]:
+def restore_snapshot(destination, snapshot: Snapshot) -> Iterator[Machine]:
     """Verify the restored copy before publishing it as a new machine."""
     _check_snapshot(snapshot)
-    with _create_bundle(destination, snapshot, snapshot.kind, snapshot.size) as (fd, _):
-        yield Media(fd, snapshot.kind, snapshot.size, persistent=True)
+    with _create_bundle(destination, snapshot, snapshot.kind, snapshot.size) as (directory, fd, _):
+        yield Machine(fd, snapshot.kind, snapshot.size, persistent=True, directory=directory)
 
 
 @contextmanager
-def _create_bundle(destination, source, kind, capacity, *, snapshot=False):
+def _create_bundle(destination, source, kind, capacity, *, snapshot=False, initialize=None):
     path = Path(destination)
     suffix = ".fission-snapshot" if snapshot else ".fission"
     if path.suffix != suffix:
@@ -327,11 +334,52 @@ def _create_bundle(destination, source, kind, capacity, *, snapshot=False):
                 os.fsync(marker)
             finally:
                 os.close(marker)
+            # Publish an opted-in profile and its new disk together. A
+            # failed settings write must not reserve the chosen name.
+            if initialize is not None:
+                initialize(Machine(fd, kind, capacity, persistent=True, directory=directory))
             os.fsync(directory)
             _publish(parent, staging, path.name)
             os.fsync(parent)
         try:
-            yield fd, digest
+            yield directory, fd, digest
         finally:
             if not snapshot:
                 os.fsync(fd)
+
+
+def _check_preferences(folder):
+    for name in ("settings.bin", "settings.lock"):
+        with _file(folder, name, os.O_RDONLY):
+            pass
+
+
+@contextmanager
+def preferences_directory(machine: Machine, *, create=False):
+    """Pin just this machine's Dimension store. Publish a first save atomically."""
+    if not isinstance(machine, Machine):
+        raise ValueError("Resource defaults require a saved machine.")
+    parent = machine.directory
+    _private(parent, directory=True)
+    name = "preferences"
+    with ExitStack() as held:
+        if create:
+            path = held.enter_context(tempfile.TemporaryDirectory(prefix=".settings-", dir=f"/proc/self/fd/{parent}"))
+            name = Path(path).name
+        try:
+            folder = os.open(name, _DIRECTORY | os.O_RDONLY, dir_fd=parent)
+        except FileNotFoundError:
+            if create:
+                raise
+            yield None
+            return
+        held.callback(os.close, folder)
+        _private(folder, directory=True)
+        if not create:
+            _check_preferences(folder)
+        yield folder
+        if create:
+            _check_preferences(folder)
+            os.fsync(folder)
+            _publish(parent, name, "preferences")
+            os.fsync(parent)

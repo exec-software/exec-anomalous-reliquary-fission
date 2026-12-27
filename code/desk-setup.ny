@@ -31,6 +31,7 @@ struct settings
   notice: text
   digest_top: text
   digest_bottom: text
+  remember: bool
 end struct
 
 fn step(c: canvas, x: i32, y: i32, name: text, value: text, less: text, more: text)
@@ -148,9 +149,19 @@ fn draw_setup(output: i64, p: settings, edge: i32, hover: text) -> text
   button(c, 43, 779, "choose", if saved then "Change file" else "Change image" end if, "O", false)
 
   let x = edge + 43
-  label(c, x, 154, "MACHINE SETTINGS", text_ambient, role_ink)
-  let heading = if creating then "New machine" else "New session" end if
-  label(c, x, 222, if saved then "Start machine" else heading end if, text_reading, role_display)
+  if saved or creating then
+    label(c, x, 154, "DEFAULTS   /   MEMORY, PROCESSORS AND ACCELERATION", text_ambient, role_ink)
+    if saved then
+      button(c, x, 207, "save", "Save defaults", "D", false)
+      button(c, x + 222, 207, "reset", "Reset defaults", "R", false)
+    else
+      toggle(c, x, 212, "Save defaults", if p.remember then "On   /   D" else "Off   /   D" end if,
+             "remember", p.remember)
+    end if
+  else
+    label(c, x, 154, "MACHINE SETTINGS", text_ambient, role_ink)
+    label(c, x, 222, "New session", text_reading, role_display)
+  end if
   step(c, x, 318, "Memory", Convert.i64_to_text(p.memory) + " MiB",
        if p.memory > 64 then "less" else "" end if, if p.memory < 4096 then "more" else "" end if)
   step(c, x, 418, "Processors", Convert.i64_to_text(p.cores) + if p.cores == 1 then " vCPU" else " vCPUs" end if,
@@ -176,6 +187,14 @@ fn target_at(p: settings, edge: i32, x: i32, y: i32) -> text
   if x >= 842 and x <= 966 and y >= 16 and y <= 84 then return "theme" end if
   if p.storage == "saved" and x >= 265 and x <= 457 and y >= 131 and y <= 207 then return "snapshot" end if
   let pos = x - edge - 43
+  if y >= 207 and y <= 283 then
+    if p.storage == "saved" then
+      if pos >= 0 and pos <= 192 then return "save" end if
+      if pos >= 222 and pos <= 414 then return "reset" end if
+    else if p.storage == "create" and pos >= 0 and pos <= 413 then
+      return "remember"
+    end if
+  end if
   if y >= 779 and y <= 855 then
     if x >= 43 and x <= 235 then return "choose" end if
     if x >= 265 and x <= 457 then
@@ -217,7 +236,12 @@ fn key_action(key: i64, storage: text) -> text
     if key == 99 then return "check" end if
     return ""
   end if
-  if key == 98 and storage == "saved" then return "snapshot" end if
+  if storage == "saved" then
+    if key == 98 then return "snapshot" end if
+    if key == 100 then return "save" end if
+    if key == 114 then return "reset" end if
+  end if
+  if key == 100 and storage == "create" then return "remember" end if
   if key == 115 then return "start" end if
   if key == 109 then return "more" end if
   if key == 110 then return "less" end if
@@ -232,11 +256,23 @@ fn key_action(key: i64, storage: text) -> text
   return ""
 end fn
 
+# A CLI default can be any whole MiB in range. Move from it to the
+# adjacent standard step without crossing the launch limits.
+fn memory_step(current: i64, upward: bool) -> i64
+  let mut amount: i64 = 64
+  while amount < 4096
+    if upward and amount > current then return amount end if
+    if not upward and amount * 2 >= current then return amount end if
+    amount = amount * 2
+  end while
+  return amount
+end fn
+
 pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -> text
   let read = read_text(path)
   if read.is_error() then return read.unwrap_error() end if
   let parts = split(read.unwrap(), "|")
-  if vec_length(parts) != 16 then return "Invalid machine settings." end if
+  if vec_length(parts) != 17 then return "Invalid machine settings." end if
   let p = settings {
     profile: vec_get(parts, 0).unwrap(), memory: Convert.try_to_i64(vec_get(parts, 1).unwrap()).unwrap_or(0),
     cores: Convert.try_to_i64(vec_get(parts, 2).unwrap()).unwrap_or(0), kvm: vec_get(parts, 3).unwrap() == "kvm",
@@ -245,7 +281,8 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
     console: vec_get(parts, 8).unwrap() == "1", dark: vec_get(parts, 9).unwrap() == "1",
     storage: vec_get(parts, 10).unwrap(), capacity: Convert.try_to_i64(vec_get(parts, 11).unwrap()).unwrap_or(0),
     cdrom: vec_get(parts, 12).unwrap(), notice: vec_get(parts, 13).unwrap(),
-    digest_top: vec_get(parts, 14).unwrap(), digest_bottom: vec_get(parts, 15).unwrap()
+    digest_top: vec_get(parts, 14).unwrap(), digest_bottom: vec_get(parts, 15).unwrap(),
+    remember: vec_get(parts, 16).unwrap() == "1"
   }
   let mut hover = ""
   let mut pressed = ""
@@ -302,23 +339,31 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
     let released = dp_release_event(handle)
     if released.is_error() then return released.unwrap_error() end if
     if action == "start" or action == "choose" or action == "snapshot" or action == "restore" or action == "check" or
+       action == "save" or action == "reset" or
        (action == "cdrom" and p.storage == "saved" and p.profile == "anomalous") then
       let engine = if p.kvm then "kvm" else "tcg" end if
       let window = if p.console then "1" else "0" end if
       let dark = if p.dark then "1" else "0" end if
+      let keep = if p.storage == "create" and p.remember then " remember" else "" end if
       writeln(action + " " + Convert.i64_to_text(p.memory) + " " + Convert.i64_to_text(p.cores) +
-              " " + engine + " " + window + " " + dark + " " + p.storage + " " + Convert.i64_to_text(p.capacity))
+              " " + engine + " " + window + " " + dark + " " + p.storage + " " + Convert.i64_to_text(p.capacity) + keep)
       return ""
     else if action == "cancel" then
       writeln(action)
       return ""
     end if
-    if action == "less" and p.memory > 64 then p.memory = p.memory / 2 end if
-    if action == "more" and p.memory < 4096 then p.memory = p.memory * 2 end if
+    if action == "less" and p.memory > 64 then p.memory = memory_step(p.memory, false) end if
+    if action == "more" and p.memory < 4096 then p.memory = memory_step(p.memory, true) end if
     if action == "fewer" and p.cores > 1 then p.cores = p.cores - 1 end if
     if action == "add" and p.cores < 4 then p.cores = p.cores + 1 end if
     if action == "engine" and p.hardware then p.kvm = not p.kvm end if
+    if p.storage == "saved" and (action == "more" or action == "less" or action == "add" or
+       action == "fewer" or action == "engine") then
+      p.notice = "Changes apply once unless you save defaults."
+    end if
+    if action == "remember" and p.storage == "create" then p.remember = not p.remember end if
     if action == "storage" and p.storage != "saved" then
+      p.remember = false
       p.storage = if p.storage == "create" then "temporary" else "create" end if
     end if
     if p.storage == "create" and p.profile == "iso" then

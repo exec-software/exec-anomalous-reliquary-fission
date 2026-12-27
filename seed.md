@@ -61,6 +61,42 @@ the snapshot proves both rollback and independence. The [desktop test](tests/sna
 checks cancellation, checksum review and recovery without a guest. Run it
 with `FISSION_TEST_SNAPSHOT=1 tests/desk-smoke.sh` or as part of the package test.
 
+### Verify the machine defaults
+
+Use a Dimension checkout with `anomalous.settings`. Set the SDK variables
+below and run the following tests from the repository root.
+
+```sh
+python3 -I -B -m unittest discover -s tests -p test_preferences_worker.py
+python3 -I -B -m unittest discover -s tests -p test_resources.py
+python3 -I -B -m unittest discover -s tests -p test_settings_session.py
+FISSION_TEST_SETTINGS=1 tests/desk-smoke.sh
+```
+
+The [Ny worker](code/preferences.ny) opens a single property in the
+machine's own Dimension store. The [Linux host](code/resources.py)
+passes only the directory descriptor to that worker. `/proc/self/fd/N/.`
+denotes the pinned directory even if its original path is renamed. The
+directory and its contents stay private to the operator. The disk, model,
+approval worker and guest never receive a settings binding.
+
+The first write publishes a complete directory. Later edits carry the
+last observed Dimension version. Reset writes the value `defaults` and
+retains the lock file and advances the current record version. A missing
+folder means an unconfigured machine. A damaged folder stops setup.
+Never replace an invalid store with an empty one. To recover just the
+disk, use the offline snapshot and restore commands. See
+[the resources decision](docs/adr/0012-machine-defaults.md).
+
+The packaged settings worker runs natively. The source launcher uses the
+strict NIL interpreter. Both call `open_portable_settings`. With Dimension
+`c938294` and NIL `0153d1e`, converting binary settings framing to native
+text failed on a NUL. Dimension `6266824` reads the fields separately.
+The portable reader rejects a NUL inside a value before constructing
+native text. The worker tests alternate native and interpreted updates
+on the same store and verify that a malformed record remains untouched.
+Fission resource values are ASCII, so earlier stores need no migration.
+
 ## Check the application kit
 
 The optional [Anomalous Dimension](https://github.com/exec-software/exec-anomalous-dimension)
@@ -112,13 +148,13 @@ using another layout.
 
 | Override | Sibling directory | Required contents |
 | --- | --- | --- |
-| `DIMENSION_ROOT` | `exec-anomalous-dimension` | `dimension`, `anomalous.admission`, `anomalous.application` and the Lambda bridge |
+| `DIMENSION_ROOT` | `exec-anomalous-dimension` | `dimension`, `anomalous.admission`, `anomalous.application`, `anomalous.settings` and the Lambda bridge |
 | `LAMBDA_ROOT` | `exec-lambda` | Lattice, surface, host and Linux display sources |
 | `NIL_DISPLAY_ROOT` | `exec-nil-framework-display` | Matrix sources and `build/linux-nested.so` from `make` |
 | `NIL_DISPLAY_RUNTIME` | `exec-nil-framework-display-runtime` | Built NIL Framework with `display.v1`, `build/bin` tools and `nilstd/src` |
 
 The tested development revisions are
-[Dimension c938294](https://github.com/exec-software/exec-anomalous-dimension/tree/c938294c57d5227fb3fb9e564d94fe01c2c937ce)
+[Dimension 6266824](https://github.com/exec-software/exec-anomalous-dimension/tree/62668244db94796d0a1eab75e4a67ab5eaea22ea)
 from `sdk/dimension-v1-rc.1`,
 [Lambda c6ee778](https://github.com/exec-software/exec-lambda/tree/c6ee7786690390bcf22a93077cc0bc7623dc1ece),
 [NIL Display 1697ff2](https://github.com/exec-software/exec-nil-framework-display/tree/1697ff2e53ab53af219cad5fe81273b45546e3e0)
@@ -158,11 +194,12 @@ default is `vm`. A failed native build stops the launch.
 Use the four display and Dimension trees above and a flat native SDK
 with `nilstd`, `LICENSE`, the compiler, assembler, linker and interpreter.
 Add GNU binutils for `strip`. Give the builder a new directory under an
-existing parent. It creates a temporary sibling, compiles the three Ny
+existing parent. It creates a temporary sibling, compiles the four Ny
 programs, copies the local display provider and Linux adapter, then runs
 the planner and five issue, consume and replay checks. It also creates a
-tiny saved disk, takes a snapshot, checks it and compares the recovered
-bytes with the original. It renders ordinary setup, snapshot review and
+tiny saved disk, persists a custom configuration, checks it on reopen,
+takes a snapshot and compares the recovered bytes with the original.
+It verifies that reset and recovery both return to profile defaults. It renders ordinary setup, snapshot review and
 restored setup with the packaged display using SDL's dummy backend.
 Only a complete build moves into place.
 
@@ -217,7 +254,9 @@ tests/desk-smoke.sh /path/to/an/offline.img
 The saved-machine test exercises the GTK save dialog in a temporary home,
 cancels once, installs the small generated ISO, checks the disk lock and
 requires separate ACPI and force decisions. It reopens from the marker
-after removing the installer. This test needs Zenity 4 and X11.
+after removing the installer. It checks that the chosen memory and CPU
+count persist while the console and installer choices do not. This test
+needs Zenity 4 and X11.
 
 The [boundary tests](tests/test_desk.py) check stale frames, disconnects
 and changes while the planner is running. The

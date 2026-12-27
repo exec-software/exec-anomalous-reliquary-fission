@@ -50,18 +50,20 @@ class Choice(NamedTuple):
     dark: bool
     storage: str = "temporary"
     capacity: str = "8"
+    remember: bool = False
 
 
 def parse_setup(reply):
     if reply == b"cancel\n":
         return None
-    match = re.fullmatch(rb"(start|choose|cdrom|snapshot|check|restore) (64|128|256|512|1024|2048|4096) "
-                         rb"([1-4]) (kvm|tcg) ([01]) ([01]) (temporary|create|saved|snapshot) (1|2|4|8|16|32)\n",
+    match = re.fullmatch(rb"(start|choose|cdrom|snapshot|check|restore|save|reset) ([1-9][0-9]{1,3}) "
+                         rb"([1-4]) (kvm|tcg) ([01]) ([01]) (temporary|create|saved|snapshot) (1|2|4|8|16|32)( remember)?\n",
                          reply)
-    if match is None:
+    if (not match or not 64 <= int(match[2]) <= 4096
+            or (match[9] and match[7] != b"create")):
         raise Refused("The setup window did not confirm a valid machine.")
-    action, memory, cores, engine, console, dark, storage, capacity = (v.decode("ascii") for v in match.groups())
-    return Choice(action, memory, cores, engine, console == "1", dark == "1", storage, capacity)
+    action, memory, cores, engine, console, dark, storage, capacity = (v.decode("ascii") for v in match.groups()[:8])
+    return Choice(action, memory, cores, engine, console == "1", dark == "1", storage, capacity, bool(match[9]))
 
 
 def review_machine(command, scratch, image, media, plan, kvm, assistant, previous=None, *, cdrom=None, notice=""):
@@ -79,13 +81,19 @@ def review_machine(command, scratch, image, media, plan, kvm, assistant, previou
     if ((storage == "saved" and label.name == "machine.fission" and label.parent.suffix == ".fission")
             or (snapshot and label.name == "snapshot.fission" and label.parent.suffix == ".fission-snapshot")):
         label = label.parent
+    # A dismissed picker retains the edits returned by the previous
+    # window. Its original "saved" notice may no longer describe them.
+    if storage == "saved" and previous and notice != "Snapshot saved.":
+        baseline = (str(plan["memory_mib"]), str(plan["cpus"]), plan["accelerator"])
+        if (previous.memory, previous.cores, previous.engine) != baseline:
+            notice = "Changes apply once unless you save defaults."
     fields = (plan["profile"], previous.memory if previous else plan["memory_mib"],
               previous.cores if previous else plan["cpus"], previous.engine if previous else plan["accelerator"],
               image_label(label), amount, int(kvm), int(assistant),
               int(previous.console if previous else True), int(previous.dark if previous else False),
               previous.storage if previous else storage, previous.capacity if previous else "8",
               image_label(cdrom) if cdrom is not None else "-", notice or "-",
-              digest[:32] or "-", digest[32:] or "-")
+              digest[:32] or "-", digest[32:] or "-", int(bool(previous and previous.remember)))
     path = scratch / "setup"
     path.write_text("|".join(map(str, fields)), encoding="ascii")
     try:
@@ -98,7 +106,7 @@ def review_machine(command, scratch, image, media, plan, kvm, assistant, previou
         choice = parse_setup(display.stdout)
         actions = {
             "temporary": {"choose", "start"},
-            "saved": {"choose", "start", "snapshot"},
+            "saved": {"choose", "start", "snapshot", "save", "reset"},
             "snapshot": {"choose", "check", "restore"},
         }[storage]
         if storage == "saved" and media.kind == "raw":
