@@ -58,6 +58,25 @@ class SettingsTests(unittest.TestCase):
         for char in ("/", "|", "\n", "\r"):
             self.assertNotIn(char, name)
 
+    def test_return_from_picker_does_not_report_unsaved_values_as_saved(self):
+        plan = dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg")
+        media = Namespace(kind="raw", persistent=True, size=512)
+        choice = Choice("choose", "256", "1", "tcg", True, False, "saved")
+        captured = []
+
+        def show(command, **kwargs):
+            captured.append(command[-2].read_text().split("|")[13])
+            return subprocess.CompletedProcess(command, 0, b"cancel\n")
+
+        with tempfile.TemporaryDirectory() as base, patch("startup.subprocess.run", side_effect=show):
+            for review in (choice, choice._replace(memory="384"), choice._replace(cores="2"),
+                           choice._replace(engine="kvm"), choice._replace(console=False)):
+                review_machine(["desk"], Path(base), "Lab.fission", media, plan, True, False,
+                               review, notice="Defaults saved.")
+        self.assertEqual(captured[0], "Defaults saved.")
+        self.assertEqual(captured[-1], "Defaults saved.")
+        self.assertTrue(all("apply once" in hint for hint in captured[1:-1]))
+
     def test_failed_display_cannot_return_a_start(self):
         plan = dict(profile="iso", memory_mib=512, cpus=1, accelerator="tcg")
         with tempfile.TemporaryDirectory() as base, patch("startup.subprocess.run") as run:

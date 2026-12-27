@@ -49,6 +49,14 @@ def exercise(launcher, base):
         review(desk, base, machine, 256, 1)
         xdo("key", "m", "c", "d")
         review(desk, base, machine, 512, 2, "Defaults saved")
+        xdo("key", "m", "o")
+        dialog = subprocess.check_output(
+            ["xdotool", "search", "--sync", "--onlyvisible", "--name", "Choose an image for setup"],
+            text=True, timeout=20,
+        ).strip()
+        time.sleep(0.5)
+        xdo("windowfocus", dialog, "key", "Escape")
+        review(desk, base, machine, 1024, 2, "apply once")
         xdo("key", "Escape")
 
     with graphical(launcher, machine / "machine.fission", base) as desk:

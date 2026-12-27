@@ -69,6 +69,7 @@ if [[ ${FISSION_TEST_SAVED:-0} == 1 ]]; then
 fi
 
 if [[ ${FISSION_TEST_SETTINGS:-0} == 1 ]]; then
+    command -v zenity >/dev/null || { echo 'Missing zenity' >&2; exit 1; }
     python3 -I -B "$root/tests/settings_smoke.py" "$launcher" "$work"
 fi
 

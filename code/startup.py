@@ -81,6 +81,12 @@ def review_machine(command, scratch, image, media, plan, kvm, assistant, previou
     if ((storage == "saved" and label.name == "machine.fission" and label.parent.suffix == ".fission")
             or (snapshot and label.name == "snapshot.fission" and label.parent.suffix == ".fission-snapshot")):
         label = label.parent
+    # A dismissed picker retains the edits returned by the previous
+    # window. Its original "saved" notice may no longer describe them.
+    if storage == "saved" and previous and notice != "Snapshot saved.":
+        baseline = (str(plan["memory_mib"]), str(plan["cpus"]), plan["accelerator"])
+        if (previous.memory, previous.cores, previous.engine) != baseline:
+            notice = "Changes apply once unless you save defaults."
     fields = (plan["profile"], previous.memory if previous else plan["memory_mib"],
               previous.cores if previous else plan["cpus"], previous.engine if previous else plan["accelerator"],
               image_label(label), amount, int(kvm), int(assistant),
