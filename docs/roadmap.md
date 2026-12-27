@@ -63,7 +63,8 @@
    Anomalous person and assistant sessions, revocable guest and media
    handles and durable, access-controlled evidence. Use that boundary
    before accepting requests from a connected assistant service.
-2. **Install into Lambda.** Package the two cards for the desktop catalogue.
+2. **Install into Lambda.** Verify the two cards in a
+   [private package catalogue](adr/0014-card-catalogue.md).
    Host the guest console inside the application once the display provider
    supports foreign content. The installed host accepts Monitor and
    Signal today. Fission still needs a verified host registration.
