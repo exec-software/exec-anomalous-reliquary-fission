@@ -18,6 +18,31 @@ it under TCG. Its serial marker follows a successful BIOS disk write.
 The tests compare the complete base disk before and after, check state
 transitions and verify cleanup on timeout and input closure.
 
+## Prove a saved disk survives restart
+
+Use `python3 -I -B -m unittest discover -s tests -p 'test*session.py'`.
+Add `qemu-img` for the qcow2 checks. The [saved guest](tests/saved_guest.s)
+writes a second copy of its boot sector and reports success from inside
+the guest. The [integration test](tests/test_saved_session.py) removes
+the source and boots a separate QEMU process to compare those bytes.
+It also builds a minimal read-only El Torito installer and boots its
+installed disk without the CD. The Q35 ACPI variant writes a third copy
+only when the guest acknowledges a power button event, then shuts down.
+
+A QMP power request can succeed even when the guest ignores it. Keep the
+input pipe open through a real exit. EOF would otherwise cut power and
+invalidate that test. Check the third sector as well as the exit status.
+The [provider tests](tests/test_persistent_provider.py) exercise the
+case where the guest stays running. The [storage tests](tests/test_machine.py)
+check publication races, ownership, disk geometry and failed copies.
+
+Saved machines use private, pinned Linux directories. The host publishes a
+complete folder with `renameat2(RENAME_NOREPLACE)`, keeps the directory
+and disk locked and checks the disk again at dispatch. Raw capacity is
+bounded at 32 GiB. The per-file limit allows up to 1 GiB of additional
+qcow2 metadata. Ordinary overlays still have a 2 GiB file limit.
+See [the disk contract](docs/adr/0010-saved-machines.md).
+
 ## Check the application kit
 
 The optional [Anomalous Dimension](https://github.com/exec-software/exec-anomalous-dimension)
@@ -122,7 +147,7 @@ in the [host requirements](readme.md#host-requirements). Install Zenity
 for the file picker and graphical errors. A supplied image skips the
 picker and still requires setup confirmation.
 
-Run `tests/package-smoke.sh` with `desktop-file-validate` and the display
+Run `tests/package-smoke.sh` with Zenity, `desktop-file-validate` and the display
 test tools below. It stages and moves the prefix to a path containing a
 space, clears the SDK overrides, restricts `PATH` to system tools and runs
 the real session tests. Set `FISSION_TEST_MODEL` and `FISSION_LLAMA` as
@@ -148,10 +173,15 @@ a fresh status after each decision, shutdown and base disk integrity.
 
 ```sh
 tests/desk-smoke.sh
-FISSION_TEST_SETUP=1 tests/desk-smoke.sh
+FISSION_TEST_SETUP=1 FISSION_TEST_SAVED=1 tests/desk-smoke.sh
 # Or use a trusted offline image in place of the fixture.
 tests/desk-smoke.sh /path/to/an/offline.img
 ```
+
+The saved-machine test exercises the GTK save dialog in a temporary home,
+cancels once, installs the small generated ISO, checks the disk lock and
+requires separate ACPI and force decisions. It reopens from the marker
+after removing the installer. This test needs Zenity 4 and X11.
 
 The [boundary tests](tests/test_desk.py) check stale frames, disconnects
 and changes while the planner is running. The
@@ -196,6 +226,7 @@ without requiring a model or GUI.
   legal transitions. [The entry point](code/main.ny) serializes decisions.
 - [The launcher](fission) builds one planner snapshot per session.
   [Media](code/media.py) pins the file and selects fixed devices.
+  [Saved machines](code/machine.py) own the private directory and disk locks.
   [The provider](code/provider.py) owns the child and its private
   [QMP connection](code/monitor.py).
 - [Desktop packaging](code/package.py) stages the private runtime.

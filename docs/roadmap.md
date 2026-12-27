@@ -31,10 +31,14 @@
   entry. Verified the relocated package without an SDK, including a real
   approval, offline inference, cancellation and disposal.
 
-## In progress
-
-Add explicit saved machines and ISO installation. Verify guest reads after
-a second boot and prove that ordinary images still discard writes.
+- Private saved machines clone raw or standalone qcow2 media or receive
+  a new 1–32 GiB sparse disk for ISO installation. Verified guest-written
+  bytes across independent TCG boots with the original media removed.
+  Ordinary image launches remain disposable.
+- Saved machines accept an ACPI power request from an approved caller.
+  Verified a guest acknowledgment, an ignored request and a separate
+  operator-only force decision. Rebooted copies of Anomalous and Lambda
+  on KVM. Lambda shut down in response to ACPI and passed a qcow2 check.
 
 ## Remaining release work
 
@@ -46,7 +50,8 @@ a second boot and prove that ordinary images still discard writes.
    Host the guest console inside the application once the display provider
    supports foreign content. The installed host accepts Monitor and
    Signal today. Fission still needs a verified host registration.
-3. **Add durable guest storage.** Support explicit disk creation, clean guest
-   shutdown, recovery and storage quotas. Keep disposable runs available.
+3. **Extend disk management.** Add offline recovery, snapshots and aggregate
+   storage quotas. Persist optional resource settings separately from the
+   disk. Keep the current one-use consent model.
 4. **Ship on Anomalous.** Replace the Linux development adapter with a native
    provider, sign a Reliquary and verify normal installation and execution.

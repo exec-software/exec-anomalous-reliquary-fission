@@ -1,9 +1,9 @@
 # Fission
 
-Fission runs disposable x86-64 virtual machines for
+Fission runs x86-64 virtual machines for
 [Anomalous](https://github.com/exec-software/exec-anomalous) development.
-Boot an image, pause and resume the guest, capture its display, then
-discard the session. **Guest writes disappear when the session ends.**
+**Ordinary boots are disposable.** Choose **Save machine** to keep disk
+changes in an independent copy or install an OS from a BIOS ISO.
 
 This pre-alpha runs on Linux. Ny chooses the machine profile and checks
 each state transition. A Python host adapter drives QEMU with KVM or
@@ -35,6 +35,51 @@ for the console, **T** for the theme, **O** to change the image and **S**
 to start. The file chooser's Enter key cannot start a guest. The theme
 carries over to the controls for that session.
 
+## Keep a machine
+
+Choose **Save machine** or press **K** in setup. A raw or qcow2 image
+gets a separate writable copy. For an ISO, choose a blank disk size with
+the **−** and **+** buttons or **[** and **]**. The default is 8 GiB.
+Select **Save and start** and choose a new name. Fission appends
+`.fission` and creates a private folder. It never replaces an existing
+machine. Cancelling the save dialog takes you back to setup.
+
+To reopen, choose **machine.fission** inside that folder. You can also
+pass the whole folder on the command line. Reopening boots the disk with
+fresh settings and permissions. RAM and the assistant conversation are
+never saved. Keep the folder intact. Use **Attach ISO** or **I** in the
+setup of a saved raw machine to boot an installer again. The installer
+is read-only and is detached when the session ends. An installer can
+overwrite the saved disk, so back it up first.
+
+```sh
+# Create a writable clone, then review and start it.
+./fission create /path/to/offline.img Lab.fission
+./fission open Lab.fission
+
+# Create a blank disk, boot an installer, then boot the installed guest.
+./fission create /path/to/install.iso Test.fission --capacity 16
+./fission desk Test.fission --cdrom /path/to/install.iso --window
+./fission open Test.fission
+```
+
+`create` never boots a guest. For an ISO, it accepts 1 to 32 whole GiB.
+Copied disks retain their original capacity up to 32 GiB. A sparse disk
+grows as the guest writes. Leave enough free space on the host. Only one
+Fission process may hold a machine for setup or use. Back up the folder
+while powered off. The private folder and both files must remain owned
+by your account with modes 0700 and 0600 respectively.
+
+### Power off a saved guest
+
+Shut down inside the guest when possible. Otherwise select **Power** or
+press **Q**, then **Shut down**. Fission signals the virtual power button
+and waits for the guest to exit. If it ignores the request, Fission leaves
+it running. **Force power off instead** or **F** opens a separate warning.
+Only a person can confirm **Force off**. A paused guest needs to resume to
+handle a power request, so its power dialog offers only the forced option.
+**Forced shutdown risks unsaved work and disk corruption.**
+
 ## Host requirements
 
 Use an x86-64 Linux host with Python 3.10+ and QEMU system x86-64 with
@@ -60,8 +105,8 @@ guest image or hypervisor.
 ```sh
 git clone https://github.com/exec-software/exec-anomalous-reliquary-fission.git
 cd exec-anomalous-reliquary-fission
-# For the development build while pull request 1 is open
-git switch feature/first-guest
+# For the saved-machine development branch
+git switch feature/saved-machines
 ./setup.sh
 "$NIL_SDK/nilbuild" run --project nil.project.nildata --sdk "$NIL_SDK"
 ```
@@ -69,7 +114,7 @@ git switch feature/first-guest
 The last line is the same on machines with and without hardware virtualization.
 
 ```text
-Fission supports local, disposable x86-64 sessions. Use fission status to check the Linux host.
+Fission supports disposable and saved x86-64 machines. Use fission status to check the Linux host.
 ```
 
 Use `./fission --json status` to check the local SDK, QEMU executable and
@@ -94,10 +139,12 @@ headless session. Type one command per line.
 | `pause` | Suspend a running guest. |
 | `resume` | Continue a paused guest. |
 | `screen` | Save a frame to the new PNG path selected with `--capture` at launch. |
-| `shutdown` | End the VM immediately and discard its temporary disk. |
+| `powerdown` | Send an ACPI shutdown request to a running saved guest. |
+| `shutdown` | Cut power immediately. Disposable changes disappear. Saved disk writes remain. |
 
-Closing standard input also ends the session. Save any work you need
-elsewhere first. The launcher provides no persistent installation disk.
+Closing standard input also cuts power. When using `powerdown`, keep
+the input stream open until the guest exits. An accepted request alone
+cannot confirm that the guest has stopped.
 
 ## Manage a guest in Lambda
 
@@ -113,9 +160,9 @@ above still work with the flat SDK alone.
 The Lambda window shows the guest profile, observed state, resources and
 session controls. `--window` adds a separate GTK guest console. Omit it
 to keep just the controls. Press **P** to pause or resume and **T** to
-switch themes. **Q** or closing the control window asks you to confirm
-discarding the guest. **Esc** cancels the prompt. Interrupting the launcher
-or terminating the guest console can still end a disposable session.
+switch themes. **Q** or closing the control window opens the power dialog.
+**Esc** cancels it. Saved guests disable the GTK console's close action.
+Terminating the launcher or QEMU can still cause sudden power loss.
 
 ### Ask Fission with an offline model
 
@@ -137,7 +184,8 @@ export FISSION_LLAMA=/path/to/llama-completion
    happen. The model can misunderstand a request. Press **Esc** or click
    **Deny** if the proposal is wrong.
 3. Click **Allow once** to perform that one action. A proposal expires
-   after 30 seconds. A shutdown immediately discards the session.
+   after 30 seconds. Approved shutdown discards a temporary session.
+   On a saved machine it only sends a power request to a running guest.
 
 The four actions are pause, resume, status and shutdown. Status appears
 only in your window. The classifier receives your words and fixed examples.
@@ -162,6 +210,7 @@ the outstanding request and keeps the operator window open.
 | --- | --- |
 | `{"event":"completed","action":"pause"}` | QEMU confirmed the pause. |
 | `{"event":"completed","action":"status","state":"paused"}` | The operator approved sharing the current state. |
+| `{"event":"requested","action":"shutdown"}` | A saved guest received a power request. It may still be running. |
 | `{"event":"denied"}` | The request was refused without sharing state. |
 
 Choose either `--requests` or `--assistant`. Both are off by default.
@@ -202,7 +251,9 @@ mkdir -p captures
 ```
 
 `verify` observes a running guest, pauses it, optionally saves a frame,
-resumes it and waits for QEMU to exit. Without `--expect-event`, it tests
+resumes it and immediately powers it off. **Use only a throwaway machine
+for this check.** When given a saved machine, guest writes persist.
+Use `inspect` for a check without booting. Without `--expect-event`, it tests
 the VM lifecycle only. A serial event is a guest report, not an attestation.
 For graphical guests, allow time to boot with `--settle 15` and examine
 the capture. Each capture requires a new filename.
