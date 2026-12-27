@@ -52,6 +52,21 @@ pub fn machine(c: canvas, running: bool)
   end if
 end fn
 
+pub fn step(c: canvas, x: i32, y: i32, name: text, value: text, less: text, more: text)
+  label(c, x, y + 20, name, text_label, role_ink)
+  label(c, x + 159, y + 20, value, text_label, role_display)
+  for side in [0, 1]
+    let left = x + 310 + (side as i32) * 57
+    let action = if side == 0 then less else more end if
+    let mut ink = if c.hover == action then role_accent else role_display end if
+    if action == "" then ink = role_ink_dim end if
+    c.page = corner_marks(c.page, depth_surface, if c.hover == action and action != "" then ink else role_line end if,
+                          left, y, 46, 65, 8)
+    stroke(c, left + 16, y + 32, left + 30, y + 32, ink)
+    if side == 1 then stroke(c, left + 23, y + 21, left + 23, y + 43, ink) end if
+  end for
+end fn
+
 pub fn button(c: canvas, left: i32, top: i32, action: text, title: text, key: text, solid: bool)
   let active = c.hover == action and action != ""
   let mut ink = role_display

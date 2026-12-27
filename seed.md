@@ -61,6 +61,40 @@ the snapshot proves both rollback and independence. The [desktop test](tests/sna
 checks cancellation, checksum review and recovery without a guest. Run it
 with `FISSION_TEST_SNAPSHOT=1 tests/desk-smoke.sh` or as part of the package test.
 
+### Verify folder storage
+
+```sh
+python3 -I -B -m unittest discover -s tests -p 'test_storage*.py'
+FISSION_TEST_STORAGE=1 tests/desk-smoke.sh
+```
+
+[Folder storage](code/storage.py) reads descriptor capacities and checks
+them against raw file lengths or qcow2 virtual sizes. A running guest
+already holds its disk lock, so a second exclusive open would prevent
+the operator from measuring the folder. Reading just the fixed geometry
+also avoids interpreting a live qcow2 dirty flag as a change in capacity.
+This is accounting only. The provider still validates a disk before use.
+
+Lock the destination directory through publication. A replaceable
+`.fission-quota` inode cannot serialize updates across its own replacement.
+Unmetered copies hold a shared lock so enabling the first limit cannot
+race them. Metered copies re-read the limit after taking the exclusive
+lock. Release it before yielding a machine. The [boundary tests](tests/test_storage.py)
+exercise a second request during publication and a concurrent change
+while the operator reviews the totals.
+
+Keep both displays from rounding capacity up to the next disk size.
+An Anomalous disk of 16 MiB plus 14 GiB of other disks under a 16 GiB
+limit leaves 1 GiB 1008 MiB. A rounded display once said 2 GiB even
+though a new 2 GiB disk was correctly refused. Check both the Ny review
+page and the CLI at that boundary.
+
+[CLI tests](tests/test_storage_session.py) check a locked qcow2 sibling,
+an exact fill, independent recovery and externally moved disks. The
+[desktop test](tests/storage_smoke.py) fills 1 GiB with a machine and a
+snapshot. It checks cancellation and refusal of another snapshot before
+clearing the limit from snapshot setup. See [ADR 0013](docs/adr/0013-folder-storage.md).
+
 ### Verify the machine defaults
 
 Use a Dimension checkout with `anomalous.settings`. Set the SDK variables

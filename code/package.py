@@ -63,8 +63,9 @@ def build(prefix, work, sdk):
         binary.chmod(0o755)
 
     # Include only the runtime host modules and the checked declaration.
-    for name in ("admission.py", "chooser.py", "desk.py", "local_model.py", "media.py",
-                 "machine.py", "monitor.py", "provider.py", "resources.py", "startup.py", "fission.nildata"):
+    for name in ("admission.py", "bundle.py", "chooser.py", "desk.py", "local_model.py", "media.py",
+                 "machine.py", "monitor.py", "provider.py", "resources.py", "startup.py", "storage.py",
+                 "fission.nildata"):
         copy(ROOT / "code" / name, lib / "code" / name)
     copy(ROOT / "fission", lib / "fission", 0o755)
     (prefix / "bin").mkdir()
@@ -125,6 +126,7 @@ def check(prefix, work):
 
     source = work / "test.img"
     source.write_bytes(bytes(510) + b"\x55\xaa")
+    offline("storage", ".", "--limit", "1")
     offline("create", source, "Test.fission")
     offline("configure", "Test.fission", "--memory", "384", "--cpus", "2", "--accel", "tcg")
     configured = offline("inspect", "Test.fission")
@@ -140,12 +142,18 @@ def check(prefix, work):
             or offline("configure", "Test.fission", "--reset")["customized"]
             or offline("configure", "Test.fission")["customized"]):
         raise RuntimeError("Packaged machine defaults leaked through recovery or reset.")
+    usage = offline("storage", ".")
+    if (usage["machines"], usage["snapshots"], usage["remaining_bytes"]) != (2, 1, 1024 ** 3 - 1536):
+        raise RuntimeError("The packaged storage check did not account for the recovered disks.")
     setup = work / "setup"
     for name, details in (("test.img", "temporary|8|-|-|-|-"),
                           ("Copy.fission-snapshot", f"snapshot|8|-|-|{digest[:32]}|{digest[32:]}"),
                           ("Recovered.fission", "saved|8|-|Machine restored.|-|-")):
         setup.write_text(f"anomalous|256|1|tcg|{name}|0.5 KiB|0|0|1|0|{details}|0", encoding="ascii")
         run("desk.native", runtime / "linux-nested.so", declaration, setup, "--setup-once")
+    with setup.open("a", encoding="ascii") as record:
+        record.write(f"|Test folder|2|1|1024|512|1|{usage['available_bytes']}")
+    run("desk.native", runtime / "linux-nested.so", declaration, setup, "--setup-once")
 
 
 def main():
