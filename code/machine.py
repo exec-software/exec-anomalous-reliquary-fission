@@ -244,7 +244,7 @@ def _publish(parent, staging, name):
 
 
 @contextmanager
-def create_machine(destination, source: Media, capacity: int) -> Iterator[Machine]:
+def create_machine(destination, source: Media, capacity: int, *, initialize=None) -> Iterator[Machine]:
     """Publish a complete independent clone or blank install disk, then hold it."""
     _capacity(capacity)
     if (not isinstance(source, Media) or source.persistent
@@ -259,7 +259,7 @@ def create_machine(destination, source: Media, capacity: int) -> Iterator[Machin
             raise ValueError("The requested capacity does not match the source disk.")
         kind = source.kind
 
-    with _create_bundle(destination, source, kind, capacity) as (directory, fd, _):
+    with _create_bundle(destination, source, kind, capacity, initialize=initialize) as (directory, fd, _):
         yield Machine(fd, kind, capacity, persistent=True, directory=directory)
 
 
@@ -281,7 +281,7 @@ def restore_snapshot(destination, snapshot: Snapshot) -> Iterator[Machine]:
 
 
 @contextmanager
-def _create_bundle(destination, source, kind, capacity, *, snapshot=False):
+def _create_bundle(destination, source, kind, capacity, *, snapshot=False, initialize=None):
     path = Path(destination)
     suffix = ".fission-snapshot" if snapshot else ".fission"
     if path.suffix != suffix:
@@ -334,6 +334,10 @@ def _create_bundle(destination, source, kind, capacity, *, snapshot=False):
                 os.fsync(marker)
             finally:
                 os.close(marker)
+            # Publish an opted-in profile and its new disk together. A
+            # failed settings write must not reserve the chosen name.
+            if initialize is not None:
+                initialize(Machine(fd, kind, capacity, persistent=True, directory=directory))
             os.fsync(directory)
             _publish(parent, staging, path.name)
             os.fsync(parent)

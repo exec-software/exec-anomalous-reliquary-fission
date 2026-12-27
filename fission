@@ -7,6 +7,7 @@
 import argparse
 from contextlib import ExitStack
 import fcntl
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -210,9 +211,9 @@ def selected_media(path, *, setup=False):
     return open_media(path)
 
 
-def new_machine(planner, source, destination, requested):
+def new_machine(planner, source, destination, requested, *, initialize=None):
     capacity = planner("storage", source.kind, str(capacity_bytes(source)), requested)["capacity"]
-    return create_machine(destination, source, capacity)
+    return create_machine(destination, source, capacity, initialize=initialize)
 
 
 def installer(stack, media, path):
@@ -233,6 +234,7 @@ def open_graphical(args, sdk, scratch, executable, emit):
         raise Refused("Select a graphical session to open Fission.")
     image = args.image or choose_image()
     commands = planner = None
+    resources = Resources(ROOT, sdk, scratch, RUNTIME)
     while image is not None:
         with ExitStack() as selected, ExitStack() as disks, ExitStack() as optical:
             media = selected.enter_context(selected_media(image, setup=True))
@@ -242,8 +244,10 @@ def open_graphical(args, sdk, scratch, executable, emit):
                 planner = session_planner(sdk, scratch)
                 commands = desktop_commands(ROOT, sdk, scratch, RUNTIME)
             kvm = has_kvm()
-            suggested = planner("plan", media.kind, "auto", "auto", "auto",
-                                "available" if kvm else "unavailable")
+            defaults = resources.read(media)
+            suggested = defaults.plan(planner, media.kind, kvm)
+            if defaults.customized:
+                notice = "Using saved defaults."
             choice = None
             while True:
                 options = {"cdrom": cd_path} if cd_path else {}
@@ -260,6 +264,22 @@ def open_graphical(args, sdk, scratch, executable, emit):
                         continue
                     image = replacement
                     break
+                # Selecting KVM saves an automatic preference so a different
+                # host can fall back to TCG. An unavailable toggle retains
+                # the existing preference, even on a software-only host.
+                preference = ("auto" if choice.engine == "kvm" else "tcg") if kvm else defaults.preference
+                if choice.action in ("save", "reset"):
+                    if choice.action == "reset":
+                        suggested = Defaults().plan(planner, media.kind, kvm)
+                        defaults = resources.save(media, defaults)
+                        notice = "Defaults reset."
+                    else:
+                        suggested = defaults.plan(planner, media.kind, kvm, choice.memory, choice.cores, preference)
+                        defaults = resources.save(media, defaults, suggested, preference)
+                        notice = "Defaults saved."
+                    choice = choice._replace(memory=str(suggested["memory_mib"]), cores=str(suggested["cpus"]),
+                                             engine=suggested["accelerator"])
+                    continue
                 if choice.action in ("snapshot", "check", "restore"):
                     notice = ""
                     try:
@@ -314,7 +334,10 @@ def open_graphical(args, sdk, scratch, executable, emit):
                 disk = media
                 if creating:
                     capacity = choice.capacity if installing else "auto"
-                    disk = disks.enter_context(new_machine(planner, media, destination, capacity))
+                    initialize = None
+                    if choice.remember:
+                        initialize = partial(resources.save, current=Defaults(), plan=plan, preference=preference)
+                    disk = disks.enter_context(new_machine(planner, media, destination, capacity, initialize=initialize))
                     if installing:
                         cdrom = media
                 args.window = choice.console

@@ -144,7 +144,7 @@ def check(prefix, work):
     for name, details in (("test.img", "temporary|8|-|-|-|-"),
                           ("Copy.fission-snapshot", f"snapshot|8|-|-|{digest[:32]}|{digest[32:]}"),
                           ("Recovered.fission", "saved|8|-|Machine restored.|-|-")):
-        setup.write_text(f"anomalous|256|1|tcg|{name}|0.5 KiB|0|0|1|0|{details}", encoding="ascii")
+        setup.write_text(f"anomalous|256|1|tcg|{name}|0.5 KiB|0|0|1|0|{details}|0", encoding="ascii")
         run("desk.native", runtime / "linux-nested.so", declaration, setup, "--setup-once")
 
 

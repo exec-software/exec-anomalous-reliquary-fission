@@ -58,14 +58,14 @@ def exercise(launcher, base):
     destination = base / "private/Lab Guest.fission"
     with graphical(launcher, source, base) as desk:
         screen = window(desk)
-        xdo("key", "k", "bracketleft", "v")
+        xdo("key", "k", "bracketleft", "v", "c", "d")
         before_boot(desk, base)
         click(screen, 810, 652)
         focus_save()
         xdo("key", "Escape")
         window(desk)
         snapshot, = base.glob("fission-ny-*/setup")
-        if not snapshot.read_text().endswith("|create|4|-|-|-|-") or destination.exists():
+        if not snapshot.read_text().endswith("|create|4|-|-|-|-|1") or destination.exists():
             raise RuntimeError("Cancelling the save lost settings or published a machine.")
         before_boot(desk, base)
         xdo("key", "s")
@@ -100,6 +100,10 @@ def exercise(launcher, base):
     source.unlink()
     with graphical(launcher, destination / "machine.fission", base) as desk:
         window(desk)
+        snapshot, = base.glob("fission-ny-*/setup")
+        fields = snapshot.read_text(encoding="ascii").split("|")
+        if fields[1:3] != ["512", "2"] or fields[8] != "1" or fields[12] != "-":
+            raise RuntimeError("Reopening should retain resources and forget console visibility and installer.")
         xdo("key", "v", "s")
         if wait_panel(desk, base, "running")[-1] != "saved":
             raise RuntimeError("Reopen lost the saved disk.")
