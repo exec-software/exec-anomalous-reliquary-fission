@@ -187,6 +187,17 @@ def check(prefix, work):
     panel.write_text(f"1|{menu['artifact_sha256']}|500|{PACKAGE}.status|{PACKAGE}.lifecycle", encoding="ascii")
     run("desk.native", runtime / "linux-nested.so", declaration, panel, "--catalogue-once")
 
+    history = work / "reviews"
+    history.write_text("fission.history.v1 AABBCCDDEE local\nreview 2026-12-27 16:20:00 1 pause\ndenied\n",
+                       encoding="ascii")
+    history.chmod(0o600)
+    report = offline("history", history)
+    row, = report["entries"]
+    if (row["decision"], row["outcome"], row["tag"]) != ("denied", "none", None):
+        raise RuntimeError("Unexpected assistant history result.")
+    panel.write_text("AABBCCDDEE|local\n2026-12-27 16:20:00|1|pause|denied|none", encoding="ascii")
+    run("desk.native", runtime / "linux-nested.so", declaration, panel, "--history-once")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
