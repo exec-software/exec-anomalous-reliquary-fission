@@ -71,7 +71,8 @@
 
 ## Remaining release work
 
-1. **Bind real identities.** Replace the local caller roles with trusted
+1. **Bind real identities.** Verify [catalogue admission](adr/0016-catalogue-admission.md)
+   during a running session. Replace the local caller roles with trusted
    Anomalous person and assistant sessions, revocable guest and media
    handles and independently verifiable evidence. Use that boundary
    before accepting requests from a connected assistant service.
