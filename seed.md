@@ -228,13 +228,16 @@ default is `vm`. A failed native build stops the launch.
 Use the four display and Dimension trees above and a flat native SDK
 with `nilstd`, `LICENSE`, the compiler, assembler, linker and interpreter.
 Add GNU binutils for `strip`. Give the builder a new directory under an
-existing parent. It creates a temporary sibling, compiles the four Ny
+existing parent. It creates a temporary sibling, compiles the five Ny
 programs, copies the local display provider and Linux adapter, then runs
 the planner and five issue, consume and replay checks. It also creates a
 tiny saved disk, persists a custom configuration, checks it on reopen,
 takes a snapshot and compares the recovered bytes with the original.
-It verifies that reset and recovery both return to profile defaults. It renders ordinary setup, snapshot review and
-restored setup with the packaged display using SDL's dummy backend.
+It verifies that reset and recovery both return to profile defaults.
+It registers the staged prefix in a temporary Dimension inventory and
+verifies the four Reactor commands and the two-card Lambda placement.
+SDL's dummy backend renders the catalogue, ordinary setup, snapshot
+review, restored setup and folder usage.
 Only a complete build moves into place.
 
 ```sh
@@ -257,7 +260,13 @@ picker and still requires setup confirmation.
 Run `tests/package-smoke.sh` with Zenity, `desktop-file-validate` and the display
 test tools below. It stages and moves the prefix to a path containing a
 space, clears the SDK overrides, restricts `PATH` to system tools and runs
-the real session tests. Set `FISSION_TEST_MODEL` and `FISSION_LLAMA` as
+the real session tests. [Catalogue checks](tests/catalogue_smoke.py) use
+a private copy with only Python on PATH. They move the package, change
+a worker, add an unexpected view and try stale and damaged inventories.
+With `FISSION_TEST_CATALOGUE=1`, the display test also withdraws the
+registration during setup, verifies no provider invocation and boots
+through the replacement registration. Use a packaged `FISSION_LAUNCHER`
+for this check. Set `FISSION_TEST_MODEL` and `FISSION_LLAMA` as
 below to include offline inference. The setup test checks for the absence
 of QEMU before confirmation and verifies the selected resources after
 startup. The startup display can replace its first X window. Resolve the
@@ -339,6 +348,11 @@ without requiring a model or GUI.
   [The provider](code/provider.py) owns the child and its private
   [QMP connection](code/monitor.py).
 - [Desktop packaging](code/package.py) stages the private runtime.
+- The [catalogue host](code/catalogue.py) measures the packaged tree.
+  Keep the file list and execution flags in sync with packaging. Even
+  generated files such as Python bytecode invalidate a registration.
+  The [Ny worker](code/catalogue.ny) restores the reviewed build and
+  places the overview through Dimension. See [ADR 0014](docs/adr/0014-card-catalogue.md).
   [The Linux picker](code/chooser.py) selects a file for the
   [Ny setup window](code/desk-setup.ny). [Startup](code/startup.py)
   checks the exact settings response.

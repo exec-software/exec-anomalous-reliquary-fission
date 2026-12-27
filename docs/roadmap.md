@@ -57,16 +57,21 @@
   concurrent requests, over-limit moves and a refused desktop snapshot
   without starting a guest.
 
+- The [personal catalogue](adr/0014-card-catalogue.md) records a reviewed
+  Linux build, searches four public commands and opens both Lambda cards.
+  Verified relocation and cancellation. Withdrawing the registration
+  during setup stopped launch before QEMU. A fresh registration booted
+  a disposable guest under TCG.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
    Anomalous person and assistant sessions, revocable guest and media
    handles and durable, access-controlled evidence. Use that boundary
    before accepting requests from a connected assistant service.
-2. **Install into Lambda.** Verify the two cards in a
-   [private package catalogue](adr/0014-card-catalogue.md).
-   Host the guest console inside the application once the display provider
-   supports foreign content. The installed host accepts Monitor and
-   Signal today. Fission still needs a verified host registration.
+2. **Install into Lambda.** Add verified Fission registration to the
+   installed host, which currently accepts Monitor and Signal. Host the
+   guest console inside the application once the display provider
+   supports foreign content.
 3. **Ship on Anomalous.** Replace the Linux development adapter with a native
    provider, sign a Reliquary and verify normal installation and execution.
