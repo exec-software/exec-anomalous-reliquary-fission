@@ -191,8 +191,8 @@ The tested development revisions are
 [Dimension 6266824](https://github.com/exec-software/exec-anomalous-dimension/tree/62668244db94796d0a1eab75e4a67ab5eaea22ea)
 from `sdk/dimension-v1-rc.1`,
 [Lambda c6ee778](https://github.com/exec-software/exec-lambda/tree/c6ee7786690390bcf22a93077cc0bc7623dc1ece),
-[NIL Display 1697ff2](https://github.com/exec-software/exec-nil-framework-display/tree/1697ff2e53ab53af219cad5fe81273b45546e3e0)
-and [the display runtime b13a6bd](https://github.com/exec-software/exec-nil-framework/tree/b13a6bd4abaa921a555e7d716bbb973cbb5fec9b).
+[NIL Display 1697ff2](https://github.com/exec-software/exec-nilf-display/tree/1697ff2e53ab53af219cad5fe81273b45546e3e0)
+and [the display runtime b13a6bd](https://github.com/exec-software/exec-nilf/tree/b13a6bd4abaa921a555e7d716bbb973cbb5fec9b).
 Use the display runtime's `build/bin` tools for the window. The flat SDK
 builds the planner and private worker. Dimension `4ca4c77` predates the
 session and receipt API. The desk refuses to boot with that older kit.
@@ -218,7 +218,7 @@ inside `Option<admission_result>` failed validation on three newer NIL VMs.
 The direct version passed issue, consume and replay across all 16 pairings
 of compilers and interpreters from `167ae3a`, `d4441ae`, `dfd0800` and
 `ac6f1bf`. Native lowering of `text.from_bytes` failed on `d4441ae`.
-[NIL 0153d1e](https://github.com/exec-software/exec-nil-framework/tree/0153d1e4824ec63dc4d815d664af9007b5bd308c)
+[NIL 0153d1e](https://github.com/exec-software/exec-nilf/tree/0153d1e4824ec63dc4d815d664af9007b5bd308c)
 can assemble and link the bounded reader and the admission worker. Set
 `FISSION_APPROVAL_RUNTIME=native` for that source build. The compatibility
 default is `vm`. A failed native build stops the launch.
@@ -266,7 +266,11 @@ a worker, add an unexpected view and try stale and damaged inventories.
 With `FISSION_TEST_CATALOGUE=1`, the display test also withdraws the
 registration during setup, verifies no provider invocation and boots
 through the replacement registration. Use a packaged `FISSION_LAUNCHER`
-for this check. Set `FISSION_TEST_MODEL` and `FISSION_LLAMA` as
+for this check. With `FISSION_TEST_HISTORY=1`, the [history test](tests/history_smoke.py)
+compares seven live proposals with the file, including pending rows,
+denials, approved status reads and distinct receipt tags. It opens the
+Ny viewer after shutdown and verifies the file is unchanged.
+Set `FISSION_TEST_MODEL` and `FISSION_LLAMA` as
 below to include offline inference. The setup test checks for the absence
 of QEMU before confirmation and verifies the selected resources after
 startup. The startup display can replace its first X window. Resolve the
@@ -360,6 +364,12 @@ without requiring a model or GUI.
   [The Linux controller](code/desk.py) separates proposals from decisions.
   [Admission transport](code/admission.py) keeps the
   [Ny worker](code/approval.ny) private.
+- [Private history](code/history.py) records an opt-in sequence of reviewed
+  proposals, decisions, verified public tags and provider outcomes. A live
+  reader copies only the observed prefix. Never hold a reader lock across
+  a review or feed a record back into dispatch. The [Ny viewer](code/desk-history.ny)
+  receives a separate validated snapshot without tags. See
+  [ADR 0015](docs/adr/0015-assistant-history.md).
 - [Local inference](code/local_model.py) pins the model and runs one
   isolated classifier. It receives no guest handle or admission object.
 - [NIL project](nil.project.nildata) names the compiler entry point.

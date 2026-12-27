@@ -244,7 +244,7 @@ for the planner, settings, approvals, catalogue and display. No SDK installation
 is required. The archive includes no guest images or model weights.
 
 For a source checkout, add a
-[NIL Framework](https://github.com/exec-software/exec-nil-framework)
+[NIL Framework](https://github.com/exec-software/exec-nilf)
 SDK. Set `NIL_SDK` to the directory containing `nilbuild`, `nilcompiler`,
 `nilinterpreter`, `niltest` and `nilstd`. The launcher also recognizes a
 local SDK under `.execute/djinn-runtime/nil-sdk/bin` or on `PATH`.
@@ -261,8 +261,8 @@ guest image or hypervisor.
 ```sh
 git clone https://github.com/exec-software/exec-anomalous-reliquary-fission.git
 cd exec-anomalous-reliquary-fission
-# For the personal catalogue development branch
-git switch feature/card-catalogue
+# For the assistant history development branch
+git switch feature/assistant-history
 ./setup.sh
 "$NIL_SDK/nilbuild" run --project nil.project.nildata --sdk "$NIL_SDK"
 ```
@@ -348,6 +348,49 @@ only in your window. The classifier receives your words and fixed examples.
 It has no access to the console, guest disk, status or controls. **Esc**
 also cancels a pending model run. The text field currently supports up to
 96 characters using Latin letters, digits, spaces and basic punctuation.
+
+### Keep a private assistant history
+
+Recording is optional and off by default. To keep a record for one session,
+choose a new file in a private directory you own. The following example
+uses the packaged launcher from inside the unpacked Fission folder.
+
+```sh
+mkdir -m 700 "$HOME/Fission reviews"
+record="$HOME/Fission reviews/first-session"
+bin/fission open --assistant /path/to/model.gguf --record "$record"
+bin/fission history "$record" --window
+```
+
+Use a different filename for each session. You can also add `--record FILE`
+to `cards open` with a local model or to `desk` with a model or request
+pipe. Existing files are never replaced. The history window takes a snapshot
+when opened, including during a live review. **O** shows older rows, **N**
+shows newer ones, **T** changes theme and **Esc** closes the window.
+
+Each row records one assistant proposal. The left side identifies its UTC
+time, action and guest generation. The right side separates the person’s
+decision from the guest result.
+
+| Guest result | Meaning |
+| --- | --- |
+| No action | The review is pending or ended without approval. |
+| Blocked | The operator approved, but admission or a final check refused the action. |
+| Unconfirmed | An approval was recorded without a final result. Check the guest before retrying. |
+| Completed | The provider confirmed the action. A status read omits the returned state. |
+| Power request sent | The saved guest received an ACPI request. It may still be running. |
+
+Use `bin/fission history "$record"` for a terminal table or
+`bin/fission --json history "$record"` for structured rows in review order.
+These include the public Dimension tag when the worker verified a receipt.
+The tag cannot authorize another action.
+
+The file contains a guest alias and request source. It omits prompts, media
+paths, model names, private session identifiers and the guest's response.
+Manual controls and text that never reaches review are outside its scope.
+At 256 reviews or if a write fails, Fission blocks additional assistant
+actions and keeps manual control available. The file belongs to the local
+operator, who can edit or remove it. It provides no proof of identity.
 
 ### Review requests from another local program
 
