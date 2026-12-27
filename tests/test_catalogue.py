@@ -53,12 +53,12 @@ class CatalogueTests(unittest.TestCase):
 
     def test_recheck_rejects_reinstallation_of_identical_bytes(self):
         updated = replace(SELECTED, revision=4, digest="c" * 64)
-        with patch.object(catalogue, "catalogue", side_effect=[SELECTED, SELECTED, updated]):
-            selected, recheck = catalogue.opening(Path("prefix"), Path("store"))
-            self.assertEqual(selected, SELECTED)
-            recheck()
+        with patch.object(catalogue, "catalogue", side_effect=[SELECTED, updated]), \
+             patch.object(catalogue.Registration, "current", return_value=True):
+            registration = catalogue.Registration(Path("prefix"), Path("store"), SELECTED, ())
+            registration.recheck()
             with self.assertRaisesRegex(ValueError, "registered overview changed"):
-                recheck()
+                registration.recheck()
 
     def test_display_only_opens_setup_or_cancels(self):
         with patch("startup._display", return_value=b"open\n") as display:

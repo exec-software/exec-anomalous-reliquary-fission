@@ -183,6 +183,20 @@ def check(prefix, work):
             or menu["digest"] != proposed["digest"] or menu["divider"] != 500
             or menu["commands"] != list(COMMANDS)):
         raise RuntimeError("The packaged catalogue did not restore the reviewed overview.")
+    # Exercise the catalogue path in the actual product, including builds
+    # made without a model or a graphical session. Never fall back to direct
+    # admission when the reviewed revision does not match.
+    for action in ("status", "pause", "resume", "shutdown"):
+        scope = f"{action} local.test agent test-session guest 1"
+        wire = (f"issue {scope} 100 200 provider-binding review-tag\n"
+                f"consume {scope} 110 1 provider-binding review-tag\n").encode("ascii")
+        reply = run("approval.native", declaration, work / store, "1", menu["digest"],
+                    menu["artifact_sha256"], data=wire)
+        if reply != b"issued\nallowed review-tag 1\n":
+            raise RuntimeError(f"Catalogue admission failed for {action}.")
+    if run("approval.native", declaration, work / store, "2", menu["digest"],
+           menu["artifact_sha256"], data=wire.splitlines(keepends=True)[0]) != b"denied\n":
+        raise RuntimeError("The packaged worker accepted a different catalogue revision.")
     panel = work / "catalogue"
     panel.write_text(f"1|{menu['artifact_sha256']}|500|{PACKAGE}.status|{PACKAGE}.lifecycle", encoding="ascii")
     run("desk.native", runtime / "linux-nested.so", declaration, panel, "--catalogue-once")

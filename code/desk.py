@@ -3,7 +3,7 @@
 
 """Serialized Linux owner of one display, one request pipe and one QEMU child."""
 
-from contextlib import closing, nullcontext
+from contextlib import ExitStack, closing, nullcontext
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -40,7 +40,8 @@ class Review:
 
 
 class Desk:
-    def __init__(self, guest, worker, requests, emit, attended, connected, model=None, recorder=None):
+    def __init__(self, guest, worker, requests, emit, attended, connected, model=None, recorder=None,
+                 registration=None):
         if requests and model is not None:
             raise Refused("Choose one source of assistant requests.")
         self.guest = guest
@@ -51,6 +52,8 @@ class Desk:
         self.connected = connected
         self.pipe = "open" if requests else "off"
         self.model = model
+        self.registration = registration
+        self.withdrawn = False
         self.thinking = None
         self.operator = f"uid.{os.getuid()}"
         self.agent = ("local." if model is not None else "pipe.") + secrets.token_hex(8)
@@ -95,7 +98,25 @@ class Desk:
             print("Assistant history unavailable. Further requests disabled.", file=sys.stderr)
             return False
 
+    def check_registration(self, *, full=True):
+        if self.withdrawn:
+            return False
+        if self.registration is None or self.registration.current(full=full):
+            return True
+        # Reinstalling the same build must never reconnect a previous session.
+        # Leave any operator power confirmation intact.
+        self.withdrawn = True
+        if self.thinking or (self.review and self.review.subject[1] == "agent"):
+            self.cancel("-")
+        else:
+            self.revision += 1
+        return False
+
     def offer(self, action):
+        if not self.check_registration():
+            if self.model is None:
+                self.emit("denied")
+            return
         proposal = self.proposal(action, "agent")
         if not self.record("review", proposal):
             if self.model is None:
@@ -111,7 +132,11 @@ class Desk:
         if proposal.force and (actor != "person" or proposal.action != "shutdown" or not self.saved):
             return False
 
+        registration = self.registration if actor == "agent" else None
+
         def resolve():
+            if actor == "agent" and not self.check_registration():
+                return None
             if self.guest.process.poll() is not None or self.guest.state() != self.state:
                 return None
             if actor == "agent" and self.model is None and (
@@ -122,6 +147,14 @@ class Desk:
             return self.subject(actor)
 
         def guard(before):
+            # The provider calls this after planning, immediately before QMP.
+            # Reacquire the SDK lock, then recheck the package and live guest.
+            if registration is not None:
+                try:
+                    held.enter_context(registration.dispatch_lock())
+                except (OSError, ValueError):
+                    self.check_registration()
+                    return False
             return (before == self.state and resolve() == proposal.subject
                     and now_ms() < proposal.expires)
 
@@ -130,19 +163,26 @@ class Desk:
             options = {}
             if actor == "agent" and self.recorder is not None:
                 options["on_receipt"] = lambda tag: self.record("receipt " + tag)
-            approved = authorize(self.worker, action, proposal.subject, resolve, proposal.expires, **options)
+            with ExitStack() as admission:
+                command = self.worker
+                if registration is not None:
+                    command, options["pass_fds"] = admission.enter_context(registration.admission(command))
+                approved = authorize(command, action, proposal.subject, resolve, proposal.expires, **options)
         except MonitorError:
             raise
-        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
+            if registration is not None:
+                self.check_registration()
             print(f"Fission admission unavailable: {exc}", file=sys.stderr)
             return False
         if not approved:
             return False
         try:
-            if action == "shutdown" and self.saved and not proposal.force:
-                self.guest.powerdown(guard=guard)
-            else:
-                self.state = self.guest.act(action, guard=guard)
+            with ExitStack() as held:
+                if action == "shutdown" and self.saved and not proposal.force:
+                    self.guest.powerdown(guard=guard)
+                else:
+                    self.state = self.guest.act(action, guard=guard)
         except Refused:
             return False
         if action in ("pause", "resume", "shutdown"):
@@ -169,7 +209,7 @@ class Desk:
         # Only a deliberate submission from the operator's window can start
         # inference. Neither the snapshot nor private identifiers go with it.
         if (self.history_failed or self.model is None or self.review or self.thinking
-                or self.state not in ("paused", "running")):
+                or self.state not in ("paused", "running") or not self.check_registration()):
             return
         self.revision += 1
         self.notice = "-"
@@ -221,6 +261,9 @@ class Desk:
         self.notice = notice
 
     def observe(self):
+        # Check the small inventory once per poll. Also measure the package
+        # while a model result or an operator decision is outstanding.
+        self.check_registration(full=bool(self.thinking or self.review))
         # The optional separate GTK console can also change machine state.
         # Invalidate any displayed request before publishing a fresh reading.
         state = self.guest.state()
@@ -253,6 +296,8 @@ class Desk:
                 self.cancel("Request cancelled.")
             return
         if self.review:
+            if self.review.subject[1] == "agent" and not self.check_registration():
+                return
             if button == b"deny":
                 self.cancel("Request denied." if self.review.subject[1] == "agent" else "Cancelled.", "denied")
                 return
@@ -310,6 +355,8 @@ class Desk:
         if self.model is not None:
             channel = "busy" if self.thinking else "local"
         notice = self.notice
+        if self.withdrawn:
+            channel = "withdrawn"
         if self.history_failed:
             channel = "off"
             notice = "History unavailable. Assistant disabled."
@@ -426,7 +473,8 @@ def control(desk, display, path, plan):
                 desk.request(lines[0] if len(lines) == 1 else b"")
 
 
-def run_desk(commands, scratch, args, executable, media, plan, planner, emit, dark=False, cdrom=None):
+def run_desk(commands, scratch, args, executable, media, plan, planner, emit, dark=False, cdrom=None,
+             registration=None):
     if not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
         raise Refused("The desktop needs a graphical display. Use run for a headless guest.")
     if args.requests and not request_pipe():
@@ -443,13 +491,14 @@ def run_desk(commands, scratch, args, executable, media, plan, planner, emit, da
         if dark:
             command.append("--dark")
         with launch(executable, media, plan, planner, args.window, cdrom=cdrom) as guest:
-            supervise(command, guest, worker, model, args.requests, emit, path, plan, recorder)
+            supervise(command, guest, worker, model, args.requests, emit, path, plan, recorder,
+                      registration if model is not None else None)
 
 
-def supervise(command, guest, worker, model, requests, emit, path, plan, recorder=None):
+def supervise(command, guest, worker, model, requests, emit, path, plan, recorder=None, registration=None):
     # The launch request authorizes startup only after the initial frame.
     desk = Desk(guest, worker, requests, emit,
-                lambda: display.poll() is None, channel_open, model, recorder)
+                lambda: display.poll() is None, channel_open, model, recorder, registration)
     publish(path, desk.snapshot(plan))
     display = subprocess.Popen(command, env=dict(os.environ, SDL_APP_NAME="Fission"),
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, bufsize=0)

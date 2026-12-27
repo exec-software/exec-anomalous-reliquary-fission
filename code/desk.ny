@@ -179,6 +179,9 @@ fn controls(c: canvas, p: panel, edge: i32, entry: composer)
     if p.pipe == "open" then
       summary = "No pending requests"
       detail = "Each action needs your approval."
+    else if p.pipe == "withdrawn" then
+      summary = "Assistant disconnected"
+      detail = "The reviewed catalogue is no longer current."
     else if p.pipe == "closed" then
       summary = "Input closed"
       detail = "You can still control this guest."

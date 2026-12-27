@@ -66,6 +66,9 @@ fi
 if [[ ${FISSION_TEST_CATALOGUE:-0} == 1 ]]; then
     command -v zenity >/dev/null || { echo 'Missing zenity' >&2; exit 1; }
     python3 -I -B "$root/tests/catalogue_desk_smoke.py" "$launcher" "$image" "$work"
+    if [[ -n ${FISSION_TEST_MODEL:-} ]]; then
+        python3 -I -B "$root/tests/catalogue_assistant_smoke.py" "$launcher" "$image" "$work"
+    fi
 fi
 
 if [[ ${FISSION_TEST_SETUP:-0} == 1 ]]; then

@@ -3,7 +3,9 @@
 
 """One reviewed installation in a private, operator-owned Dimension inventory."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass
+import fcntl
 import hashlib
 import os
 from pathlib import Path
@@ -207,14 +209,75 @@ def catalogue(prefix, store, operation, *, approve="-", withdraw=False, search="
                 os.close(folder)
 
 
+def _identity(fd):
+    info = os.fstat(fd)
+    return info.st_dev, info.st_ino
+
+
+def _reference(folder):
+    """Compare the reviewed objects without interpreting Dimension's private format."""
+    _private(folder, directory=True)
+    with _file(folder, "inventory.lock", os.O_RDONLY) as lock, _file(folder, "inventory.bin", os.O_RDONLY) as data:
+        before = os.fstat(data)
+        raw = os.pread(data, 32769, 0)
+        if (not 0 < len(raw) <= 32768 or len(raw) != before.st_size
+                or before.st_ctime_ns != os.fstat(data).st_ctime_ns):
+            raise ValueError("The catalogue snapshot is incomplete or changing.")
+        return _identity(folder), _identity(lock), _identity(data), before.st_ctime_ns, raw
+
+
+@dataclass(frozen=True)
+class Registration:
+    """One reviewed edition. The SDK owns the inventory format and admission rules."""
+
+    prefix: Path
+    store: Path
+    edition: Selection
+    reference: tuple
+
+    def current(self, *, full=True):
+        try:
+            if full and measure(self.prefix)[0] != self.edition.artifact_sha256:
+                return False
+            with _directory(self.store) as folder:
+                return _reference(folder) == self.reference
+        except (ValueError, OSError):
+            return False
+
+    def recheck(self):
+        if not self.current(full=False) or catalogue(self.prefix, self.store, "list") != self.edition:
+            raise ValueError("The registered overview changed. Reopen the catalogue.")
+
+    @contextmanager
+    def admission(self, command):
+        # Only the short-lived worker inherits the pinned directory, never
+        # the model, the window, the planner or the virtual machine.
+        with _directory(self.store) as folder:
+            if _reference(folder) != self.reference:
+                raise ValueError("The reviewed catalogue changed.")
+            selection = self.edition
+            yield [*command, f"/proc/self/fd/{folder}/.", str(selection.revision),
+                   selection.digest, selection.artifact_sha256], (folder,)
+
+    @contextmanager
+    def dispatch_lock(self):
+        # Acquire after the worker has exited and the transition has been
+        # planned. The guard must remeasure under this lock before using QMP.
+        with _directory(self.store) as folder, _file(folder, "inventory.lock", os.O_RDONLY) as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if _identity(lock) != self.reference[1]:
+                raise ValueError("The reviewed inventory lock changed.")
+            yield
+
+
 def opening(prefix, store):
-    """Bind a single overview to the catalogue and measured installation."""
+    """Bracket the SDK's verified listing with observations of the same snapshot."""
+    with _directory(store) as folder:
+        reference = _reference(folder)
     selected = catalogue(prefix, store, "list")
     if not selected.commands:
         raise ValueError("The catalogue is empty. Plan and apply a Fission registration first.")
-
-    def recheck():
-        if catalogue(prefix, store, "list") != selected:
-            raise ValueError("The registered overview changed. Reopen the catalogue.")
-
-    return selected, recheck
+    registration = Registration(prefix, store, selected, reference)
+    if not registration.current(full=False):
+        raise ValueError("The registered overview changed. Reopen the catalogue.")
+    return registration
