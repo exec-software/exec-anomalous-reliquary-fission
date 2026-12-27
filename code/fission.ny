@@ -5,7 +5,7 @@ module fission
 import nil.std.core
 
 pub fn host_status() -> text
-  return "Fission supports local, disposable x86-64 sessions. Use fission status to check the Linux host."
+  return "Fission supports disposable and saved x86-64 machines. Use fission status to check the Linux host."
 end fn
 
 # The provider identifies media through an open descriptor. A package or

@@ -25,6 +25,9 @@ struct settings
   assistant: bool
   console: bool
   dark: bool
+  storage: text
+  capacity: i64
+  cdrom: text
 end struct
 
 fn step(c: canvas, x: i32, y: i32, name: text, value: text, less: text, more: text)
@@ -54,7 +57,9 @@ end fn
 
 fn draw_setup(output: i64, p: settings, edge: i32, hover: text) -> text
   let c = desk_frame(edge, p.dark, hover)
-  label(c, 43, 154, "BOOT IMAGE", text_ambient, role_ink)
+  let saved = p.storage == "saved"
+  let creating = p.storage == "create"
+  label(c, 43, 154, if saved then "SAVED MACHINE" else "BOOT IMAGE" end if, text_ambient, role_ink)
   machine(c, true)
   let mut medium = "Raw disk"
   if p.profile == "lambda" then medium = "QCOW2 disk" end if
@@ -64,13 +69,36 @@ fn draw_setup(output: i64, p: settings, edge: i32, hover: text) -> text
   label(c, 247, 392, "BIOS boot", text_label, role_ink)
   label(c, 43, 532, p.file, text_label, role_display)
   stroke(c, 43, 600, edge - 43, 600, role_line)
-  label(c, 43, 649, "The original image stays unchanged.", text_label, role_ink)
-  label(c, 43, 694, "Ending the session discards all guest changes.", text_label, role_ink)
-  button(c, 43, 779, "choose", "Change image", "O", false)
+  if saved then
+    label(c, 43, 641, "Writes go directly to this machine's disk.", text_label, role_ink)
+    if p.cdrom != "-" then
+      label(c, 43, 695, "CD   /   " + p.cdrom, text_label, role_accent)
+    else
+      label(c, 43, 695, "Boot from the saved disk.", text_label, role_ink)
+    end if
+    if p.profile == "anomalous" then
+      button(c, 265, 779, "cdrom", if p.cdrom == "-" then "Attach ISO" else "Eject ISO" end if, "I", false)
+    end if
+  else
+    if creating and p.profile == "iso" then
+      label(c, 43, 627, "Install from this CD onto a new saved disk.", text_label, role_accent)
+      step(c, 43, 679, "New disk", Convert.i64_to_text(p.capacity) + " GiB",
+           if p.capacity > 1 then "smaller" else "" end if, if p.capacity < 32 then "larger" else "" end if)
+    else if creating then
+      label(c, 43, 641, "Keep changes in an independent copy.", text_label, role_accent)
+      label(c, 43, 695, "The original disk stays unchanged.", text_label, role_ink)
+    else
+      label(c, 43, 641, "The original image stays unchanged.", text_label, role_ink)
+      label(c, 43, 695, "Ending the session discards all guest changes.", text_label, role_ink)
+    end if
+    button(c, 265, 779, "storage", if creating then "Use temporary" else "Save machine" end if, "K", false)
+  end if
+  button(c, 43, 779, "choose", if saved then "Change file" else "Change image" end if, "O", false)
 
   let x = edge + 43
   label(c, x, 154, "MACHINE SETTINGS", text_ambient, role_ink)
-  label(c, x, 222, "New session", text_reading, role_display)
+  let heading = if creating then "New machine" else "New session" end if
+  label(c, x, 222, if saved then "Start machine" else heading end if, text_reading, role_display)
   step(c, x, 318, "Memory", Convert.i64_to_text(p.memory) + " MiB",
        if p.memory > 64 then "less" else "" end if, if p.memory < 4096 then "more" else "" end if)
   step(c, x, 418, "Processors", Convert.i64_to_text(p.cores) + if p.cores == 1 then " vCPU" else " vCPUs" end if,
@@ -80,7 +108,7 @@ fn draw_setup(output: i64, p: settings, edge: i32, hover: text) -> text
   toggle(c, x, 545, "Acceleration", if p.hardware then engine else "TCG only" end if,
          if p.hardware then "engine" else "" end if, p.kvm)
   toggle(c, x, 645, "Guest console", if p.console then "Show window" else "Hidden" end if, "console", p.console)
-  button(c, x, 779, "start", "Start guest", "S", true)
+  button(c, x, 779, "start", if creating then "Save and start" else "Start guest" end if, "S", true)
   button(c, x + 222, 779, "cancel", "Cancel", "ESC", false)
   label(c, 43, 945, "Network disconnected", text_label, role_ink)
   label(c, x, 945, if p.assistant then "Local assistant   /   Review every request" else "Assistant off" end if,
@@ -93,8 +121,16 @@ fn target_at(p: settings, edge: i32, x: i32, y: i32) -> text
   let pos = x - edge - 43
   if y >= 779 and y <= 855 then
     if x >= 43 and x <= 235 then return "choose" end if
+    if x >= 265 and x <= 457 then
+      if p.storage != "saved" then return "storage" end if
+      if p.profile == "anomalous" then return "cdrom" end if
+    end if
     if pos >= 0 and pos <= 192 then return "start" end if
     if pos >= 222 and pos <= 414 then return "cancel" end if
+  end if
+  if p.storage == "create" and p.profile == "iso" and y >= 679 and y <= 744 then
+    if x >= 353 and x <= 399 and p.capacity > 1 then return "smaller" end if
+    if x >= 410 and x <= 456 and p.capacity < 32 then return "larger" end if
   end if
   let minus = pos >= 310 and pos <= 356
   let plus = pos >= 367 and pos <= 413
@@ -122,6 +158,10 @@ fn key_action(key: i64) -> text
   if key == 120 then return "fewer" end if
   if key == 97 then return "engine" end if
   if key == 118 then return "console" end if
+  if key == 107 then return "storage" end if
+  if key == 105 then return "cdrom" end if
+  if key == 91 then return "smaller" end if
+  if key == 93 then return "larger" end if
   return ""
 end fn
 
@@ -129,13 +169,15 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
   let read = read_text(path)
   if read.is_error() then return read.unwrap_error() end if
   let parts = split(read.unwrap(), "|")
-  if vec_length(parts) != 10 then return "Invalid machine settings." end if
+  if vec_length(parts) != 13 then return "Invalid machine settings." end if
   let p = settings {
     profile: vec_get(parts, 0).unwrap(), memory: Convert.try_to_i64(vec_get(parts, 1).unwrap()).unwrap_or(0),
     cores: Convert.try_to_i64(vec_get(parts, 2).unwrap()).unwrap_or(0), kvm: vec_get(parts, 3).unwrap() == "kvm",
     file: vec_get(parts, 4).unwrap(), size: vec_get(parts, 5).unwrap(),
     hardware: vec_get(parts, 6).unwrap() == "1", assistant: vec_get(parts, 7).unwrap() == "1",
-    console: vec_get(parts, 8).unwrap() == "1", dark: vec_get(parts, 9).unwrap() == "1"
+    console: vec_get(parts, 8).unwrap() == "1", dark: vec_get(parts, 9).unwrap() == "1",
+    storage: vec_get(parts, 10).unwrap(), capacity: Convert.try_to_i64(vec_get(parts, 11).unwrap()).unwrap_or(0),
+    cdrom: vec_get(parts, 12).unwrap()
   }
   let mut hover = ""
   let mut pressed = ""
@@ -191,12 +233,13 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
     end if
     let released = dp_release_event(handle)
     if released.is_error() then return released.unwrap_error() end if
-    if action == "start" or action == "choose" then
+    if action == "start" or action == "choose" or
+       (action == "cdrom" and p.storage == "saved" and p.profile == "anomalous") then
       let engine = if p.kvm then "kvm" else "tcg" end if
       let window = if p.console then "1" else "0" end if
       let dark = if p.dark then "1" else "0" end if
       writeln(action + " " + Convert.i64_to_text(p.memory) + " " + Convert.i64_to_text(p.cores) +
-              " " + engine + " " + window + " " + dark)
+              " " + engine + " " + window + " " + dark + " " + p.storage + " " + Convert.i64_to_text(p.capacity))
       return ""
     else if action == "cancel" then
       writeln(action)
@@ -207,6 +250,13 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
     if action == "fewer" and p.cores > 1 then p.cores = p.cores - 1 end if
     if action == "add" and p.cores < 4 then p.cores = p.cores + 1 end if
     if action == "engine" and p.hardware then p.kvm = not p.kvm end if
+    if action == "storage" and p.storage != "saved" then
+      p.storage = if p.storage == "create" then "temporary" else "create" end if
+    end if
+    if p.storage == "create" and p.profile == "iso" then
+      if action == "smaller" and p.capacity > 1 then p.capacity = p.capacity / 2 end if
+      if action == "larger" and p.capacity < 32 then p.capacity = p.capacity * 2 end if
+    end if
     if action == "console" then p.console = not p.console end if
     if action == "theme" then p.dark = not p.dark end if
     if action != "" then dirty = true end if

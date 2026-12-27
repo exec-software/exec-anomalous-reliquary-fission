@@ -59,7 +59,7 @@ def build(prefix, work, sdk):
 
     # Include only the runtime host modules and the checked declaration.
     for name in ("admission.py", "chooser.py", "desk.py", "local_model.py", "media.py",
-                 "monitor.py", "provider.py", "startup.py", "fission.nildata"):
+                 "machine.py", "monitor.py", "provider.py", "startup.py", "fission.nildata"):
         copy(ROOT / "code" / name, lib / "code" / name)
     copy(ROOT / "fission", lib / "fission", 0o755)
     (prefix / "bin").mkdir()
@@ -99,6 +99,8 @@ def check(prefix, work):
     plan = run("planner.native", "plan", "raw", "auto", "auto", "auto", "unavailable")
     if json.loads(plan) != dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg"):
         raise RuntimeError("Unexpected native planner response.")
+    if json.loads(run("planner.native", "storage", "iso", "0", "8")) != {"capacity": 8 * 1024**3}:
+        raise RuntimeError("Incorrect native disk capacity.")
     if run("approval.native", declaration, data=b"invalid\n") != b"denied\n":
         raise RuntimeError("Unexpected native approval response.")
     # Exercise the declaration and both phases of admission without a VM.
@@ -110,7 +112,7 @@ def check(prefix, work):
         if reply != b"issued\nallowed review-tag 1\ndenied\n":
             raise RuntimeError(f"The packaged declaration failed the {action} approval check.")
     setup = work / "setup"
-    setup.write_text("anomalous|256|1|tcg|test.img|1.0 MiB|0|0|1|0", encoding="ascii")
+    setup.write_text("anomalous|256|1|tcg|test.img|1.0 MiB|0|0|1|0|temporary|8|-", encoding="ascii")
     run("desk.native", runtime / "linux-nested.so", declaration, setup, "--setup-once")
 
 

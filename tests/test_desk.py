@@ -59,6 +59,52 @@ class DeskTests(unittest.TestCase):
         self.desk.request(command)
         self.clock += 500
 
+    def saved_guest(self):
+        self.desk.saved = self.desk.guest.persistent = True
+        self.desk.guest.monitor.execute.side_effect = lambda op: (
+            {"status": self.state} if op == "query-status" else self.sent.append(op)
+        )
+
+    def test_saved_shutdown_requests_power_without_reporting_a_stop(self):
+        self.saved_guest()
+        self.proposal(b"shutdown")
+        self.press("force")
+        self.assertFalse(self.desk.review.force)
+        self.press("allow")
+        self.assertEqual(self.sent, ["system_powerdown"])
+        self.assertEqual(self.desk.state, "running")
+        self.emit.assert_called_once_with("requested", action="shutdown")
+        forged = self.desk.proposal("shutdown", "agent", force=True)
+        self.assertFalse(self.desk.dispatch(forged))
+        self.assertEqual(self.sent, ["system_powerdown"])
+
+    def test_operator_force_needs_a_new_frame_and_new_confirmation(self):
+        self.saved_guest()
+        self.press("end")
+        self.clock += 500
+        stale = f"{self.desk.revision} allow".encode()
+        self.press("force")
+        self.assertTrue(self.desk.review.force)
+        self.press("allow")
+        self.clock += 500
+        self.desk.input(stale)
+        self.assertEqual(self.sent, [])
+        self.desk.guest.process.wait.return_value = 0
+        self.press("allow")
+        self.assertEqual(self.sent, ["quit"])
+        self.assertEqual(self.desk.state, "stopped")
+
+    def test_paused_machine_refuses_assistant_power_and_only_operator_can_force(self):
+        self.saved_guest()
+        self.desk.state = self.state = "paused"
+        self.proposal(b"shutdown")
+        self.emit.assert_called_once_with("denied")
+        self.assertIsNone(self.desk.review)
+        self.press("end")
+        self.assertTrue(self.desk.review.force)
+        self.press("deny")
+        self.assertEqual(self.sent, [])
+
     def test_request_text_cannot_select_a_target_or_approve_an_action(self):
         for bad in (b"start", b"pause guest-2", b"allow", b"2 allow", b"shutdown ",
                     b"screen", b"status\r", b"STATUS", b"\x00status"):

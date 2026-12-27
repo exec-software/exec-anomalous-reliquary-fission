@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
-from chooser import choose_image, show_error
+from chooser import choose_image, choose_installer, choose_machine, show_error
 
 
 class ChooserTests(unittest.TestCase):
@@ -41,6 +41,21 @@ class ChooserTests(unittest.TestCase):
         self.assertIn("--file-filter=All Files | *", args)
         self.assertIs(self.run.call_args.kwargs["stdin"], subprocess.DEVNULL)
         self.assertFalse(self.run.call_args.kwargs.get("shell"))
+
+    def test_saved_machine_and_installation_pickers(self):
+        self.reply(0, b"/tmp/Copy one\n")
+        self.assertEqual(choose_machine(), "/tmp/Copy one.fission")
+        self.assertIn("--save", self.run.call_args.args[0])
+        self.reply(0, b"/tmp/Copy two.fission\n")
+        self.assertEqual(choose_machine(), "/tmp/Copy two.fission")
+        self.reply(1)
+        self.assertIsNone(choose_machine())
+        self.reply(0, b"/tmp/Install.iso\n")
+        self.assertEqual(choose_installer(), "/tmp/Install.iso")
+        self.assertNotIn("--save", self.run.call_args.args[0])
+        self.reply(0, b"/tmp/Copy one.fission/machine.fission\n")
+        self.assertEqual(choose_image(), "/tmp/Copy one.fission/machine.fission")
+        self.assertIn("machine.fission", " ".join(self.run.call_args.args[0]))
 
     def test_cancel_even_with_harmless_gtk_warnings(self):
         self.reply(1, errors=b"Gtk-Message: GtkDialog mapped without a transient parent.\n")

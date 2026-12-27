@@ -190,6 +190,10 @@ def qemu_args(
             raise ValueError("invalid or changed installation disc")
 
     titles = {"anomalous": "Anomalous disk", "lambda": "Lambda disk", "iso": "Boot CD"}
+    display = "gtk,gl=off"
+    if media.persistent:
+        # Closing the console must not bypass the operator's power review.
+        display += ",window-close=off"
     args = [
         "-name", "Fission - " + titles[profile],
         "-no-user-config", "-nodefaults", "-no-reboot", "-nic", "none", "-monitor", "none",
@@ -197,7 +201,7 @@ def qemu_args(
         "-machine", "pc,vmport=off" if profile == "lambda" else "q35",
         "-accel", accel, "-cpu", "host" if accel == "kvm" else "max",
         "-m", str(memory), "-smp", str(cpus),
-        "-display", "gtk,gl=off" if window else "none",
+        "-display", display if window else "none",
     ]
     # The original pathname never reaches QEMU's comma-separated argument
     # parser. Only the separate, writable machine disk bypasses snapshots.

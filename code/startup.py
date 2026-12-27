@@ -47,20 +47,23 @@ class Choice(NamedTuple):
     engine: str
     console: bool
     dark: bool
+    storage: str = "temporary"
+    capacity: str = "8"
 
 
 def parse_setup(reply):
     if reply == b"cancel\n":
         return None
-    match = re.fullmatch(rb"(start|choose) (64|128|256|512|1024|2048|4096) ([1-4]) (kvm|tcg) ([01]) ([01])\n",
+    match = re.fullmatch(rb"(start|choose|cdrom) (64|128|256|512|1024|2048|4096) ([1-4]) (kvm|tcg) ([01]) ([01]) "
+                         rb"(temporary|create|saved) (1|2|4|8|16|32)\n",
                          reply)
     if match is None:
         raise Refused("The setup window did not confirm a valid machine.")
-    action, memory, cores, engine, console, dark = (v.decode("ascii") for v in match.groups())
-    return Choice(action, memory, cores, engine, console == "1", dark == "1")
+    action, memory, cores, engine, console, dark, storage, capacity = (v.decode("ascii") for v in match.groups())
+    return Choice(action, memory, cores, engine, console == "1", dark == "1", storage, capacity)
 
 
-def review_machine(command, scratch, image, media, plan, kvm, assistant, previous=None):
+def review_machine(command, scratch, image, media, plan, kvm, assistant, previous=None, *, cdrom=None):
     size = media.size
     if size >= 1024 ** 3:
         amount = f"{size / 1024 ** 3:.1f} GiB"
@@ -68,10 +71,16 @@ def review_machine(command, scratch, image, media, plan, kvm, assistant, previou
         amount = f"{size / 1024 ** 2:.1f} MiB"
     else:
         amount = f"{size / 1024:.1f} KiB"
+    label = Path(image)
+    storage = "saved" if getattr(media, "persistent", False) else "temporary"
+    if storage == "saved" and label.name == "machine.fission" and label.parent.suffix == ".fission":
+        label = label.parent
     fields = (plan["profile"], previous.memory if previous else plan["memory_mib"],
               previous.cores if previous else plan["cpus"], previous.engine if previous else plan["accelerator"],
-              image_label(image), amount, int(kvm), int(assistant),
-              int(previous.console if previous else True), int(previous.dark if previous else False))
+              image_label(label), amount, int(kvm), int(assistant),
+              int(previous.console if previous else True), int(previous.dark if previous else False),
+              previous.storage if previous else storage, previous.capacity if previous else "8",
+              image_label(cdrom) if cdrom is not None else "-")
     path = scratch / "setup"
     path.write_text("|".join(map(str, fields)), encoding="ascii")
     try:
@@ -81,6 +90,10 @@ def review_machine(command, scratch, image, media, plan, kvm, assistant, previou
                                  stdout=subprocess.PIPE, env=dict(os.environ, SDL_APP_NAME="Fission"))
         if display.returncode:
             raise Refused("Fission could not open the machine settings.")
-        return parse_setup(display.stdout)
+        choice = parse_setup(display.stdout)
+        if choice and ((choice.storage == "saved") != (storage == "saved")
+                       or (choice.action == "cdrom" and (storage != "saved" or media.kind != "raw"))):
+            raise Refused("The settings response does not match the selected storage.")
+        return choice
     finally:
         path.unlink(missing_ok=True)

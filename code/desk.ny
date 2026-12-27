@@ -31,6 +31,7 @@ struct panel
   pipe: text
   target: text
   generation: text
+  saved: bool
 end struct
 
 fn snapshot(parts: vec<text>) -> panel
@@ -40,7 +41,8 @@ fn snapshot(parts: vec<text>) -> panel
     engine: vec_get(parts, 4).unwrap(), state: vec_get(parts, 5).unwrap(),
     review: vec_get(parts, 6).unwrap(), seconds: vec_get(parts, 7).unwrap(),
     notice: vec_get(parts, 8).unwrap(), pipe: vec_get(parts, 9).unwrap(),
-    target: vec_get(parts, 10).unwrap(), generation: vec_get(parts, 11).unwrap()
+    target: vec_get(parts, 10).unwrap(), generation: vec_get(parts, 11).unwrap(),
+    saved: vec_get(parts, 12).unwrap() == "saved"
   }
 end fn
 
@@ -69,6 +71,7 @@ fn guest(c: canvas, p: panel, edge: i32)
     name = "Boot CD"
     disk = "ISO image"
   end if
+  if p.saved then name = "Saved VM" end if
   label(c, 247, 270, name, text_reading, role_display)
   label(c, 247, 333, disk + "   /   x86-64", text_label, role_ink)
   c.page = ring(c.page, depth_surface, role_accent, 252, 405, 7, false)
@@ -80,7 +83,8 @@ fn guest(c: canvas, p: panel, edge: i32)
   row(c, edge, 613, "Memory", p.memory + " MiB")
   row(c, edge, 681, "Acceleration", if p.engine == "kvm" then "KVM" else "TCG" end if)
   row(c, edge, 749, "Network", "Disconnected")
-  row(c, edge, 817, "Storage", if p.profile == "iso" then "Read only" else "Temporary overlay" end if)
+  let mode = if p.profile == "iso" then "Read only" else "Temporary overlay" end if
+  row(c, edge, 817, "Storage", if p.saved then "Persistent disk" else mode end if)
 end fn
 
 fn operation(p: panel) -> text
@@ -144,13 +148,14 @@ fn controls(c: canvas, p: panel, edge: i32, entry: composer)
   let idle = p.review == "none"
   let embedded = p.pipe == "local" or p.pipe == "busy"
   let enabled = idle and p.state != "prelaunch" and p.pipe != "busy"
-  let local = p.review == "end"
+  let local = p.review == "end" or p.review == "force"
   label(c, x, 154, "SESSION CONTROLS", text_ambient, role_ink)
   label(c, x, 222, "Virtual machine", text_reading, role_display)
-  label(c, x, 294, "Ending this session discards all guest changes.", text_label, role_ink)
+  let note = if p.saved then "Changes are written to this machine's disk." else "Ending this session discards all guest changes." end if
+  label(c, x, 294, note, text_label, role_ink)
   button(c, x, 365, if enabled then operation(p) else "" end if,
          if p.state == "paused" then "Resume" else "Pause" end if, "P", true)
-  button(c, x + 222, 365, if enabled then "end" else "" end if, "End session", "Q", false)
+  button(c, x + 222, 365, if enabled then "end" else "" end if, if p.saved then "Power" else "End session" end if, "Q", false)
   stroke(c, edge, 502, 1000, 502, role_line)
   let mut heading = "ASSISTANT"
   if embedded then heading = "LOCAL ASSISTANT" end if
@@ -183,17 +188,32 @@ fn controls(c: canvas, p: panel, edge: i32, entry: composer)
     label(c, x + 351, 547, p.seconds + " s", text_label, role_accent)
     let mut title = question(p.review)
     let mut effect = consequence(p.review)
+    let mut confirm = if local then "Discard" else "Allow once" end if
+    if p.saved and p.review == "force" then
+      title = "Force power off?"
+      effect = "Unsaved work may be lost and the disk may be damaged."
+      confirm = "Force off"
+    else if p.saved and (p.review == "end" or p.review == "shutdown") then
+      title = "Request shutdown?"
+      effect = "Send the power button signal. The guest may ignore it."
+      if local then confirm = "Shut down" end if
+    end if
     if embedded and p.review == "status" then
       title = "Check guest status?"
       effect = "Show the result here. The model receives no guest data."
     end if
     label(c, x, 600, title, text_reading, role_display)
     label(c, x, 666, effect, text_label, role_ink)
-    button(c, x, 732, "allow", if local then "Discard" else "Allow once" end if, "", true)
+    button(c, x, 732, "allow", confirm, "", true)
     button(c, x + 222, 732, "deny", if local then "Cancel" else "Deny" end if, "ESC", false)
     let mut by = if local then "Operator" else "Local request pipe" end if
     if embedded and not local then by = "Local model" end if
-    label(c, x, 846, by + "   /   Guest " + p.target + "   /   Gen " + p.generation, text_label, role_ink)
+    if p.saved and p.review == "end" then
+      label(c, x, 846, "Force power off instead    F", text_label,
+            if c.hover == "force" then role_display else role_accent end if)
+    else
+      label(c, x, 846, by + "   /   Guest " + p.target + "   /   Gen " + p.generation, text_label, role_ink)
+    end if
   end if
 end fn
 
@@ -210,6 +230,7 @@ fn hit(p: panel, edge: i32, x: i32, y: i32) -> text
   if x >= 842 and x <= 966 and y >= 16 and y <= 84 then return "theme" end if
   let first = x >= edge + 43 and x <= edge + 235
   let second = x >= edge + 265 and x <= edge + 457
+  if p.saved and p.review == "end" and first and y >= 829 and y <= 890 then return "force" end if
   if p.pipe == "busy" then
     if second and y >= 732 and y <= 808 then return "deny" end if
     return ""
@@ -278,7 +299,9 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
     if read.is_error() then return read.unwrap_error() end if
     let raw = read.unwrap()
     let fields = split(raw, "|")
-    if vec_length(fields) != 12 then return "Invalid session snapshot." end if
+    if vec_length(fields) != 13 then return "Invalid session snapshot." end if
+    let storage = vec_get(fields, 12).unwrap()
+    if storage != "saved" and storage != "temporary" then return "Invalid storage mode." end if
     let p = snapshot(fields)
     if revision != p.revision then
       pressed = ""
@@ -341,6 +364,7 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
           else if held == 0 then
             held = key
             if key == 116 then action = "theme" end if
+            if key == 102 and p.saved and p.review == "end" then action = "force" end if
             if key == 27 and (p.review != "none" or p.pipe == "busy") then action = "deny" end if
             if p.review == "none" and p.pipe != "busy" then
               if key == 47 and p.pipe == "local" then action = "edit" end if

@@ -35,6 +35,7 @@ class Review:
     action: str
     subject: tuple
     expires: int
+    force: bool = False
 
 
 class Desk:
@@ -42,6 +43,7 @@ class Desk:
         if requests and model is not None:
             raise Refused("Choose one source of assistant requests.")
         self.guest = guest
+        self.saved = getattr(guest, "persistent", False) is True
         self.worker = worker
         self.receipt = emit
         self.attended = attended
@@ -64,8 +66,8 @@ class Desk:
         return (principal, actor, actor + "." + self.session, self.target, self.generation,
                 self.guest.incarnation)
 
-    def proposal(self, action, actor):
-        return Review(action, self.subject(actor), now_ms() + REVIEW_MS)
+    def proposal(self, action, actor, *, force=False):
+        return Review(action, self.subject(actor), now_ms() + REVIEW_MS, force)
 
     def emit(self, event, **fields):
         try:
@@ -77,6 +79,8 @@ class Desk:
         # The exact child, current machine state and attended display must
         # survive the round trip through Dimension. There is no action queue.
         actor = proposal.subject[1]
+        if proposal.force and (actor != "person" or proposal.action != "shutdown" or not self.saved):
+            return False
 
         def resolve():
             if self.guest.process.poll() is not None or self.guest.state() != self.state:
@@ -103,7 +107,10 @@ class Desk:
         if not approved:
             return False
         try:
-            self.state = self.guest.act(action, guard=guard)
+            if action == "shutdown" and self.saved and not proposal.force:
+                self.guest.powerdown(guard=guard)
+            else:
+                self.state = self.guest.act(action, guard=guard)
         except Refused:
             return False
         if action in ("pause", "resume", "shutdown"):
@@ -121,7 +128,7 @@ class Desk:
             self.emit("denied")
             return
         action = line.decode("ascii", errors="replace")
-        if action not in PROPOSALS:
+        if action not in PROPOSALS or (self.saved and self.state != "running" and action == "shutdown"):
             self.emit("denied")
             return
         self.review = self.proposal(action, "agent")
@@ -161,6 +168,8 @@ class Desk:
             self.notice = "Guest changed. Ask again."
         elif action == "reject" or (action == "shutdown" and not may_discard):
             self.notice = "Try asking for one guest action."
+        elif self.saved and action == "shutdown" and self.state != "running":
+            self.notice = "Resume the guest before requesting shutdown."
         elif action not in PROPOSALS:
             self.notice = "No usable response from the local model."
         else:
@@ -192,9 +201,15 @@ class Desk:
         revision, _, button = line.partition(b" ")
         if revision != str(self.revision).encode("ascii"):
             return
+        if (button == b"force" and self.saved and self.review and not self.review.force
+                and self.review.subject[1] == "person" and self.review.action == "shutdown"):
+            # Escalation is an independent operator proposal with a fresh frame.
+            self.cancel("-")
+            self.review = self.proposal("shutdown", "person", force=True)
+            return
         if button == b"end":
             self.cancel("-")
-            self.review = self.proposal("shutdown", "person")
+            self.review = self.proposal("shutdown", "person", force=self.saved and self.state == "paused")
             return
         if button.startswith(b"ask "):
             self.ask(button[4:])
@@ -226,11 +241,16 @@ class Desk:
         if allowed:
             self.notice = {"pause": "Guest paused.", "resume": "Guest resumed.",
                            "status": "Guest status shared once.", "shutdown": "-"}[decision.action]
+        requested = self.saved and decision.action == "shutdown" and not decision.force
+        if allowed and requested:
+            self.notice = "Power request sent. Waiting for the guest to shut down."
         if self.model is not None and allowed and decision.action == "status":
             self.notice = "The guest is " + self.state + "."
         if decision.subject[1] == "agent" and self.model is None:
             if not allowed:
                 self.emit("denied")
+            elif requested:
+                self.emit("requested", action="shutdown")
             elif decision.action == "status":
                 self.emit("completed", action="status", state=self.state)
             else:
@@ -242,12 +262,14 @@ class Desk:
         if self.review:
             seconds = max(0, (self.review.expires - now_ms() + 999) // 1000)
             review = self.review.action if self.review.subject[1] == "agent" else "end"
+            if self.review.force:
+                review = "force"
         channel = self.pipe
         if self.model is not None:
             channel = "busy" if self.thinking else "local"
         fields = (self.revision, plan["profile"], plan["memory_mib"], plan["cpus"],
                   plan["accelerator"], self.state, review, seconds, self.notice, channel,
-                  self.target, self.generation)
+                  self.target, self.generation, "saved" if self.saved else "temporary")
         return "|".join(map(str, fields))
 
 
@@ -360,7 +382,7 @@ def control(desk, display, path, plan):
                 desk.request(lines[0] if len(lines) == 1 else b"")
 
 
-def run_desk(commands, scratch, args, executable, media, plan, planner, emit, dark=False):
+def run_desk(commands, scratch, args, executable, media, plan, planner, emit, dark=False, cdrom=None):
     if not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
         raise Refused("The desktop needs a graphical display. Use run for a headless guest.")
     if args.requests and not request_pipe():
@@ -375,7 +397,7 @@ def run_desk(commands, scratch, args, executable, media, plan, planner, emit, da
         command = [*command, path]
         if dark:
             command.append("--dark")
-        with launch(executable, media, plan, planner, args.window) as guest:
+        with launch(executable, media, plan, planner, args.window, cdrom=cdrom) as guest:
             supervise(command, guest, worker, model, args.requests, emit, path, plan)
 
 
