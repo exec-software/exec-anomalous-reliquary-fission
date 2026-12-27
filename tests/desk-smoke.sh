@@ -68,6 +68,11 @@ if [[ ${FISSION_TEST_SAVED:-0} == 1 ]]; then
     python3 -I -B "$root/tests/saved_smoke.py" "$launcher" "$work"
 fi
 
+if [[ ${FISSION_TEST_SNAPSHOT:-0} == 1 ]]; then
+    command -v zenity >/dev/null || { echo 'Missing zenity' >&2; exit 1; }
+    python3 -I -B "$root/tests/snapshot_smoke.py" "$launcher" "$work"
+fi
+
 python3 -I -B - "$launcher" "$image" <<'PY'
 import json
 import select

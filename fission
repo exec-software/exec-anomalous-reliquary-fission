@@ -23,7 +23,8 @@ sys.path.insert(0, str(ROOT / "code"))
 # A staged prefix has an explicit runtime and contains no source project.
 RUNTIME = None if (ROOT / "nil.project.nildata").is_file() else ROOT / "runtime"
 
-from machine import capacity_bytes, create_machine, open_machine
+from machine import (Snapshot, capacity_bytes, create_machine, create_snapshot, open_machine,
+                     open_snapshot, restore_snapshot, verify_snapshot)
 from media import open_media
 from monitor import MonitorError
 from provider import Refused, launch
@@ -91,7 +92,15 @@ def parse_args():
     create.add_argument("image", help="offline raw disk, standalone qcow2 or installer ISO")
     create.add_argument("destination", type=Path, help="new NAME.fission directory")
     create.add_argument("--capacity", metavar="GiB", default="auto", help="blank disk for an ISO, 1–32 GiB (default 8)")
-    setup = commands.add_parser("open", help="choose a local image and review settings before boot")
+    snapshot = commands.add_parser("snapshot", help="copy a powered-off saved machine to a new disk snapshot")
+    snapshot.add_argument("machine", type=Path, help="saved .fission machine or its machine.fission file")
+    snapshot.add_argument("destination", type=Path, help="new NAME.fission-snapshot directory")
+    check = commands.add_parser("check-snapshot", help="verify a snapshot's disk format, size and SHA-256")
+    restore = commands.add_parser("restore", help="verify and restore a disk snapshot into a new machine")
+    for command in (check, restore):
+        command.add_argument("snapshot", type=Path, help=".fission-snapshot directory or its snapshot.fission file")
+    restore.add_argument("destination", type=Path, help="new NAME.fission directory")
+    setup = commands.add_parser("open", help="review a local image, saved machine or disk snapshot")
     setup.add_argument("image", nargs="?", help="skip the file picker with a local image")
     setup.add_argument("--assistant", type=Path, metavar="MODEL.gguf",
                        help="enable offline suggestions in the guest controls")
@@ -128,7 +137,7 @@ def parse_args():
     args = parser.parse_args()
     if args.mode == "create" and len(args.capacity) > 12:
         parser.error("Invalid disk capacity.")
-    if args.mode not in ("status", "open", "create") and any(len(n) > 16 for n in (args.memory, args.cpus)):
+    if args.mode in ("inspect", "desk", "run", "verify") and any(len(n) > 16 for n in (args.memory, args.cpus)):
         parser.error("Invalid memory or CPU count.")
     if args.mode in ("run", "verify"):
         if not 0 < args.timeout <= 300 or not 0 <= getattr(args, "settle", 0) <= 300:
@@ -180,8 +189,14 @@ def interactive(session, act, emit):
     emit("exit", state="stopped")
 
 
-def selected_media(path):
-    if Path(path).suffix == ".fission":
+def selected_media(path, *, setup=False):
+    target = Path(path)
+    if target.suffix == ".fission-snapshot" or (
+            target.name == "snapshot.fission" and target.parent.suffix == ".fission-snapshot"):
+        if not setup:
+            raise Refused("Restore this disk snapshot to a new machine before booting it.")
+        return open_snapshot(path)
+    if target.suffix == ".fission":
         return open_machine(path)
     return open_media(path)
 
@@ -201,19 +216,19 @@ def installer(stack, media, path):
 
 
 def open_graphical(args, sdk, scratch, executable, emit):
-    from chooser import choose_image, choose_installer, choose_machine
+    from chooser import choose_copy, choose_image, choose_installer, choose_machine, disk_progress, show_error
     from desk import run_desk
     from startup import desktop_commands, review_machine
 
     if not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
         raise Refused("Select a graphical session to open Fission.")
-    if not executable:
-        raise Refused("Install qemu-system-x86_64 to run a guest.")
     image = args.image or choose_image()
     commands = planner = None
     while image is not None:
-        with selected_media(image) as media, ExitStack() as disks, ExitStack() as optical:
+        with ExitStack() as selected, ExitStack() as disks, ExitStack() as optical:
+            media = selected.enter_context(selected_media(image, setup=True))
             cdrom = cd_path = None
+            notice = ""
             if planner is None:
                 planner = session_planner(sdk, scratch)
                 commands = desktop_commands(ROOT, sdk, scratch, RUNTIME)
@@ -223,6 +238,8 @@ def open_graphical(args, sdk, scratch, executable, emit):
             choice = None
             while True:
                 options = {"cdrom": cd_path} if cd_path else {}
+                if notice:
+                    options["notice"] = notice
                 choice = review_machine(commands[0], scratch, image, media, suggested, kvm,
                                         args.assistant is not None, choice, **options)
                 if choice is None:
@@ -234,6 +251,34 @@ def open_graphical(args, sdk, scratch, executable, emit):
                         continue
                     image = replacement
                     break
+                if choice.action in ("snapshot", "check", "restore"):
+                    notice = ""
+                    try:
+                        if choice.action == "check":
+                            with disk_progress("Checking the snapshot against its recorded SHA-256…"):
+                                verify_snapshot(media)
+                            notice = "Snapshot checksum matched."
+                            continue
+                        restoring = choice.action == "restore"
+                        destination = choose_copy(image, restoring=restoring)
+                        if destination is None:
+                            continue
+                        if restoring:
+                            with disk_progress("Copying and checking the recovered machine…"):
+                                restored = disks.enter_context(restore_snapshot(destination, media))
+                            selected.close()
+                            # Keep the new disk pinned. Require another setup
+                            # decision before any provider or assistant starts.
+                            media, image = restored, destination
+                            choice = choice._replace(storage="saved")
+                            notice = "Machine restored. Check settings before starting."
+                        else:
+                            with disk_progress("Saving the disk snapshot and computing SHA-256…"):
+                                create_snapshot(destination, media)
+                            notice = "Snapshot saved."
+                    except (OSError, ValueError) as exc:
+                        show_error(str(exc), title="Disk operation failed")
+                    continue
                 if choice.action == "cdrom":
                     if cdrom is not None:
                         optical.close()
@@ -244,6 +289,10 @@ def open_graphical(args, sdk, scratch, executable, emit):
                             cdrom = installer(optical, media, cd_path)
                     continue
 
+                if choice.action != "start" or isinstance(media, Snapshot):
+                    raise Refused("Choose a machine before starting a guest.")
+                if not executable:
+                    raise Refused("Install qemu-system-x86_64 to run a guest.")
                 creating = choice.storage == "create"
                 if creating:
                     destination = choose_machine()
@@ -280,6 +329,24 @@ def main(args):
             os.write(sys.stdout.fileno(), (line + "\n").encode("ascii"))
         else:
             print(line, flush=True)
+
+    # Offline recovery needs only the disk adapter. It never initializes
+    # a session, builds the SDK or starts the provider.
+    if args.mode == "snapshot":
+        with open_machine(args.machine) as disk:
+            digest = create_snapshot(args.destination, disk)
+        emit("snapshot", media=disk.kind, capacity=disk.size, sha256=digest)
+        return 0
+    if args.mode in ("check-snapshot", "restore"):
+        with open_snapshot(args.snapshot) as snapshot:
+            if args.mode == "restore":
+                with restore_snapshot(args.destination, snapshot):
+                    pass
+            else:
+                verify_snapshot(snapshot)
+        emit("restored" if args.mode == "restore" else "checked",
+             media=snapshot.kind, capacity=snapshot.size, sha256=snapshot.digest)
+        return 0
 
     executable = shutil.which("qemu-system-x86_64")
     sdk = sdk_path() if RUNTIME is None else None
