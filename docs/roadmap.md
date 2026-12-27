@@ -46,6 +46,12 @@
   cards. Its native and interpreted tests place the two cards together
   in a compatible tile and reject stale and partial placements.
 
+## In progress
+
+- Remember memory, processor count and acceleration for a saved machine
+  using Dimension's scoped settings store. Check one-boot overrides,
+  independent recovery and reset without starting a guest.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
