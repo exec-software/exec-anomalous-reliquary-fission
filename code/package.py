@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "code"))
 
 from admission import build_native_admission
+from catalogue import COMMANDS, HOST_FILES, LINK, PACKAGE
 from resources import build_preferences
 
 
@@ -35,6 +36,25 @@ def link_native(sdk, program, destination):
         subprocess.run(command, cwd=program.parent, check=True, stdin=subprocess.DEVNULL, timeout=120)
 
 
+def build_catalogue(source, work, sdk, target):
+    siblings = ROOT.parent
+    dimension = Path(os.getenv("DIMENSION_ROOT") or siblings / "exec-anomalous-dimension").resolve() / "code"
+    lattice = Path(os.getenv("LAMBDA_ROOT") or siblings / "exec-lambda").resolve() / "src"
+    modules = ("inventory", "admission", "warrant", "reactor", "application", "desk")
+    program = work / "catalogue.nil"
+    sources = [
+        source / "catalogue.ny", source / "desk-layout.ny",
+        dimension / "bridges/placement.ny", dimension / "bridges/lambda.ny",
+        *(dimension / f"anomalous.{name}/open.ny" for name in modules),
+        lattice / "lattice/document.ny", lattice / "lattice/operation.ny",
+        lattice / "host/manifest.ny", lattice / "host/catalogue.ny", lattice / "surface/layout.ny",
+    ]
+    subprocess.run([sdk / "nilcompiler", "--quiet", "--no-bundle", "-I", source, "-o", program, *sources],
+                   cwd=work, env=dict(os.environ, NIL_STDLIB_PATH=str(sdk / "nilstd")),
+                   check=True, stdin=subprocess.DEVNULL, timeout=120)
+    link_native(sdk, program, target)
+
+
 def build(prefix, work, sdk):
     lib = prefix / "lib/fission"
     runtime = lib / "runtime"
@@ -49,6 +69,7 @@ def build(prefix, work, sdk):
     build_preferences(ROOT, sdk, preferences)
     link_native(sdk, preferences, runtime / "preferences.native")
     build_native_admission(ROOT, sdk, runtime / "approval.native")
+    build_catalogue(source, work, sdk, runtime / "catalogue.native")
     display = work / "display"
     subprocess.run(["bash", ROOT / "code/desk-build.sh", display, "--launch"],
                    check=True, timeout=180, stdin=subprocess.DEVNULL)
@@ -63,13 +84,11 @@ def build(prefix, work, sdk):
         binary.chmod(0o755)
 
     # Include only the runtime host modules and the checked declaration.
-    for name in ("admission.py", "bundle.py", "chooser.py", "desk.py", "local_model.py", "media.py",
-                 "machine.py", "monitor.py", "provider.py", "resources.py", "startup.py", "storage.py",
-                 "fission.nildata"):
+    for name in HOST_FILES:
         copy(ROOT / "code" / name, lib / "code" / name)
     copy(ROOT / "fission", lib / "fission", 0o755)
     (prefix / "bin").mkdir()
-    (prefix / "bin/fission").symlink_to("../lib/fission/fission")
+    (prefix / "bin/fission").symlink_to(LINK)
     copy(ROOT / "code/desktop/Fission", prefix / "Fission", 0o755)
     app = "org.anomalous.fission"
     share = prefix / "share"
@@ -93,7 +112,7 @@ def build(prefix, work, sdk):
 
 
 def check(prefix, work):
-    # No developer tools are needed to execute any of these four Ny artifacts.
+    # No developer tools are needed to execute any of these five Ny artifacts.
     runtime = prefix / "lib/fission/runtime"
     declaration = prefix / "lib/fission/code/fission.nildata"
     env = {"PATH": os.defpath, "HOME": str(work), "SDL_VIDEODRIVER": "dummy"}
@@ -154,6 +173,19 @@ def check(prefix, work):
     with setup.open("a", encoding="ascii") as record:
         record.write(f"|Test folder|2|1|1024|512|1|{usage['available_bytes']}")
     run("desk.native", runtime / "linux-nested.so", declaration, setup, "--setup-once")
+
+    store = "Test catalogue"
+    offline("cards", "init", store)
+    proposed = offline("cards", "plan", store)
+    offline("cards", "apply", store, "--approve", proposed["digest"])
+    menu = offline("cards", "list", store)
+    if (menu["revision"] != 1 or menu["artifact_sha256"] != proposed["artifact_sha256"]
+            or menu["digest"] != proposed["digest"] or menu["divider"] != 500
+            or menu["commands"] != list(COMMANDS)):
+        raise RuntimeError("The packaged catalogue did not restore the reviewed overview.")
+    panel = work / "catalogue"
+    panel.write_text(f"1|{menu['artifact_sha256']}|500|{PACKAGE}.status|{PACKAGE}.lifecycle", encoding="ascii")
+    run("desk.native", runtime / "linux-nested.so", declaration, panel, "--catalogue-once")
 
 
 def main():

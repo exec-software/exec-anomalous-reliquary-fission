@@ -6,6 +6,7 @@
 
 import argparse
 from contextlib import ExitStack
+from dataclasses import asdict
 import fcntl
 from functools import partial
 import json
@@ -91,6 +92,27 @@ def parse_args():
     parser.add_argument("--json", action="store_true", help="write one JSON object per observation")
     commands = parser.add_subparsers(dest="mode", required=True)
     commands.add_parser("status", help="check host prerequisites without opening any disk")
+    cards = commands.add_parser("cards", help="manage the packaged overview in a local Dimension catalogue")
+    controls = cards.add_subparsers(dest="operation", required=True)
+    for name, description in (
+        ("init", "create a new empty, private catalogue"),
+        ("plan", "review a registration, replacement or withdrawal"),
+        ("apply", "publish the exact reviewed change"),
+        ("list", "verify the installation and search its Reactor commands"),
+        ("open", "open the registered overview for setup"),
+    ):
+        part = controls.add_parser(name, help=description, description=description, allow_abbrev=False)
+        part.add_argument("store", type=Path, help="dedicated catalogue directory outside the package")
+        if name in ("plan", "apply"):
+            part.add_argument("--withdraw", action="store_true", help="remove this catalogue registration")
+        if name == "apply":
+            part.add_argument("--approve", required=True, metavar="DIGEST", help="exact proposal digest from plan")
+        if name == "list":
+            part.add_argument("--search", default="", metavar="QUERY", help="filter public placement commands")
+        if name == "open":
+            part.add_argument("image", nargs="?", help="optional local image, machine or snapshot")
+            part.add_argument("--assistant", type=Path, metavar="MODEL.gguf", help="enable offline suggestions")
+            part.set_defaults(requests=False)
     usage = commands.add_parser("storage", help="inspect or limit the virtual disk capacity in one folder")
     usage.add_argument("directory", type=Path, help="parent of saved machines and snapshots")
     policy = usage.add_mutually_exclusive_group()
@@ -235,24 +257,32 @@ def installer(stack, media, path):
     return cd
 
 
-def open_graphical(args, sdk, scratch, executable, emit):
+def open_graphical(args, sdk, scratch, executable, emit, *, registration=None):
     from chooser import choose_copy, choose_image, choose_installer, choose_machine, disk_progress, show_error
     from desk import run_desk
     from startup import desktop_commands, review_folder, review_machine
 
     if not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
         raise Refused("Select a graphical session to open Fission.")
-    image = args.image or choose_image()
     commands = planner = None
+    if registration:
+        from startup import review_catalogue
+        edition, recheck = registration
+        commands = desktop_commands(ROOT, sdk, scratch, RUNTIME)
+        if not review_catalogue(commands[0], scratch, edition):
+            return
+    image = args.image or choose_image()
     resources = Resources(ROOT, sdk, scratch, RUNTIME)
     while image is not None:
         with ExitStack() as selected, ExitStack() as disks, ExitStack() as optical:
+            if registration:
+                recheck()
             media = selected.enter_context(selected_media(image, setup=True))
             cdrom = cd_path = None
             notice = ""
             if planner is None:
                 planner = session_planner(sdk, scratch)
-                commands = desktop_commands(ROOT, sdk, scratch, RUNTIME)
+                commands = commands or desktop_commands(ROOT, sdk, scratch, RUNTIME)
             kvm = has_kvm()
             defaults = resources.read(media)
             suggested = defaults.plan(planner, media.kind, kvm)
@@ -358,6 +388,8 @@ def open_graphical(args, sdk, scratch, executable, emit):
                     initialize = None
                     if choice.remember:
                         initialize = partial(resources.save, current=Defaults(), plan=plan, preference=preference)
+                    if registration:
+                        recheck()
                     try:
                         disk = disks.enter_context(new_machine(planner, media, destination, capacity, initialize=initialize))
                     except StorageError as exc:
@@ -365,6 +397,8 @@ def open_graphical(args, sdk, scratch, executable, emit):
                         continue
                     if installing:
                         cdrom = media
+                if registration:
+                    recheck()
                 args.window = choice.console
                 run_desk(commands, scratch, args, executable, disk, plan, planner, emit, choice.dark, cdrom)
                 return
@@ -386,6 +420,26 @@ def main(args):
             os.write(sys.stdout.fileno(), (line + "\n").encode("ascii"))
         else:
             print(line, flush=True)
+
+    if args.mode == "cards":
+        if RUNTIME is None:
+            raise Refused("Use bin/fission from a packaged Linux build to manage its cards.")
+        from catalogue import catalogue, opening
+        prefix = ROOT.parents[1]
+        if args.operation == "open":
+            registration = opening(prefix, args.store)
+            args.mode = "open"
+            with tempfile.TemporaryDirectory(prefix="fission-ny-") as scratch:
+                open_graphical(args, None, Path(scratch).resolve(), shutil.which("qemu-system-x86_64"),
+                               emit, registration=registration)
+        else:
+            result = catalogue(prefix, args.store, args.operation, approve=getattr(args, "approve", "-"),
+                               withdraw=getattr(args, "withdraw", False), search=getattr(args, "search", ""))
+            if args.json:
+                emit("catalogue", operation=args.operation, **asdict(result))
+            else:
+                result.describe(args.operation)
+        return 0
 
     # Offline recovery needs only the disk adapter. It never initializes
     # a session, builds the SDK or starts the provider.

@@ -13,7 +13,8 @@ This pre-alpha runs on Linux. Ny chooses the machine profile and checks
 each state transition. A Python host adapter drives QEMU with KVM or
 software emulation. The optional Ny desktop uses the
 [Dimension application](code/fission.nildata) to lay out Lambda controls
-and check one-use approvals for a single guest.
+and check one-use approvals for a single guest. A packaged build can also
+[open both cards through a personal catalogue](#use-a-personal-catalogue).
 
 [Support Execute Software on Ko-fi](https://ko-fi.com/execsoftware)
 
@@ -190,13 +191,56 @@ Existing machines still run. Move a powered-off bundle elsewhere,
 increase the limit or choose another destination for the next copy.
 Clearing the limit leaves all machines and snapshots intact.
 
+## Use a personal catalogue
+
+The [Linux desktop build](seed.md#stage-the-linux-application) can remember
+the exact build you reviewed and show its two Lambda cards before setup.
+This is optional. The ordinary **Fission** launcher still opens setup
+directly. Start with an unpacked build you already trust.
+
+From inside the unpacked `Fission` folder, choose a new directory outside
+the package. Initialize it once and review the proposed registration.
+
+```sh
+store="$HOME/Fission cards"
+bin/fission cards init "$store"
+bin/fission cards plan "$store"
+```
+
+Check the proposed revision and package fingerprint. Copy the separate
+**Review digest** into the next command in place of `REVIEW_DIGEST`.
+
+```sh
+bin/fission cards apply "$store" --approve REVIEW_DIGEST
+bin/fission cards list "$store"
+bin/fission cards list "$store" --search pause
+bin/fission cards open "$store"
+```
+
+The list shows the profile, overview and both guest cards. Searching for
+`pause` finds Guest lifecycle. **Open overview** (**O**) opens Guest
+status and Guest lifecycle together. Choose an image and confirm setup
+to start a guest. **Esc** cancels. You can also pass an image after
+`"$store"` or use `cards open --assistant MODEL.gguf "$store" IMAGE`.
+
+Moving the whole package preserves its fingerprint. For a changed build,
+review a fresh plan from that build before applying it. To remove the
+registration, use `cards plan "$store" --withdraw` and
+`cards apply "$store" --withdraw --approve REVIEW_DIGEST` with the new
+digest. Withdrawal blocks future catalogue launches and leaves running
+guests alone.
+
+The catalogue belongs to your Linux account. It records a build fingerprint
+and revision. It cannot verify who published the software, install cards
+into the system desktop or grant any guest permissions.
+
 ## Host requirements
 
 Use an x86-64 Linux host with Python 3.10+ and QEMU system x86-64 with
 seccomp. The packaged desktop targets Ubuntu 24.04-class hosts with Bash,
 GTK support for QEMU, Zenity, SDL 2.26+, Pango, Cairo, GLib, libstdc++
 and a Wayland or X11 session. The package includes native Ny executables
-for the planner, settings, approvals and display. No SDK installation
+for the planner, settings, approvals, catalogue and display. No SDK installation
 is required. The archive includes no guest images or model weights.
 
 For a source checkout, add a
@@ -217,8 +261,8 @@ guest image or hypervisor.
 ```sh
 git clone https://github.com/exec-software/exec-anomalous-reliquary-fission.git
 cd exec-anomalous-reliquary-fission
-# For the folder storage development branch
-git switch feature/storage-quotas
+# For the personal catalogue development branch
+git switch feature/card-catalogue
 ./setup.sh
 "$NIL_SDK/nilbuild" run --project nil.project.nildata --sdk "$NIL_SDK"
 ```

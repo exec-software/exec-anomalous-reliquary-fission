@@ -15,6 +15,7 @@ import fission_layout
 import fission_present
 import fission_widgets
 import fission_setup
+import fission_catalogue_view
 
 # The private snapshot contains fixed display fields. A response names the
 # revision actually on screen, never a path, caller, guest or capability.
@@ -424,6 +425,8 @@ fn main() -> i32
       let mode = if arg_count() == 4 then arg(3) else "" end if
       if mode == "--setup" or mode == "--setup-once" then
         issue = configure(session, output, edge, arg(2), mode == "--setup-once")
+      else if mode == "--catalogue" or mode == "--catalogue-once" then
+        issue = show_catalogue(session, output, edge, arg(2), mode == "--catalogue-once")
       else if mode == "" or mode == "--once" or mode == "--dark" then
         issue = run(session, output, edge, arg(2), mode == "--once", mode == "--dark")
       else
