@@ -99,19 +99,30 @@ def _settings(image, media, plan, kvm, assistant, previous, *, cdrom=None, notic
     return storage, fields
 
 
-def _display(command, scratch, fields):
-    path = scratch / "setup"
+def _display(command, scratch, fields, mode="setup"):
+    path = scratch / mode
     path.write_text("|".join(map(str, fields)), encoding="ascii")
     try:
         # The setup window has no request pipe, model or inherited media.
         # No user decision has a timeout. Accept exactly one clean final reply.
-        display = subprocess.run([*command, path, "--setup"], stdin=subprocess.DEVNULL,
+        display = subprocess.run([*command, path, "--" + mode], stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, env=dict(os.environ, SDL_APP_NAME="Fission"))
         if display.returncode:
-            raise Refused("Fission could not open the machine settings.")
+            label = "the catalogue" if mode == "catalogue" else "the machine settings"
+            raise Refused(f"Fission could not open {label}.")
         return display.stdout
     finally:
         path.unlink(missing_ok=True)
+
+
+def review_catalogue(command, scratch, selection):
+    """Only the two placed cards reach the preflight window. No store or image path does."""
+    fields = (selection.revision, selection.artifact_sha256, selection.divider,
+              *(name.removeprefix("place.") for name in selection.commands if name.startswith("place.")))
+    reply = _display(command, scratch, fields, "catalogue")
+    if reply not in (b"open\n", b"cancel\n"):
+        raise Refused("The catalogue did not confirm a valid selection.")
+    return reply == b"open\n"
 
 
 def review_machine(command, scratch, image, media, plan, kvm, assistant, previous=None, *, cdrom=None, notice=""):

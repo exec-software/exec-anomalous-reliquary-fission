@@ -26,6 +26,7 @@ mkdir "$HOME"
 export PATH=/usr/bin:/bin
 "$FISSION_LAUNCHER" --json status >"$work/status"
 grep -q '"native_planner":true' "$work/status"
+python3 -I -B tests/catalogue_smoke.py "$prefix"
 python3 -I -B -m unittest discover -s tests -p 'test*session.py'
 FISSION_TEST_SETUP=1 FISSION_TEST_SAVED=1 FISSION_TEST_SNAPSHOT=1 FISSION_TEST_SETTINGS=1 \
     FISSION_TEST_STORAGE=1 tests/desk-smoke.sh
