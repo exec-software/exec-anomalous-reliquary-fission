@@ -86,6 +86,15 @@ def exercise(source, work):
         require(stat.S_ISREG(mode) and stat.S_IMODE(mode) == 0o600, "Expected private inventory files")
     cards("init", refuse=True)
     menu(empty, commands=[])
+    cards("open", refuse=True)
+    cards("list", "--search", "vm\nstatus", refuse=True)
+    cards("list", "--search", "a" * 97, refuse=True)
+    store.chmod(0o750)
+    cards("list", refuse=True)
+    store.chmod(0o700)
+    record.chmod(0o640)
+    cards("plan", refuse=True)
+    record.chmod(0o600)
     plan = cards("plan")
     require(plan["artifact_sha256"] and plan["digest"] != empty["digest"], "Missing new edition")
     menu(empty, commands=[])
@@ -118,6 +127,15 @@ def exercise(source, work):
         path.write_bytes(original)
     menu(installed)
 
+    extra = library / "runtime/other"
+    extra.touch()
+    cards("plan", refuse=True)
+    extra.unlink()
+    mode = settings.stat().st_mode
+    settings.chmod(0o644)
+    cards("plan", refuse=True)
+    settings.chmod(mode)
+
     # Even identical bytes behind a new link are not a regular packaged file.
     elsewhere = settings.rename(work / "other worker")
     settings.symlink_to(elsewhere)
@@ -132,7 +150,16 @@ def exercise(source, work):
     declaration.write_bytes(original[:40])
     cards("plan", refuse=True)
     cards("list", refuse=True)
+    # A second valid view would expose a fifth Reactor command.
+    head, separator, view = original.partition(b"  views is an array\n")
+    end = b"  end array\nend object\n"
+    require(separator and view.endswith(end), "Missing the overview fixture")
+    extra_view = view.removesuffix(end).replace(b'"overview"', b'"debug"').replace(
+        b"default is true", b"default is false")
+    declaration.write_bytes(head + separator + view.removesuffix(end) + extra_view + end)
+    cards("plan", refuse=True)
     declaration.write_bytes(original)
+    menu(installed)
 
     old_removal = cards("plan", "--withdraw")
     with (library / "code/storage.py").open("ab") as stream:
