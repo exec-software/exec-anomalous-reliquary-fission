@@ -194,9 +194,11 @@ def check(prefix, work):
                     menu["artifact_sha256"], data=wire)
         if reply != b"issued\nallowed review-tag 1\n":
             raise RuntimeError(f"Catalogue admission failed for {action}.")
-    if run("approval.native", declaration, work / store, "2", menu["digest"],
-           menu["artifact_sha256"], data=wire.splitlines(keepends=True)[0]) != b"denied\n":
-        raise RuntimeError("The packaged worker accepted a different catalogue revision.")
+    for action, revision in (("status", "2"), ("start", "1")):
+        issue = f"issue {action} local.test agent test-session guest 1 100 200 provider-binding review-tag\n"
+        if run("approval.native", declaration, work / store, revision, menu["digest"],
+               menu["artifact_sha256"], data=issue.encode("ascii")) != b"denied\n":
+            raise RuntimeError(f"Unexpected catalogue admission for {action} at revision {revision}.")
     panel = work / "catalogue"
     panel.write_text(f"1|{menu['artifact_sha256']}|500|{PACKAGE}.status|{PACKAGE}.lifecycle", encoding="ascii")
     run("desk.native", runtime / "linux-nested.so", declaration, panel, "--catalogue-once")

@@ -6,6 +6,7 @@
 from dataclasses import replace
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -59,6 +60,33 @@ class CatalogueTests(unittest.TestCase):
             registration.recheck()
             with self.assertRaisesRegex(ValueError, "registered overview changed"):
                 registration.recheck()
+
+    def test_registration_observes_the_original_private_snapshot_and_lock(self):
+        for change in ("inventory.lock", "inventory.bin", "missing", "public", "modified"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                for name in ("inventory.lock", "inventory.bin"):
+                    (root / name).write_bytes(b"opaque")
+                    (root / name).chmod(0o600)
+                with patch.object(catalogue, "catalogue", return_value=SELECTED):
+                    registration = catalogue.opening(Path("prefix"), root)
+                with patch.object(catalogue, "measure", return_value=(BUILD, b"")):
+                    self.assertTrue(registration.current())
+                snapshot = root / "inventory.bin"
+                if change == "missing":
+                    snapshot.unlink()
+                elif change == "public":
+                    snapshot.chmod(0o644)
+                elif change == "modified":
+                    snapshot.write_bytes(b"edited")
+                else:
+                    replacement = root / "other"
+                    replacement.write_bytes((root / change).read_bytes())
+                    replacement.chmod(0o600)
+                    replacement.replace(root / change)
+                self.assertFalse(registration.current(full=False))
+                with self.assertRaises((OSError, ValueError)), registration.admission([]):
+                    self.fail("A changed store was passed to the approval worker.")
 
     def test_display_only_opens_setup_or_cancels(self):
         with patch("startup._display", return_value=b"open\n") as display:

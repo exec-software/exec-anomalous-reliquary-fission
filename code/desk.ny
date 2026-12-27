@@ -188,7 +188,12 @@ fn controls(c: canvas, p: panel, edge: i32, entry: composer)
     end if
     label(c, x, 616, summary, text_reading, role_display)
     label(c, x, 690, detail, text_label, role_ink)
-    if p.notice != "-" then label(c, x, 791, p.notice, text_label, role_ink) end if
+    let mut note = p.notice
+    if p.pipe == "withdrawn" and (entry.editing or note == "-") then
+      note = "Manual controls remain available."
+      if entry.editing then note = "Draft cleared. Press Esc for keyboard controls." end if
+    end if
+    if note != "-" then label(c, x, 791, note, text_label, role_ink) end if
   else
     label(c, x + 351, 547, p.seconds + " s", text_label, role_accent)
     let mut title = question(p.review)
@@ -314,7 +319,9 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
       # A fresh observation (including a change in the separate console)
       # must never turn a letter being typed into a lifecycle shortcut.
       if p.pipe != "local" or p.review != "none" then
-        entry.editing = false
+        # Dropping a registration can interrupt a word. Discard the text
+        # but keep swallowing keystrokes until the operator leaves editing.
+        entry.editing = entry.editing and p.pipe == "withdrawn" and p.review == "none"
         entry.draft = ""
       end if
       if p.pipe != "busy" and p.review == "none" then entry.submitted = "" end if
@@ -363,6 +370,11 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
           let key = dp_event_field(handle, "keycode").unwrap_or(0)
           if kind == ND_KEY_RELEASED then
             if held == key then held = 0 end if
+          else if entry.editing and p.pipe == "withdrawn" then
+            if key == 27 or key == 13 then
+              entry.editing = false
+              dirty = true
+            end if
           else if entry.editing then
             action = type_key(entry, key, dp_event_field(handle, "modifiers").unwrap_or(0))
             dirty = true
@@ -398,6 +410,7 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
         if issue != "" then return issue end if
         dirty = true
       else if action != "" then
+        if p.pipe == "withdrawn" then entry.editing = false end if
         writeln(revision + " " + action)
         flush()
       end if

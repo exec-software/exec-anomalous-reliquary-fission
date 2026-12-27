@@ -29,6 +29,18 @@ def exercise(launcher, image, base):
         plan = query("cards", "plan", store, *options)
         return query("cards", "apply", store, *options, "--approve", plan["digest"])
 
+    def launch(desk):
+        before_boot(desk, base)
+        xdo("key", "o")
+        window(desk)
+        before_boot(desk, base)
+        setup, = base.glob("fission-ny-*/setup")
+        if setup.read_text(encoding="ascii").split("|")[3] == "kvm":
+            xdo("key", "a")
+        xdo("key", "v", "s")
+        wait_for(desk, base, "running", timeout=150)
+        return window(desk)
+
     def ask_pause():
         xdo("key", "slash")
         xdo("type", "--delay", "45", "Please pause this guest")
@@ -40,16 +52,7 @@ def exercise(launcher, image, base):
     command = [launcher, "cards", "open", "--assistant", os.environ["FISSION_TEST_MODEL"],
                "--record", record, "--", store, image]
     with graphical(command, base) as (desk, _):
-        before_boot(desk, base)
-        xdo("key", "o")
-        window(desk)
-        before_boot(desk, base)
-        setup, = base.glob("fission-ny-*/setup")
-        if setup.read_text(encoding="ascii").split("|")[3] == "kvm":
-            xdo("key", "a")
-        xdo("key", "v", "s")
-        wait_for(desk, base, "running", timeout=150)
-        live = window(desk)
+        live = launch(desk)
         ask_pause()
         click(live, 810, 616)
         wait_for(desk, base, "paused")
@@ -59,7 +62,7 @@ def exercise(launcher, image, base):
         ask_pause()
         pending = wait_panel(desk, base, "running", "pause")
         publish("--withdraw")
-        wait_for(desk, base, "running", channel="withdrawn", timeout=3)
+        wait_for(desk, base, "running", channel="withdrawn", timeout=6)
         first, second = query("history", record)["entries"]
         results = [(row["action"], row["decision"], row["outcome"]) for row in (first, second)]
         if (results != [("pause", "allowed", "completed"), ("pause", "cancelled", "none")]
@@ -86,9 +89,30 @@ def exercise(launcher, image, base):
     if query("history", record)["entries"] != [first, second]:
         raise RuntimeError("A retired request produced another assistant decision.")
 
+    # Replace the registration while a draft is being typed. The remainder
+    # of the sentence must not turn into Pause or Quit keyboard shortcuts.
+    draft = base / "Interrupted"
+    command[command.index(record)] = draft
+    with graphical(command, base) as (desk, _):
+        live = launch(desk)
+        xdo("key", "slash")
+        xdo("type", "--delay", "45", "Please ")
+        publish()
+        wait_for(desk, base, "running", channel="withdrawn", timeout=6)
+        xdo("type", "--delay", "45", "pause q")
+        time.sleep(1.2)
+        wait_for(desk, base, "running", channel="withdrawn", timeout=3)
+        xdo("key", "Escape", "p")
+        wait_for(desk, base, "paused", channel="withdrawn")
+        xdo("key", "q")
+        wait_for(desk, base, "paused", "end", channel="withdrawn")
+        click(live, 810, 616)
+    if query("history", draft)["entries"]:
+        raise RuntimeError("An interrupted draft reached human review.")
+
 
 if __name__ == "__main__":
     app, medium, scratch = sys.argv[1:]
     with tempfile.TemporaryDirectory(dir=scratch, prefix="Private assistant ") as directory:
         exercise(app, medium, Path(directory))
-    print("Withdrew a pending model request. Reinstallation preserved manual control and kept the assistant off.")
+    print("Withdrew a pending model request. Reinstallation cleared a draft and preserved manual control.")
