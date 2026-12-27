@@ -47,9 +47,10 @@ Select **Save and start** and choose a new name. Fission appends
 machine. Cancelling the save dialog takes you back to setup.
 
 To reopen, choose **machine.fission** inside that folder. You can also
-pass the whole folder on the command line. Reopening boots the disk with
-fresh settings and permissions. RAM and the assistant conversation are
-never saved. Keep the folder intact. Use **Attach ISO** or **I** in the
+pass the whole folder on the command line. Reopening uses any resource
+defaults you saved. Every session starts with fresh permissions. RAM
+contents and assistant conversations are never saved. Keep the folder
+intact. Use **Attach ISO** or **I** in the
 setup of a saved raw machine to boot an installer again. The installer
 is read-only and is detached when the session ends. An installer can
 overwrite the saved disk, so back it up first.
@@ -69,8 +70,47 @@ overwrite the saved disk, so back it up first.
 Copied disks retain their original capacity up to 32 GiB. A sparse disk
 grows as the guest writes. Leave enough free space on the host. Only one
 Fission process may hold a machine for setup or use. Back up the folder
-while powered off. The private folder and both files must remain owned
-by your account with modes 0700 and 0600 respectively.
+while powered off. Keep the folders and files owned by your account with
+modes 0700 and 0600 respectively.
+
+### Remember machine settings
+
+In a saved machine's setup, adjust memory, processors and acceleration.
+Choose **Save defaults** or press **D** to keep these values for future
+boots. Choose **Reset defaults** or press **R** to return to the media
+profile. Both actions take effect immediately without starting a guest.
+Other edits apply to the next boot only. **Esc** drops unsaved edits.
+
+When creating a machine, turn on **Save defaults** before **Save and start**
+to keep the resources you chose for installation. The switch starts off.
+This is useful when the installed guest needs more memory than the default
+raw disk profile.
+
+```sh
+# Review, change and check the saved resources without booting.
+./fission configure Lab.fission
+./fission configure Lab.fission --memory 1024 --cpus 2 --accel auto
+./fission inspect Lab.fission
+
+# Use one processor for just this boot, then reset the saved defaults.
+./fission run Lab.fission --cpus 1
+./fission configure Lab.fission --reset
+```
+
+`configure` updates only the specified fields. It saves a concrete memory
+size and CPU count together with the acceleration preference. **KVM**
+in setup saves `auto`, which prefers KVM and uses TCG when KVM is unavailable.
+Selecting **TCG** saves software emulation. On a software-only host the
+disabled switch preserves your existing preference.
+
+`inspect`, `run`, `desk` and `verify` inherit saved values. Explicit flags
+override only that invocation. For example, `--memory auto` uses the media
+profile's memory while preserving your CPU and acceleration choices.
+
+Fission keeps these defaults in a private `preferences` folder inside each
+machine. Keep it with the disk when moving the machine. A disk snapshot
+omits the folder, so a restored machine starts with profile defaults.
+Console visibility, theme, attached ISOs and approvals stay session-only.
 
 ### Power off a saved guest
 
@@ -118,14 +158,17 @@ Use an x86-64 Linux host with Python 3.10+ and QEMU system x86-64 with
 seccomp. The packaged desktop targets Ubuntu 24.04-class hosts with Bash,
 GTK support for QEMU, Zenity, SDL 2.26+, Pango, Cairo, GLib, libstdc++
 and a Wayland or X11 session. The package includes native Ny executables
-for the planner, approvals and display. No compiler or NIL interpreter
-is required to run it. It includes no guest images or model weights.
+for the planner, approvals and display. The settings worker bundles its
+own NIL interpreter. No SDK installation is required. The archive includes
+no guest images or model weights.
 
 For a source checkout, add a
 [NIL Framework](https://github.com/exec-software/exec-nil-framework)
 SDK. Set `NIL_SDK` to the directory containing `nilbuild`, `nilcompiler`,
 `nilinterpreter`, `niltest` and `nilstd`. The launcher also recognizes a
 local SDK under `.execute/djinn-runtime/nil-sdk/bin` or on `PATH`.
+Reading or saving customized defaults from a source checkout also requires
+[Dimension with anomalous.settings](seed.md#build-the-lambda-window).
 
 ## Check the host
 
@@ -137,8 +180,8 @@ guest image or hypervisor.
 ```sh
 git clone https://github.com/exec-software/exec-anomalous-reliquary-fission.git
 cd exec-anomalous-reliquary-fission
-# For the offline snapshot development branch
-git switch feature/offline-snapshots
+# For the machine settings development branch
+git switch feature/machine-settings
 ./setup.sh
 "$NIL_SDK/nilbuild" run --project nil.project.nildata --sdk "$NIL_SDK"
 ```

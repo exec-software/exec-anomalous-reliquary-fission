@@ -45,12 +45,10 @@
 - Dimension's Studio palette lists the profile, layout and both guest
   cards. Its native and interpreted tests place the two cards together
   in a compatible tile and reject stale and partial placements.
-
-## In progress
-
-- Remember memory, processor count and acceleration for a saved machine
-  using Dimension's scoped settings store. Check one-boot overrides,
-  independent recovery and reset without starting a guest.
+- Ny setup and the CLI can remember memory, processor count and
+  acceleration in a separate Dimension settings store for each machine.
+  Verified QEMU resource arguments, one-boot overrides, recovery isolation
+  and reset. No settings operation starts a guest.
 
 ## Remaining release work
 
@@ -62,8 +60,8 @@
    Host the guest console inside the application once the display provider
    supports foreign content. The installed host accepts Monitor and
    Signal today. Fission still needs a verified host registration.
-3. **Extend disk management.** Add aggregate storage quotas and persist
-   optional resource settings separately from the disk. Keep the current
-   one-use consent model.
+3. **Extend disk management.** Add aggregate storage quotas. Check the
+   native Dimension settings reader against existing interpreter stores
+   before retiring the bundled settings runtime.
 4. **Ship on Anomalous.** Replace the Linux development adapter with a native
    provider, sign a Reliquary and verify normal installation and execution.
