@@ -45,21 +45,27 @@ pub fn valid_folder(v: folder_view) -> bool
          v.disks <= 9223372036854775807 - v.copies and v.current >= 0 and v.current <= 65536 and v.free >= 0
 end fn
 
+# Never round remaining capacity up to a disk size we would refuse.
+# Keep the two largest nonzero units. A plus denotes a smaller remainder.
 fn size_label(bytes: i64) -> text
-  if bytes < 1024 then return Convert.i64_to_text(bytes) + " B" end if
-  let mut unit: i64 = 1
-  let mut suffix = ""
-  for scale in [" KiB", " MiB", " GiB", " TiB", " PiB"]
-    if bytes / unit < 1024 then break end if
-    unit = unit * 1024
-    suffix = scale
+  if bytes == 0 then return "0 B" end if
+  let mut unit: i64 = 1125899906842624
+  let mut left = bytes
+  let mut label = ""
+  for suffix in [" PiB", " TiB", " GiB", " MiB", " KiB", " B"]
+    let count = left / unit
+    if count > 0 then
+      left = left % unit
+      let part = Convert.i64_to_text(count) + suffix
+      if label != "" then
+        return label + " " + part + if left > 0 then "+" else "" end if
+      end if
+      if left == 0 then return part end if
+      label = part
+    end if
+    unit = unit / 1024
   end for
-  # Round after splitting the whole part to avoid multiplying a large
-  # filesystem observation by ten. Admission always uses the exact bytes.
-  let tenths = bytes / unit * 10 + ((bytes % unit) * 10 + unit / 2) / unit
-  let whole = Convert.i64_to_text(tenths / 10)
-  if tenths % 10 == 0 then return whole + suffix end if
-  return whole + "." + Convert.i64_to_text(tenths % 10) + suffix
+  return label
 end fn
 
 fn limit_label(gib: i64) -> text

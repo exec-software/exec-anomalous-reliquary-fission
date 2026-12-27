@@ -83,6 +83,12 @@ lock. Release it before yielding a machine. The [boundary tests](tests/test_stor
 exercise a second request during publication and a concurrent change
 while the operator reviews the totals.
 
+Keep both displays from rounding capacity up to the next disk size.
+An Anomalous disk of 16 MiB plus 14 GiB of other disks under a 16 GiB
+limit leaves 1 GiB 1008 MiB. A rounded display once said 2 GiB even
+though a new 2 GiB disk was correctly refused. Check both the Ny review
+page and the CLI at that boundary.
+
 [CLI tests](tests/test_storage_session.py) check a locked qcow2 sibling,
 an exact fill, independent recovery and externally moved disks. The
 [desktop test](tests/storage_smoke.py) fills 1 GiB with a machine and a

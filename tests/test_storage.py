@@ -17,7 +17,7 @@ from machine import create_machine, create_snapshot, open_machine, open_snapshot
 from media import open_media
 from provider import Refused
 from startup import Choice, review_folder, review_machine
-from storage import GIB, StorageError, storage
+from storage import GIB, StorageError, Usage, storage
 
 
 class FolderTests(unittest.TestCase):
@@ -37,6 +37,14 @@ class FolderTests(unittest.TestCase):
     def create(self, target=None):
         with open_media(self.source) as source, create_machine(target or self.machine, source, source.size):
             pass
+
+    def test_summary_does_not_round_capacity_up_to_a_disk_that_would_not_fit(self):
+        row = Usage(3, 1, 8 * GIB + 16 * 1024 ** 2, 6 * GIB, 16, 0)
+        self.assertIn("1 GiB 1008 MiB remaining", row.summary())
+        self.assertIn("14 GiB 16 MiB", row.summary())
+        almost = Usage(1, 0, 512, 0, 2, 0)
+        self.assertIn("1 GiB 1023 MiB+ remaining", almost.summary())
+        self.assertEqual(almost.details()["remaining_bytes"], 2 * GIB - 512)
 
     def test_reservation_includes_publication_but_excludes_the_live_session(self):
         with self.source.open("r+b") as source:

@@ -160,6 +160,7 @@ Open a saved machine or a snapshot and choose **Folder usage** (**U**).
 The page shows how much virtual disk capacity the machines and snapshots
 use in that folder. It also shows how much physical space the filesystem
 has left. These numbers can differ substantially for sparse disks.
+A trailing `+` means smaller units remain. Use `--json` for exact bytes.
 
 Limits start **Off**. Use **−** or **+** (or **[** and **]**) to step
 through common sizes. Press **0** to turn the limit off. Choose **Apply**

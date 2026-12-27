@@ -39,10 +39,16 @@ class Usage:
 
     def summary(self):
         def amount(size):
-            for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
-                if size < 1024 or unit == "TiB":
-                    return f"{size:.2f}".rstrip("0").rstrip(".") + " " + unit
-                size /= 1024
+            parts = []
+            unit = 1024 ** 5
+            for name in ("PiB", "TiB", "GiB", "MiB", "KiB", "B"):
+                count, size = divmod(size, unit)
+                if count:
+                    parts.append(f"{count} {name}")
+                    if len(parts) == 2:
+                        break
+                unit //= 1024
+            return " ".join(parts or ["0 B"]) + ("+" if size else "")
 
         lines = [f"Machines   {self.machines:>6}  {amount(self.machine_bytes)}",
                  f"Snapshots  {self.snapshots:>6}  {amount(self.snapshot_bytes)}",
