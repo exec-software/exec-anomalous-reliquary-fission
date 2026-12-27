@@ -4,6 +4,8 @@ Fission runs x86-64 virtual machines for
 [Anomalous](https://github.com/exec-software/exec-anomalous) development.
 **Ordinary boots are disposable.** Choose **Save machine** to keep disk
 changes in an independent copy or install an OS from a BIOS ISO.
+Before making a change you may want to undo, take an
+[offline disk snapshot](#take-and-restore-a-snapshot).
 
 This pre-alpha runs on Linux. Ny chooses the machine profile and checks
 each state transition. A Python host adapter drives QEMU with KVM or
@@ -80,6 +82,36 @@ Only a person can confirm **Force off**. A paused guest needs to resume to
 handle a power request, so its power dialog offers only the forced option.
 **Forced shutdown risks unsaved work and disk corruption.**
 
+## Take and restore a snapshot
+
+1. Shut down normally inside the guest. Reopen the saved machine in
+   Fission and stay in setup. Choose **Snapshot** or press **B**.
+2. Save the copy outside the machine folder. Fission adds
+   `.fission-snapshot` to its name. Wait for **Snapshot saved** before
+   moving the folder. The machine remains powered off.
+3. To recover, open **snapshot.fission** inside the snapshot folder.
+   Choose **Check disk** or press **C** to compare the entire disk file
+   with its recorded SHA-256. This step can take time on large disks.
+4. Choose **Restore** or press **R** and give the recovered machine a
+   new name. Fission verifies the copy again before saving it. Review
+   the settings and choose **Start guest** when ready.
+
+You can also do each disk operation from the Linux command line with
+Python alone. These three commands never start QEMU.
+
+```sh
+./fission snapshot Lab.fission Before-upgrade.fission-snapshot
+./fission check-snapshot Before-upgrade.fission-snapshot
+./fission restore Before-upgrade.fission-snapshot Recovered.fission
+```
+
+The original, snapshot and restored machine are independent. Keep each
+folder intact, with owner-only permissions. Allow enough free space for
+each copy. A snapshot contains the disk alone. It preserves any filesystem
+damage already present when the guest powered off. The checksum can detect
+accidental changes, but anyone able to replace both files can change it.
+Only restore snapshots from trusted sources.
+
 ## Host requirements
 
 Use an x86-64 Linux host with Python 3.10+ and QEMU system x86-64 with
@@ -105,8 +137,8 @@ guest image or hypervisor.
 ```sh
 git clone https://github.com/exec-software/exec-anomalous-reliquary-fission.git
 cd exec-anomalous-reliquary-fission
-# For the saved-machine development branch
-git switch feature/saved-machines
+# For the offline snapshot development branch
+git switch feature/offline-snapshots
 ./setup.sh
 "$NIL_SDK/nilbuild" run --project nil.project.nildata --sdk "$NIL_SDK"
 ```

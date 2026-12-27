@@ -19,6 +19,8 @@ loader = importlib.machinery.SourceFileLoader("launcher", str(ROOT / "fission"))
 host = importlib.util.module_from_spec(importlib.util.spec_from_loader("launcher", loader))
 loader.exec_module(host)
 
+from machine import Snapshot, create_machine, create_snapshot, open_machine, open_snapshot
+from media import open_media
 from provider import Refused
 from startup import Choice, desktop_commands, image_label, parse_setup, review_machine
 
@@ -64,6 +66,23 @@ class SettingsTests(unittest.TestCase):
                 run.return_value = subprocess.CompletedProcess([], 0, answer)
                 media = Namespace(size=1024, persistent=saved, kind="raw")
                 with self.assertRaisesRegex(Refused, "does not match"):
+                    review_machine(["desk"], Path(base), "file", media, plan, False, False)
+
+    def test_snapshot_actions_are_specific_to_the_reviewed_disk(self):
+        snapshot = Snapshot(-1, "raw", 512, "a" * 64)
+        saved = Namespace(kind="qcow2", size=512, persistent=True)
+        plain = Namespace(kind="raw", size=512, persistent=False)
+        plan = dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg")
+        with tempfile.TemporaryDirectory() as base, patch("startup.subprocess.run") as run:
+            for media, mode, action in (
+                (snapshot, "snapshot", "start"), (snapshot, "saved", "start"),
+                (snapshot, "snapshot", "cdrom"), (snapshot, "snapshot", "snapshot"),
+                (saved, "saved", "restore"), (saved, "saved", "check"), (saved, "saved", "cdrom"),
+                (plain, "create", "snapshot"), (plain, "temporary", "check"),
+            ):
+                reply = f"{action} 256 1 tcg 1 0 {mode} 8\n".encode("ascii")
+                run.return_value = subprocess.CompletedProcess([], 0, reply)
+                with self.subTest(reply=reply), self.assertRaisesRegex(Refused, "does not match"):
                     review_machine(["desk"], Path(base), "file", media, plan, False, False)
 
     def test_missing_prebuilt_worker_cannot_select_development_tools(self):
@@ -177,6 +196,50 @@ class SelectionTests(unittest.TestCase):
         self.planner.assert_called_with("storage", "raw", "512", "auto")
         self.run_desk.assert_called_once()
         self.assertEqual(self.disk.read_bytes(), (dest / "disk.img").read_bytes())
+
+    def make_snapshot(self):
+        machine = self.base / "Source.fission"
+        backup = self.base / "Before.fission-snapshot"
+        with open_media(self.disk) as image, create_machine(machine, image, image.size) as disk:
+            create_snapshot(backup, disk)
+        self.args.image = backup / "snapshot.fission"
+        return backup
+
+    def test_restore_holds_the_new_machine_for_a_fresh_preboot_review(self):
+        backup = self.make_snapshot()
+        copy = self.base / "Copy.fission"
+        choice = Choice("restore", "256", "1", "tcg", True, True, "snapshot")
+
+        def review(commands, scratch, path, media, *args, **options):
+            if isinstance(media, Snapshot):
+                return choice
+            self.assertEqual(path, copy)
+            self.assertIn("restored", options["notice"])
+            with open_snapshot(backup):
+                pass
+            with self.assertRaisesRegex(ValueError, "already in use"), open_machine(copy):
+                self.fail("Released the restored disk before settings review")
+            return None
+
+        with patch("startup.review_machine", side_effect=review), patch("chooser.choose_copy", return_value=copy), \
+                patch("chooser.disk_progress"):
+            host.open_graphical(self.args, None, self.base, None, Mock())
+        self.run_desk.assert_not_called()
+        self.assertEqual((copy / "disk.img").read_bytes(), self.disk.read_bytes())
+
+    def test_failed_restore_returns_to_review_without_starting_a_guest(self):
+        backup = self.make_snapshot()
+        (backup / "disk.img").write_bytes(bytes(512))
+        copy = self.base / "Copy.fission"
+        request = Choice("restore", "256", "1", "tcg", True, False, "snapshot")
+        with patch("startup.review_machine", side_effect=[request, None]) as review, \
+                patch("chooser.choose_copy", return_value=copy), patch("chooser.disk_progress"), \
+                patch("chooser.show_error") as error:
+            self.launch()
+        self.assertIn("checksum", error.call_args.args[0])
+        self.assertIs(review.call_args_list[0].args[3], review.call_args_list[1].args[3])
+        self.assertFalse(copy.exists())
+        self.run_desk.assert_not_called()
 
     def test_recheck_acceleration_at_start(self):
         self.has_kvm.side_effect = [True, False]

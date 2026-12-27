@@ -28,6 +28,9 @@ struct settings
   storage: text
   capacity: i64
   cdrom: text
+  notice: text
+  digest_top: text
+  digest_bottom: text
 end struct
 
 fn step(c: canvas, x: i32, y: i32, name: text, value: text, less: text, more: text)
@@ -55,11 +58,60 @@ fn toggle(c: canvas, x: i32, y: i32, name: text, value: text, action: text, on: 
   c.page = fill(c.page, depth_surface, role_field, x + offset, y + 20, 16, 24)
 end fn
 
+# Recovery returns the operator to a separate setup review with the
+# new machine still powered off.
+fn draw_snapshot(output: i64, p: settings, edge: i32, c: canvas) -> text
+  label(c, 43, 154, "DISK SNAPSHOT", text_ambient, role_ink)
+  c.page = corner_marks(c.page, depth_surface, role_line, 43, 228, 173, 258, 10)
+  for level in [0, 1, 2]
+    let offset = (level as i32) * 17
+    let ink = if level == 2 then role_accent else role_line end if
+    let left = 75 + offset
+    let top = 312 - offset
+    c.page = fill(c.page, depth_surface, role_field, left, top, 77, 124)
+    stroke(c, left, top, left + 77, top, ink)
+    stroke(c, left, top, left, top + 124, ink)
+    stroke(c, left, top + 124, left + 77, top + 124, ink)
+    stroke(c, left + 77, top + 124, left + 77, top, ink)
+  end for
+  c.page = ring(c.page, depth_surface, role_accent, 147, 340, 22, false)
+  stroke(c, 147, 319, 147, 340, role_accent)
+  stroke(c, 147, 340, 157, 353, role_accent)
+  label(c, 247, 257, if p.profile == "lambda" then "QCOW2 disk" else "Raw disk" end if, text_reading, role_display)
+  label(c, 247, 328, p.size + "   /   x86-64", text_label, role_ink)
+  label(c, 247, 392, "Read-only copy", text_label, role_ink)
+  label(c, 43, 532, p.file, text_label, role_display)
+  stroke(c, 43, 600, edge - 43, 600, role_line)
+  label(c, 43, 641, "Restore verifies the copy before saving it.", text_label, role_ink)
+  label(c, 43, 695, if p.notice == "-" then "Use Check disk to verify without restoring." else p.notice end if,
+        text_label, if p.notice == "-" then role_ink else role_accent end if)
+  button(c, 43, 779, "choose", "Change file", "O", false)
+  button(c, 265, 779, "check", "Check disk", "C", false)
+
+  let x = edge + 43
+  label(c, x, 154, "RECOVERY", text_ambient, role_ink)
+  label(c, x, 222, "Restore a copy", text_reading, role_display)
+  label(c, x, 330, "Choose a name for the new machine.", text_label, role_ink)
+  label(c, x, 390, "Your original machine and this snapshot", text_label, role_ink)
+  label(c, x, 438, "will stay unchanged.", text_label, role_ink)
+  stroke(c, x, 514, 957, 514, role_line)
+  label(c, x, 558, "RECORDED SHA-256", text_ambient, role_ink)
+  label(c, x, 615, p.digest_top, text_label, role_display)
+  label(c, x, 657, p.digest_bottom, text_label, role_display)
+  button(c, x, 779, "restore", "Restore", "R", true)
+  button(c, x + 222, 779, "cancel", "Cancel", "ESC", false)
+  label(c, 43, 945, "Offline recovery", text_label, role_ink)
+  label(c, x, 945, "Review settings before starting the guest", text_label, role_ink)
+  return present_desk(output, c.page, c.words)
+end fn
+
 fn draw_setup(output: i64, p: settings, edge: i32, hover: text) -> text
   let c = desk_frame(edge, p.dark, hover)
+  if p.storage == "snapshot" then return draw_snapshot(output, p, edge, c) end if
   let saved = p.storage == "saved"
   let creating = p.storage == "create"
   label(c, 43, 154, if saved then "SAVED MACHINE" else "BOOT IMAGE" end if, text_ambient, role_ink)
+  if saved then button(c, 265, 131, "snapshot", "Snapshot", "B", false) end if
   machine(c, true)
   let mut medium = "Raw disk"
   if p.profile == "lambda" then medium = "QCOW2 disk" end if
@@ -110,7 +162,11 @@ fn draw_setup(output: i64, p: settings, edge: i32, hover: text) -> text
   toggle(c, x, 645, "Guest console", if p.console then "Show window" else "Hidden" end if, "console", p.console)
   button(c, x, 779, "start", if creating then "Save and start" else "Start guest" end if, "S", true)
   button(c, x + 222, 779, "cancel", "Cancel", "ESC", false)
-  label(c, 43, 945, "Network disconnected", text_label, role_ink)
+  if p.notice == "-" then
+    label(c, 43, 945, "Network disconnected", text_label, role_ink)
+  else
+    label(c, 43, 945, p.notice, text_label, role_accent)
+  end if
   label(c, x, 945, if p.assistant then "Local assistant   /   Review every request" else "Assistant off" end if,
         text_label, role_ink)
   return present_desk(output, c.page, c.words)
@@ -118,16 +174,21 @@ end fn
 
 fn target_at(p: settings, edge: i32, x: i32, y: i32) -> text
   if x >= 842 and x <= 966 and y >= 16 and y <= 84 then return "theme" end if
+  if p.storage == "saved" and x >= 265 and x <= 457 and y >= 131 and y <= 207 then return "snapshot" end if
   let pos = x - edge - 43
   if y >= 779 and y <= 855 then
     if x >= 43 and x <= 235 then return "choose" end if
     if x >= 265 and x <= 457 then
+      if p.storage == "snapshot" then return "check" end if
       if p.storage != "saved" then return "storage" end if
       if p.profile == "anomalous" then return "cdrom" end if
     end if
-    if pos >= 0 and pos <= 192 then return "start" end if
+    if pos >= 0 and pos <= 192 then
+      return if p.storage == "snapshot" then "restore" else "start" end if
+    end if
     if pos >= 222 and pos <= 414 then return "cancel" end if
   end if
+  if p.storage == "snapshot" then return "" end if
   if p.storage == "create" and p.profile == "iso" and y >= 679 and y <= 744 then
     if x >= 353 and x <= 399 and p.capacity > 1 then return "smaller" end if
     if x >= 410 and x <= 456 and p.capacity < 32 then return "larger" end if
@@ -147,11 +208,17 @@ fn target_at(p: settings, edge: i32, x: i32, y: i32) -> text
   return ""
 end fn
 
-fn key_action(key: i64) -> text
+fn key_action(key: i64, storage: text) -> text
   if key == 27 then return "cancel" end if
   if key == 111 then return "choose" end if
-  if key == 115 then return "start" end if
   if key == 116 then return "theme" end if
+  if storage == "snapshot" then
+    if key == 114 then return "restore" end if
+    if key == 99 then return "check" end if
+    return ""
+  end if
+  if key == 98 and storage == "saved" then return "snapshot" end if
+  if key == 115 then return "start" end if
   if key == 109 then return "more" end if
   if key == 110 then return "less" end if
   if key == 99 then return "add" end if
@@ -169,7 +236,7 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
   let read = read_text(path)
   if read.is_error() then return read.unwrap_error() end if
   let parts = split(read.unwrap(), "|")
-  if vec_length(parts) != 13 then return "Invalid machine settings." end if
+  if vec_length(parts) != 16 then return "Invalid machine settings." end if
   let p = settings {
     profile: vec_get(parts, 0).unwrap(), memory: Convert.try_to_i64(vec_get(parts, 1).unwrap()).unwrap_or(0),
     cores: Convert.try_to_i64(vec_get(parts, 2).unwrap()).unwrap_or(0), kvm: vec_get(parts, 3).unwrap() == "kvm",
@@ -177,7 +244,8 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
     hardware: vec_get(parts, 6).unwrap() == "1", assistant: vec_get(parts, 7).unwrap() == "1",
     console: vec_get(parts, 8).unwrap() == "1", dark: vec_get(parts, 9).unwrap() == "1",
     storage: vec_get(parts, 10).unwrap(), capacity: Convert.try_to_i64(vec_get(parts, 11).unwrap()).unwrap_or(0),
-    cdrom: vec_get(parts, 12).unwrap()
+    cdrom: vec_get(parts, 12).unwrap(), notice: vec_get(parts, 13).unwrap(),
+    digest_top: vec_get(parts, 14).unwrap(), digest_bottom: vec_get(parts, 15).unwrap()
   }
   let mut hover = ""
   let mut pressed = ""
@@ -227,13 +295,13 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
           if held == key then held = 0 end if
         else if held == 0 and dp_event_field(handle, "modifiers").unwrap_or(0) % 4096 == 0 then
           held = key
-          action = key_action(key)
+          action = key_action(key, p.storage)
         end if
       end if
     end if
     let released = dp_release_event(handle)
     if released.is_error() then return released.unwrap_error() end if
-    if action == "start" or action == "choose" or
+    if action == "start" or action == "choose" or action == "snapshot" or action == "restore" or action == "check" or
        (action == "cdrom" and p.storage == "saved" and p.profile == "anomalous") then
       let engine = if p.kvm then "kvm" else "tcg" end if
       let window = if p.console then "1" else "0" end if

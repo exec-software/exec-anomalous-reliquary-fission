@@ -3,7 +3,9 @@
 
 """Linux file selection for the setup screen. Choosing an image never boots it."""
 
+from contextlib import contextmanager
 import os
+from pathlib import Path
 import shutil
 import subprocess
 
@@ -36,7 +38,8 @@ def choose_image() -> str | None:
     """Return one local filename for setup, or None if the operator cancels."""
     output = _dialog(
         "--file-selection", "--title=Fission — Choose an image for setup",
-        "--file-filter=Images and machines | *.img *.iso *.raw *.qcow2 *.IMG *.ISO *.RAW *.QCOW2 machine.fission",
+        "--file-filter=Images, machines and snapshots | *.img *.iso *.raw *.qcow2 *.IMG *.ISO *.RAW *.QCOW2 "
+        "machine.fission snapshot.fission",
         "--file-filter=All Files | *",
     )
     return _path(output)
@@ -50,6 +53,41 @@ def choose_machine() -> str | None:
     if path is None or path.endswith(".fission"):
         return path
     return path + ".fission"
+
+
+def choose_copy(source, *, restoring: bool) -> str | None:
+    """Suggest a sibling of the source bundle, even when opened through its marker."""
+    path = Path(source).absolute()
+    suffix = ".fission" if restoring else ".fission-snapshot"
+    marker = "snapshot.fission" if restoring else "machine.fission"
+    if path.name == marker and path.parent.suffix == (".fission-snapshot" if restoring else ".fission"):
+        path = path.parent
+    title = "Restore a new machine" if restoring else "Save a snapshot"
+    default = path.with_name(path.stem + (" recovered" if restoring else " backup") + suffix)
+    output = _dialog("--file-selection", "--save", "--title=Fission — " + title, "--filename=" + str(default))
+    selected = _path(output)
+    if selected is None or selected.endswith(suffix):
+        return selected
+    return selected + suffix
+
+
+@contextmanager
+def disk_progress(message):
+    """Keep a visible activity indicator while the host copies or checks a disk."""
+    executable = shutil.which("zenity")
+    if not executable:
+        raise RuntimeError("Install Zenity to show disk progress.")
+    with subprocess.Popen([executable, "--progress", "--pulsate", "--no-cancel", "--auto-close",
+                           "--title=Fission — Disk operation", "--text=" + message],
+                          stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as dialog:
+        try:
+            yield
+        finally:
+            dialog.stdin.close()
+            try:
+                dialog.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                dialog.kill()
 
 
 def choose_installer() -> str | None:
@@ -68,7 +106,7 @@ def _path(output: bytes | None) -> str | None:
     return os.fsdecode(path)
 
 
-def show_error(message: str) -> None:
+def show_error(message: str, *, title="Could not open image") -> None:
     """Present diagnostic text literally, even if it contains markup or options."""
-    _dialog("--error", "--title=Fission — Could not open image", "--no-markup",
+    _dialog("--error", "--title=Fission — " + title, "--no-markup",
             "--text=" + message.replace("\0", "\uFFFD"))

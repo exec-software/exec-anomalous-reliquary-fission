@@ -10,6 +10,7 @@ import subprocess
 from typing import NamedTuple
 
 from admission import build_admission
+from machine import Snapshot
 from provider import Refused
 
 
@@ -54,8 +55,8 @@ class Choice(NamedTuple):
 def parse_setup(reply):
     if reply == b"cancel\n":
         return None
-    match = re.fullmatch(rb"(start|choose|cdrom) (64|128|256|512|1024|2048|4096) ([1-4]) (kvm|tcg) ([01]) ([01]) "
-                         rb"(temporary|create|saved) (1|2|4|8|16|32)\n",
+    match = re.fullmatch(rb"(start|choose|cdrom|snapshot|check|restore) (64|128|256|512|1024|2048|4096) "
+                         rb"([1-4]) (kvm|tcg) ([01]) ([01]) (temporary|create|saved|snapshot) (1|2|4|8|16|32)\n",
                          reply)
     if match is None:
         raise Refused("The setup window did not confirm a valid machine.")
@@ -63,7 +64,7 @@ def parse_setup(reply):
     return Choice(action, memory, cores, engine, console == "1", dark == "1", storage, capacity)
 
 
-def review_machine(command, scratch, image, media, plan, kvm, assistant, previous=None, *, cdrom=None):
+def review_machine(command, scratch, image, media, plan, kvm, assistant, previous=None, *, cdrom=None, notice=""):
     size = media.size
     if size >= 1024 ** 3:
         amount = f"{size / 1024 ** 3:.1f} GiB"
@@ -72,15 +73,19 @@ def review_machine(command, scratch, image, media, plan, kvm, assistant, previou
     else:
         amount = f"{size / 1024:.1f} KiB"
     label = Path(image)
-    storage = "saved" if getattr(media, "persistent", False) else "temporary"
-    if storage == "saved" and label.name == "machine.fission" and label.parent.suffix == ".fission":
+    snapshot = isinstance(media, Snapshot)
+    storage = "snapshot" if snapshot else "saved" if getattr(media, "persistent", False) else "temporary"
+    digest = media.digest if snapshot else ""
+    if ((storage == "saved" and label.name == "machine.fission" and label.parent.suffix == ".fission")
+            or (snapshot and label.name == "snapshot.fission" and label.parent.suffix == ".fission-snapshot")):
         label = label.parent
     fields = (plan["profile"], previous.memory if previous else plan["memory_mib"],
               previous.cores if previous else plan["cpus"], previous.engine if previous else plan["accelerator"],
               image_label(label), amount, int(kvm), int(assistant),
               int(previous.console if previous else True), int(previous.dark if previous else False),
               previous.storage if previous else storage, previous.capacity if previous else "8",
-              image_label(cdrom) if cdrom is not None else "-")
+              image_label(cdrom) if cdrom is not None else "-", notice or "-",
+              digest[:32] or "-", digest[32:] or "-")
     path = scratch / "setup"
     path.write_text("|".join(map(str, fields)), encoding="ascii")
     try:
@@ -91,8 +96,15 @@ def review_machine(command, scratch, image, media, plan, kvm, assistant, previou
         if display.returncode:
             raise Refused("Fission could not open the machine settings.")
         choice = parse_setup(display.stdout)
-        if choice and ((choice.storage == "saved") != (storage == "saved")
-                       or (choice.action == "cdrom" and (storage != "saved" or media.kind != "raw"))):
+        actions = {
+            "temporary": {"choose", "start"},
+            "saved": {"choose", "start", "snapshot"},
+            "snapshot": {"choose", "check", "restore"},
+        }[storage]
+        if storage == "saved" and media.kind == "raw":
+            actions.add("cdrom")
+        modes = ("temporary", "create") if storage == "temporary" else (storage,)
+        if choice and (choice.storage not in modes or choice.action not in actions):
             raise Refused("The settings response does not match the selected storage.")
         return choice
     finally:

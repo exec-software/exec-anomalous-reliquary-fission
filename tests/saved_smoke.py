@@ -65,7 +65,7 @@ def exercise(launcher, base):
         xdo("key", "Escape")
         window(desk)
         snapshot, = base.glob("fission-ny-*/setup")
-        if not snapshot.read_text().endswith("|create|4|-") or destination.exists():
+        if not snapshot.read_text().endswith("|create|4|-|-|-|-") or destination.exists():
             raise RuntimeError("Cancelling the save lost settings or published a machine.")
         before_boot(desk, base)
         xdo("key", "s")

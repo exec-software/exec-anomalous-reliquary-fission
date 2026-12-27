@@ -39,6 +39,12 @@
   Verified a guest acknowledgment, an ignored request and a separate
   operator-only force decision. Rebooted copies of Anomalous and Lambda
   on KVM. Lambda shut down in response to ACPI and passed a qcow2 check.
+- The CLI and Ny setup window capture offline disk snapshots, check
+  SHA-256 and restore into a new machine. Verified raw and qcow2 rollback
+  inside independent TCG guests and restored an Anomalous disk graphically.
+- Dimension's Studio palette lists the profile, layout and both guest
+  cards. Its native and interpreted tests place the two cards together
+  in a compatible tile and reject stale and partial placements.
 
 ## Remaining release work
 
@@ -50,8 +56,8 @@
    Host the guest console inside the application once the display provider
    supports foreign content. The installed host accepts Monitor and
    Signal today. Fission still needs a verified host registration.
-3. **Extend disk management.** Add offline recovery, snapshots and aggregate
-   storage quotas. Persist optional resource settings separately from the
-   disk. Keep the current one-use consent model.
+3. **Extend disk management.** Add aggregate storage quotas and persist
+   optional resource settings separately from the disk. Keep the current
+   one-use consent model.
 4. **Ship on Anomalous.** Replace the Linux development adapter with a native
    provider, sign a Reliquary and verify normal installation and execution.
