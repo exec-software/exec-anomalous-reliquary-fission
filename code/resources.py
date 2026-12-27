@@ -33,20 +33,20 @@ class Defaults:
 
 
 def build_preferences(root, sdk, output):
-    """Bundle the strict Ny VM with the settings module for offline use."""
+    """Compile one checked program for the source VM or Linux native linker."""
     kit = Path(os.getenv("DIMENSION_ROOT") or root.parent / "exec-anomalous-dimension").resolve()
     source = kit / "code/anomalous.settings/open.ny"
-    if not source.is_file():
-        raise RuntimeError("Set DIMENSION_ROOT to a Dimension SDK with anomalous.settings.")
+    if not source.is_file() or "pub fn open_portable_settings(" not in source.read_text():
+        raise RuntimeError("Set DIMENSION_ROOT to a Dimension SDK with open_portable_settings.")
     if not sdk or not os.access(sdk / "nilcompiler", os.X_OK):
         raise RuntimeError("Set NIL_SDK to the directory containing nilcompiler.")
     result = subprocess.run(
-        [sdk / "nilcompiler", "--quiet", "-I", root / "code", "-o", output,
+        [sdk / "nilcompiler", "--quiet", "--no-bundle", "-I", root / "code", "-o", output,
          root / "code/preferences.ny", source],
         env=dict(os.environ, NIL_STDLIB_PATH=str(sdk / "nilstd")), cwd=output.parent,
         stdin=subprocess.DEVNULL, capture_output=True, timeout=90,
     )
-    if result.returncode or not os.access(output, os.X_OK):
+    if result.returncode or not output.is_file():
         detail = (result.stderr or result.stdout)[-2048:].decode(errors="replace")
         raise RuntimeError(f"Could not build the Dimension settings worker. {detail}")
 
@@ -58,17 +58,16 @@ class Resources:
         self.root = root
         self.sdk = sdk
         self.scratch = scratch
-        self.worker = runtime / "preferences" if runtime else None
+        self.worker = [runtime / "preferences.native"] if runtime else None
 
     def _request(self, folder, action, *args):
         if self.worker is None:
-            output = self.scratch / "preferences"
+            output = self.scratch / "preferences.nil"
             build_preferences(self.root, self.sdk, output)
-            self.worker = output
+            self.worker = [self.sdk / "nilinterpreter", "--no-ai", "--strict-bounds", output, "--"]
         # The final dot denotes the pinned directory itself. No guest
         # descriptor, user-selected path or permission crosses this boundary.
-        command = [self.worker, "--no-ai", "--strict-bounds", "--",
-                   f"/proc/self/fd/{folder}/.", action, *args]
+        command = [*self.worker, f"/proc/self/fd/{folder}/.", action, *args]
         result = subprocess.run(command, pass_fds=(folder,), cwd=self.scratch, stdin=subprocess.DEVNULL,
                                 capture_output=True, timeout=15)
         match = re.fullmatch(rb"ok ([1-9][0-9]{0,18}) (defaults|([1-9][0-9]{1,3}):([1-4]):(auto|tcg))\n",

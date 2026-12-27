@@ -88,12 +88,14 @@ Never replace an invalid store with an empty one. To recover just the
 disk, use the offline snapshot and restore commands. See
 [the resources decision](docs/adr/0012-machine-defaults.md).
 
-The settings executable bundles the strict NIL interpreter. With Dimension
-`c938294` and NIL `0153d1e`, the native settings decoder encountered a NUL
-while converting binary framing to text. The bundled worker reads the same
-store across process restarts. Do not strip this executable because it
-carries appended bytecode. Check the native reader against a store written
-by the interpreter before switching to a native build.
+The packaged settings worker runs natively. The source launcher uses the
+strict NIL interpreter. Both call `open_portable_settings`. With Dimension
+`c938294` and NIL `0153d1e`, converting binary settings framing to native
+text failed on a NUL. Dimension `6266824` reads the fields separately.
+The portable reader rejects a NUL inside a value before constructing
+native text. The worker tests alternate native and interpreted updates
+on the same store and verify that a malformed record remains untouched.
+Fission resource values are ASCII, so earlier stores need no migration.
 
 ## Check the application kit
 
@@ -152,7 +154,7 @@ using another layout.
 | `NIL_DISPLAY_RUNTIME` | `exec-nil-framework-display-runtime` | Built NIL Framework with `display.v1`, `build/bin` tools and `nilstd/src` |
 
 The tested development revisions are
-[Dimension c938294](https://github.com/exec-software/exec-anomalous-dimension/tree/c938294c57d5227fb3fb9e564d94fe01c2c937ce)
+[Dimension 6266824](https://github.com/exec-software/exec-anomalous-dimension/tree/62668244db94796d0a1eab75e4a67ab5eaea22ea)
 from `sdk/dimension-v1-rc.1`,
 [Lambda c6ee778](https://github.com/exec-software/exec-lambda/tree/c6ee7786690390bcf22a93077cc0bc7623dc1ece),
 [NIL Display 1697ff2](https://github.com/exec-software/exec-nil-framework-display/tree/1697ff2e53ab53af219cad5fe81273b45546e3e0)

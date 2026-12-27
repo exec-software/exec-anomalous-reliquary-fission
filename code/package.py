@@ -26,24 +26,28 @@ def copy(source, destination, mode=0o644):
     destination.chmod(mode)
 
 
-def build_planner(sdk, work, destination):
-    source = ROOT / "code"
-    program = work / "planner.nil"
-    obj = work / "planner.o"
+def link_native(sdk, program, destination):
+    obj = program.with_suffix(".o")
     for command in (
-        [sdk / "nilcompiler", "--quiet", "--no-bundle", "-I", source, "-o", program, source / "main.ny"],
         [sdk / "nilassembler", "-o", obj, program],
         [sdk / "nillinker", "-o", destination, obj],
     ):
-        subprocess.run(command, cwd=work, env=dict(os.environ, NIL_STDLIB_PATH=str(sdk / "nilstd")),
-                       check=True, stdin=subprocess.DEVNULL, timeout=120)
+        subprocess.run(command, cwd=program.parent, check=True, stdin=subprocess.DEVNULL, timeout=120)
 
 
 def build(prefix, work, sdk):
     lib = prefix / "lib/fission"
     runtime = lib / "runtime"
     runtime.mkdir(parents=True)
-    build_planner(sdk, work, runtime / "planner.native")
+    source = ROOT / "code"
+    planner = work / "planner.nil"
+    subprocess.run([sdk / "nilcompiler", "--quiet", "--no-bundle", "-I", source, "-o", planner, source / "main.ny"],
+                   cwd=work, env=dict(os.environ, NIL_STDLIB_PATH=str(sdk / "nilstd")),
+                   check=True, stdin=subprocess.DEVNULL, timeout=120)
+    link_native(sdk, planner, runtime / "planner.native")
+    preferences = work / "preferences.nil"
+    build_preferences(ROOT, sdk, preferences)
+    link_native(sdk, preferences, runtime / "preferences.native")
     build_native_admission(ROOT, sdk, runtime / "approval.native")
     display = work / "display"
     subprocess.run(["bash", ROOT / "code/desk-build.sh", display, "--launch"],
@@ -57,10 +61,6 @@ def build(prefix, work, sdk):
     for binary in runtime.iterdir():
         subprocess.run(["strip", "--strip-debug", binary], check=True, timeout=30)
         binary.chmod(0o755)
-
-    # Stripping a self-contained NIL program would discard its appended bytecode.
-    build_preferences(ROOT, sdk, runtime / "preferences")
-    (runtime / "preferences").chmod(0o755)
 
     # Include only the runtime host modules and the checked declaration.
     for name in ("admission.py", "chooser.py", "desk.py", "local_model.py", "media.py",
@@ -92,7 +92,7 @@ def build(prefix, work, sdk):
 
 
 def check(prefix, work):
-    # No developer tools are needed to execute any of these three Ny artifacts.
+    # No developer tools are needed to execute any of these four Ny artifacts.
     runtime = prefix / "lib/fission/runtime"
     declaration = prefix / "lib/fission/code/fission.nildata"
     env = {"PATH": os.defpath, "HOME": str(work), "SDL_VIDEODRIVER": "dummy"}

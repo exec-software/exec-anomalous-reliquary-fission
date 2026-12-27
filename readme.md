@@ -158,9 +158,8 @@ Use an x86-64 Linux host with Python 3.10+ and QEMU system x86-64 with
 seccomp. The packaged desktop targets Ubuntu 24.04-class hosts with Bash,
 GTK support for QEMU, Zenity, SDL 2.26+, Pango, Cairo, GLib, libstdc++
 and a Wayland or X11 session. The package includes native Ny executables
-for the planner, approvals and display. The settings worker bundles its
-own NIL interpreter. No SDK installation is required. The archive includes
-no guest images or model weights.
+for the planner, settings, approvals and display. No SDK installation
+is required. The archive includes no guest images or model weights.
 
 For a source checkout, add a
 [NIL Framework](https://github.com/exec-software/exec-nil-framework)
@@ -168,7 +167,7 @@ SDK. Set `NIL_SDK` to the directory containing `nilbuild`, `nilcompiler`,
 `nilinterpreter`, `niltest` and `nilstd`. The launcher also recognizes a
 local SDK under `.execute/djinn-runtime/nil-sdk/bin` or on `PATH`.
 Reading or saving customized defaults from a source checkout also requires
-[Dimension with anomalous.settings](seed.md#build-the-lambda-window).
+[Dimension with portable settings](seed.md#build-the-lambda-window).
 
 ## Check the host
 

@@ -29,18 +29,22 @@ class PreferencesWorkerTests(unittest.TestCase):
         work = Path(temp.name)
         source = ROOT / "code/preferences.ny"
         program = work / "preferences.nil"
-        bundle = work / "preferences"
+        if not all(os.access(sdk / tool, os.X_OK) for tool in ("nilassembler", "nillinker")):
+            raise unittest.SkipTest("Native settings checks need nilassembler and nillinker")
+        obj = work / "preferences.o"
+        native = work / "preferences.native"
         env = dict(os.environ, NIL_SDK=str(sdk), NIL_STDLIB_PATH=str(sdk / "nilstd"))
         for command in (
             [kit / "dimension", "build", source, program, "anomalous.settings"],
-            [sdk / "nilcompiler", "--quiet", "-I", ROOT / "code", "-o", bundle, source, module],
+            [sdk / "nilassembler", "-o", obj, program],
+            [sdk / "nillinker", "-o", native, obj],
         ):
             subprocess.run(command, cwd=work, env=env, check=True, stdout=subprocess.DEVNULL,
                            stdin=subprocess.DEVNULL, timeout=90)
         cls.vm = [sdk / "nilinterpreter", "--no-ai", "--strict-bounds", program, "--"]
         moved = work / "relocated worker"
-        bundle.rename(moved)
-        cls.bundled = [moved, "--no-ai", "--strict-bounds", "--"]
+        native.rename(moved)
+        cls.native = [moved]
 
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -66,19 +70,19 @@ class PreferencesWorkerTests(unittest.TestCase):
     def test_versions_survive_worker_restart_and_directory_rename(self):
         self.invoke(self.vm, "read")
         self.assertEqual(list(self.store.iterdir()), [])
-        self.invoke(self.bundled, "create", "0", "64:1:auto", expect="1 64:1:auto")
+        self.invoke(self.native, "create", "0", "64:1:auto", expect="1 64:1:auto")
         self.invoke(self.vm, "create", "0", "128:2:tcg")
         pinned = self.home / "moved"
         self.store.rename(pinned)
         self.store.mkdir(mode=0o700)
         self.invoke(self.vm, "read", expect="1 64:1:auto")
         self.invoke(self.vm, "write", "1", "4096:4:tcg", expect="2 4096:4:tcg")
-        self.invoke(self.bundled, "write", "1", "defaults")
-        self.invoke(self.bundled, "read", expect="2 4096:4:tcg")
-        self.invoke(self.bundled, "write", "2", "defaults", expect="3 defaults")
+        self.invoke(self.native, "write", "1", "defaults")
+        self.invoke(self.native, "read", expect="2 4096:4:tcg")
+        self.invoke(self.native, "write", "2", "defaults", expect="3 defaults")
         self.invoke(self.vm, "read", expect="3 defaults")
         self.invoke(self.vm, "write", "3", "768:3:auto", expect="4 768:3:auto")
-        self.invoke(self.bundled, "read", expect="4 768:3:auto")
+        self.invoke(self.native, "read", expect="4 768:3:auto")
         self.assertEqual(list(self.store.iterdir()), [])
         self.assertEqual({p.name for p in pinned.iterdir()}, {"settings.lock", "settings.bin"})
 
@@ -86,7 +90,7 @@ class PreferencesWorkerTests(unittest.TestCase):
         for value in ("defaults", "63:1:auto", "4097:1:auto", "064:1:auto", "64:0:auto", "64:5:auto",
                       "64:01:auto", "64:1:kvm", "64:1:auto:", "64:1:tcg\n", "64:1:auto|", "64:1: tcg"):
             with self.subTest(value=value):
-                self.invoke(self.bundled, "create", "0", value)
+                self.invoke(self.native, "create", "0", value)
         for args in ((), ("read", "extra"), ("create", "00", "256:1:auto"), ("create", "1", "256:1:auto"),
                      ("write", "0", "64:1:tcg"), ("start", "0", "64:1:auto"), ("create", "0")):
             with self.subTest(args=args):
@@ -100,8 +104,12 @@ class PreferencesWorkerTests(unittest.TestCase):
         # A valid Dimension checksum is insufficient to validate a Fission resource choice.
         body = saved[:-64].replace(b"512:3:tcg", b"512:9:tcg")
         self.assertNotEqual(body, saved[:-64])
-        for data in (saved[:-1], body + hashlib.sha256(body).hexdigest().encode("ascii")):
+        # A valid legacy text value may contain a NUL. The portable
+        # reader must reject it cleanly before constructing native text.
+        nul = saved[:-64].replace(b"512:3:tcg", b"512:3:\x00cg")
+        for data in (saved[:-1], body + hashlib.sha256(body).hexdigest().encode("ascii"),
+                     nul + hashlib.sha256(nul).hexdigest().encode("ascii")):
             path.write_bytes(data)
-            self.invoke(self.bundled, "read")
+            self.invoke(self.native, "read")
             self.invoke(self.vm, "write", "1", "defaults")
             self.assertEqual(path.read_bytes(), data)

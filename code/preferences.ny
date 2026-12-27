@@ -72,7 +72,7 @@ fn main() -> i32
     if action == "write" and version <= 0 then return refused() end if
   end if
 
-  let opened = open_persistent_settings(arg(0), action == "create")
+  let opened = open_portable_settings(arg(0), action == "create")
   let mut reply = ""
   if opened.status == "ok" then
     let scope = settings_scope {
