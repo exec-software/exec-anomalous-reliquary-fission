@@ -142,12 +142,18 @@ def check(prefix, work):
             or offline("configure", "Test.fission", "--reset")["customized"]
             or offline("configure", "Test.fission")["customized"]):
         raise RuntimeError("Packaged machine defaults leaked through recovery or reset.")
+    usage = offline("storage", ".")
+    if (usage["machines"], usage["snapshots"], usage["remaining_bytes"]) != (2, 1, 1024 ** 3 - 1536):
+        raise RuntimeError("The packaged storage check did not account for the recovered disks.")
     setup = work / "setup"
     for name, details in (("test.img", "temporary|8|-|-|-|-"),
                           ("Copy.fission-snapshot", f"snapshot|8|-|-|{digest[:32]}|{digest[32:]}"),
                           ("Recovered.fission", "saved|8|-|Machine restored.|-|-")):
         setup.write_text(f"anomalous|256|1|tcg|{name}|0.5 KiB|0|0|1|0|{details}|0", encoding="ascii")
         run("desk.native", runtime / "linux-nested.so", declaration, setup, "--setup-once")
+    with setup.open("a", encoding="ascii") as record:
+        record.write(f"|Test folder|2|1|1024|512|1|{usage['available_bytes']}")
+    run("desk.native", runtime / "linux-nested.so", declaration, setup, "--setup-once")
 
 
 def main():

@@ -5,7 +5,9 @@ Fission runs x86-64 virtual machines for
 **Ordinary boots are disposable.** Choose **Save machine** to keep disk
 changes in an independent copy or install an OS from a BIOS ISO.
 Before making a change you may want to undo, take an
-[offline disk snapshot](#take-and-restore-a-snapshot).
+[offline disk snapshot](#take-and-restore-a-snapshot). Use
+[Folder usage](#manage-folder-storage) to see how much virtual disk
+capacity the machines and snapshots share.
 
 This pre-alpha runs on Linux. Ny chooses the machine profile and checks
 each state transition. A Python host adapter drives QEMU with KVM or
@@ -152,6 +154,41 @@ damage already present when the guest powered off. The checksum can detect
 accidental changes, but anyone able to replace both files can change it.
 Only restore snapshots from trusted sources.
 
+## Manage folder storage
+
+Open a saved machine or a snapshot and choose **Folder usage** (**U**).
+The page shows how much virtual disk capacity the machines and snapshots
+use in that folder. It also shows how much physical space the filesystem
+has left. These numbers can differ substantially for sparse disks.
+
+Limits start **Off**. Use **−** or **+** (or **[** and **]**) to step
+through common sizes. Press **0** to turn the limit off. Choose **Apply**
+(**A**) to save the change or **Back** (**Esc**) to leave it unchanged.
+Neither action starts the guest. Only the operator can change the limit.
+
+Use the CLI for any whole number from 1 to 65,536 GiB. These commands
+work offline with Python alone. Choose an existing folder you own.
+
+```sh
+./fission storage ./Machines
+./fission storage ./Machines --limit 24
+./fission --json storage ./Machines
+./fission storage ./Machines --clear
+```
+
+For example, an 8 GiB sparse machine and a snapshot of it count as
+16 GiB. Under a 24 GiB limit you can restore one more 8 GiB copy there.
+The limit covers direct children only. Each subfolder is independent.
+Fission checks the destination before it creates a machine, takes a
+snapshot or restores a copy. If another copy is in progress, retry after
+it finishes.
+
+The limit controls what Fission adds. It reserves no physical space.
+Moving disks into the folder yourself can put it over the limit.
+Existing machines still run. Move a powered-off bundle elsewhere,
+increase the limit or choose another destination for the next copy.
+Clearing the limit leaves all machines and snapshots intact.
+
 ## Host requirements
 
 Use an x86-64 Linux host with Python 3.10+ and QEMU system x86-64 with
@@ -179,8 +216,8 @@ guest image or hypervisor.
 ```sh
 git clone https://github.com/exec-software/exec-anomalous-reliquary-fission.git
 cd exec-anomalous-reliquary-fission
-# For the machine settings development branch
-git switch feature/machine-settings
+# For the folder storage development branch
+git switch feature/storage-quotas
 ./setup.sh
 "$NIL_SDK/nilbuild" run --project nil.project.nildata --sdk "$NIL_SDK"
 ```

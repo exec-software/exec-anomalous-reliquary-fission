@@ -12,6 +12,7 @@ import lambda.linux.display
 import nildisplay
 import fission_widgets
 import fission_present
+import fission_storage
 
 # These are display choices, never a media path or a grant.
 struct settings
@@ -34,21 +35,6 @@ struct settings
   remember: bool
 end struct
 
-fn step(c: canvas, x: i32, y: i32, name: text, value: text, less: text, more: text)
-  label(c, x, y + 20, name, text_label, role_ink)
-  label(c, x + 159, y + 20, value, text_label, role_display)
-  for side in [0, 1]
-    let left = x + 310 + (side as i32) * 57
-    let action = if side == 0 then less else more end if
-    let mut ink = if c.hover == action then role_accent else role_display end if
-    if action == "" then ink = role_ink_dim end if
-    c.page = corner_marks(c.page, depth_surface, if c.hover == action and action != "" then ink else role_line end if,
-                          left, y, 46, 65, 8)
-    stroke(c, left + 16, y + 32, left + 30, y + 32, ink)
-    if side == 1 then stroke(c, left + 23, y + 21, left + 23, y + 43, ink) end if
-  end for
-end fn
-
 fn toggle(c: canvas, x: i32, y: i32, name: text, value: text, action: text, on: bool)
   label(c, x, y + 20, name, text_label, role_ink)
   label(c, x + 159, y + 20, value, text_label, role_display)
@@ -62,7 +48,7 @@ end fn
 # Recovery returns the operator to a separate setup review with the
 # new machine still powered off.
 fn draw_snapshot(output: i64, p: settings, edge: i32, c: canvas) -> text
-  label(c, 43, 154, "DISK SNAPSHOT", text_ambient, role_ink)
+  button(c, 43, 131, "usage", "Folder usage", "U", false)
   c.page = corner_marks(c.page, depth_surface, role_line, 43, 228, 173, 258, 10)
   for level in [0, 1, 2]
     let offset = (level as i32) * 17
@@ -80,7 +66,7 @@ fn draw_snapshot(output: i64, p: settings, edge: i32, c: canvas) -> text
   stroke(c, 147, 340, 157, 353, role_accent)
   label(c, 247, 257, if p.profile == "lambda" then "QCOW2 disk" else "Raw disk" end if, text_reading, role_display)
   label(c, 247, 328, p.size + "   /   x86-64", text_label, role_ink)
-  label(c, 247, 392, "Read-only copy", text_label, role_ink)
+  label(c, 247, 392, "Read-only snapshot", text_label, role_ink)
   label(c, 43, 532, p.file, text_label, role_display)
   stroke(c, 43, 600, edge - 43, 600, role_line)
   label(c, 43, 641, "Restore verifies the copy before saving it.", text_label, role_ink)
@@ -111,15 +97,19 @@ fn draw_setup(output: i64, p: settings, edge: i32, hover: text) -> text
   if p.storage == "snapshot" then return draw_snapshot(output, p, edge, c) end if
   let saved = p.storage == "saved"
   let creating = p.storage == "create"
-  label(c, 43, 154, if saved then "SAVED MACHINE" else "BOOT IMAGE" end if, text_ambient, role_ink)
-  if saved then button(c, 265, 131, "snapshot", "Snapshot", "B", false) end if
+  if saved then
+    button(c, 43, 131, "usage", "Folder usage", "U", false)
+    button(c, 265, 131, "snapshot", "Snapshot", "B", false)
+  else
+    label(c, 43, 154, "BOOT IMAGE", text_ambient, role_ink)
+  end if
   machine(c, true)
   let mut medium = "Raw disk"
   if p.profile == "lambda" then medium = "QCOW2 disk" end if
   if p.profile == "iso" then medium = "Boot CD" end if
   label(c, 247, 257, medium, text_reading, role_display)
   label(c, 247, 328, p.size + "   /   x86-64", text_label, role_ink)
-  label(c, 247, 392, "BIOS boot", text_label, role_ink)
+  label(c, 247, 392, if saved then "Saved machine   /   BIOS" else "BIOS boot" end if, text_label, role_ink)
   label(c, 43, 532, p.file, text_label, role_display)
   stroke(c, 43, 600, edge - 43, 600, role_line)
   if saved then
@@ -185,6 +175,8 @@ end fn
 
 fn target_at(p: settings, edge: i32, x: i32, y: i32) -> text
   if x >= 842 and x <= 966 and y >= 16 and y <= 84 then return "theme" end if
+  if (p.storage == "saved" or p.storage == "snapshot") and x >= 43 and x <= 235 and
+     y >= 131 and y <= 207 then return "usage" end if
   if p.storage == "saved" and x >= 265 and x <= 457 and y >= 131 and y <= 207 then return "snapshot" end if
   let pos = x - edge - 43
   if y >= 207 and y <= 283 then
@@ -231,6 +223,7 @@ fn key_action(key: i64, storage: text) -> text
   if key == 27 then return "cancel" end if
   if key == 111 then return "choose" end if
   if key == 116 then return "theme" end if
+  if key == 117 and (storage == "saved" or storage == "snapshot") then return "usage" end if
   if storage == "snapshot" then
     if key == 114 then return "restore" end if
     if key == 99 then return "check" end if
@@ -272,7 +265,9 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
   let read = read_text(path)
   if read.is_error() then return read.unwrap_error() end if
   let parts = split(read.unwrap(), "|")
-  if vec_length(parts) != 17 then return "Invalid machine settings." end if
+  let reviewing = vec_length(parts) == 24
+  if vec_length(parts) != 17 and not reviewing then return "Invalid machine settings." end if
+  let folder = folder_values(parts)
   let p = settings {
     profile: vec_get(parts, 0).unwrap(), memory: Convert.try_to_i64(vec_get(parts, 1).unwrap()).unwrap_or(0),
     cores: Convert.try_to_i64(vec_get(parts, 2).unwrap()).unwrap_or(0), kvm: vec_get(parts, 3).unwrap() == "kvm",
@@ -284,6 +279,9 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
     digest_top: vec_get(parts, 14).unwrap(), digest_bottom: vec_get(parts, 15).unwrap(),
     remember: vec_get(parts, 16).unwrap() == "1"
   }
+  if reviewing and ((p.storage != "saved" and p.storage != "snapshot") or not valid_folder(folder)) then
+    return "Invalid folder usage."
+  end if
   let mut hover = ""
   let mut pressed = ""
   let mut held: i64 = 0
@@ -293,7 +291,8 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
     if dirty and not suspended then
       let theme = set_theme(output, p.dark)
       if theme != "" then return theme end if
-      let issue = draw_setup(output, p, edge, hover)
+      let issue = if reviewing then draw_folder(output, folder, edge, p.dark, hover)
+                  else draw_setup(output, p, edge, hover) end if
       if issue != "" or once then return issue end if
       dirty = false
     end if
@@ -314,7 +313,7 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
       if kind == ND_POINTER_MOVED or kind == ND_POINTER_PRESSED or kind == ND_POINTER_RELEASED then
         let x = dp_event_field(handle, "x_thousandths").unwrap_or(-1) as i32
         let y = dp_event_field(handle, "y_thousandths").unwrap_or(-1) as i32
-        let target = target_at(p, edge, x, y)
+        let target = if reviewing then folder_target(folder, edge, x, y) else target_at(p, edge, x, y) end if
         if target != hover then
           hover = target
           dirty = true
@@ -332,14 +331,24 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
           if held == key then held = 0 end if
         else if held == 0 and dp_event_field(handle, "modifiers").unwrap_or(0) % 4096 == 0 then
           held = key
-          action = key_action(key, p.storage)
+          action = if reviewing then folder_key(key) else key_action(key, p.storage) end if
         end if
       end if
     end if
     let released = dp_release_event(handle)
     if released.is_error() then return released.unwrap_error() end if
+    if reviewing then
+      let reply = folder_action(folder, action)
+      if reply != "" then
+        writeln(reply)
+        return ""
+      end if
+      if action == "theme" then p.dark = not p.dark end if
+      if action != "" then dirty = true end if
+      continue
+    end if
     if action == "start" or action == "choose" or action == "snapshot" or action == "restore" or action == "check" or
-       action == "save" or action == "reset" or
+       action == "save" or action == "reset" or action == "usage" or
        (action == "cdrom" and p.storage == "saved" and p.profile == "anomalous") then
       let engine = if p.kvm then "kvm" else "tcg" end if
       let window = if p.console then "1" else "0" end if

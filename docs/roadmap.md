@@ -51,6 +51,12 @@
   and reset. No settings operation starts a guest. The native worker and
   interpreted source build share Dimension's portable settings format.
 
+- The Ny desktop and offline CLI report virtual disk capacity and free
+  filesystem space. An optional [folder limit](adr/0013-folder-storage.md)
+  covers new machines, snapshots and restores. Verified exact fits,
+  concurrent requests, over-limit moves and a refused desktop snapshot
+  without starting a guest.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
@@ -61,8 +67,5 @@
    Host the guest console inside the application once the display provider
    supports foreign content. The installed host accepts Monitor and
    Signal today. Fission still needs a verified host registration.
-3. **Extend disk management.** Implement and verify the optional
-   [folder capacity limit](adr/0013-folder-storage.md) across saved
-   machines and independent snapshots.
-4. **Ship on Anomalous.** Replace the Linux development adapter with a native
+3. **Ship on Anomalous.** Replace the Linux development adapter with a native
    provider, sign a Reliquary and verify normal installation and execution.
