@@ -65,7 +65,8 @@
 
 ## Remaining release work
 
-1. **Bind real identities.** Replace the local caller roles with trusted
+1. **Bind real identities.** Verify [private review history](adr/0015-assistant-history.md)
+   across admission and provider failures. Replace the local caller roles with trusted
    Anomalous person and assistant sessions, revocable guest and media
    handles and durable, access-controlled evidence. Use that boundary
    before accepting requests from a connected assistant service.
