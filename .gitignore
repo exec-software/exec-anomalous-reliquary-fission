@@ -122,6 +122,7 @@ __pycache__/
 /.execute/djinn-runtime/vault/
 /guests/
 *.fission
+*.fission-snapshot
 *.qcow2
 *.vdi
 *.vhd

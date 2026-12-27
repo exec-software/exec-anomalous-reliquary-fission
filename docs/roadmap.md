@@ -40,6 +40,12 @@
   operator-only force decision. Rebooted copies of Anomalous and Lambda
   on KVM. Lambda shut down in response to ACPI and passed a qcow2 check.
 
+## In progress
+
+- Capture an offline disk snapshot, check its contents and restore it into
+  a new machine. Test raw and qcow2 recovery through the CLI and the
+  operator's pre-boot window.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
@@ -50,8 +56,7 @@
    Host the guest console inside the application once the display provider
    supports foreign content. The installed host accepts Monitor and
    Signal today. Fission still needs a verified host registration.
-3. **Extend disk management.** Add offline recovery, snapshots and aggregate
-   storage quotas. Persist optional resource settings separately from the
+3. **Extend disk management.** Add aggregate storage quotas. Persist optional resource settings separately from the
    disk. Keep the current one-use consent model.
 4. **Ship on Anomalous.** Replace the Linux development adapter with a native
    provider, sign a Reliquary and verify normal installation and execution.
