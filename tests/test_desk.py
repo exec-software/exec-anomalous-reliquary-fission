@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
-from desk import Desk, KEY_FRAME_MS, Lines, REVIEW_MS, WATCH_TIMEOUT_MS, channel_open, control, request_pipe
+from desk import Desk, INPUT_FRAME_MS, Lines, REVIEW_MS, WATCH_TIMEOUT_MS, channel_open, control, request_pipe
 from history import recording, read_history
 from monitor import CommandError, MonitorError
 from provider import Session
@@ -48,7 +48,8 @@ class DeskTests(unittest.TestCase):
         self.assertEqual((verb, before), ("transition", self.state))
         return {"expected": {"pause": "paused", "resume": "running",
                              "status": before, "screen": before, "guest-key": "running",
-                             "guest-type": "running", "shutdown": "stopped"}[action]}
+                             "guest-type": "running", "guest-move": "running",
+                             "guest-click": "running", "shutdown": "stopped"}[action]}
 
     def execute(self, command):
         if command == "query-status":
@@ -69,9 +70,18 @@ class DeskTests(unittest.TestCase):
         self.desk.guest.scratch = base
 
         def execute(command, arguments=None):
+            if command == "query-mice":
+                return [{"current": True, "absolute": False}]
             if command == "input-send-event":
-                self.sent.append(tuple(event["data"]["key"]["data"] for event in arguments["events"]
-                                       if event["data"]["down"]))
+                events = arguments["events"]
+                if events[0]["type"] == "rel":
+                    self.sent.append(("move", *(event["data"]["value"] for event in events)))
+                elif events[0]["type"] == "btn":
+                    button, = events
+                    self.sent.append((button["data"]["button"], button["data"]["down"]))
+                else:
+                    self.sent.append(tuple(event["data"]["key"]["data"] for event in events
+                                           if event["data"]["down"]))
                 return {}
             if command == "send-key":
                 self.sent.append(arguments["keys"][0]["data"])
@@ -321,10 +331,10 @@ class DeskTests(unittest.TestCase):
 
     def test_old_frames_cannot_be_freshened_by_repaint_or_mode_change(self):
         self.begin_keys()
-        self.clock += KEY_FRAME_MS
+        self.clock += INPUT_FRAME_MS
         self.press("shown 2")
         self.press("tap enter 2")
-        self.assertEqual(self.desk.key_notice, "Key not sent")
+        self.assertEqual(self.desk.input_notice, "Key not sent")
         self.press("done")
         self.press("keys")
         self.press("shown 2")
@@ -339,7 +349,7 @@ class DeskTests(unittest.TestCase):
                        lambda: setattr(self.desk, "operator", "other"),
                        lambda: setattr(self.desk.guest.process.poll, "return_value", 0),
                        lambda: setattr(self, "state", "paused"),
-                       lambda: setattr(self, "clock", self.clock + KEY_FRAME_MS),
+                       lambda: setattr(self, "clock", self.clock + INPUT_FRAME_MS),
                        frame.unlink):
             with self.subTest(change=change):
                 def slow(*args):
@@ -348,7 +358,7 @@ class DeskTests(unittest.TestCase):
                     return answer
                 self.desk.guest.planner = slow
                 self.press(f"tap enter {self.desk.captures}")
-                self.assertEqual(self.desk.key_notice, "Key not sent")
+                self.assertEqual(self.desk.input_notice, "Key not sent")
                 self.assertNotIn("ret", self.sent)
                 self.live = True
                 self.state = "running"
@@ -400,13 +410,151 @@ class DeskTests(unittest.TestCase):
         with self.assertRaisesRegex(MonitorError, "QMP timeout"):
             self.press("tap enter 3")
 
-    def arm_typing(self):
-        self.press("typing")
+    def arm_input(self, mode):
+        self.press(mode)
         self.press(f"shown {self.desk.captures}")
         self.advance_watch(250)
         self.press(f"shown {self.desk.captures}")
-        self.assertEqual(self.desk.view, "typing")
+        self.assertEqual(self.desk.view, mode)
         return self.desk.captures
+
+    def test_trackpad_spends_one_fresh_displayed_frame_without_recording_motion(self):
+        history = self.record_session()
+        plan = dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg")
+        self.begin_watch()
+        self.press("trackpad")
+        self.press("shown 1")
+        self.press("click left 1")
+        self.advance_watch(250)
+        self.press("move 1 0 2")
+        self.assertEqual(self.sent, ["screendump"] * 2)
+        self.press("shown 2")
+        revision = self.desk.revision
+        snapshot = self.desk.snapshot(plan).split("|")
+        self.press("move -123 67 2")
+        snapshot[0], snapshot[8] = str(revision + 1), "pending"
+        self.assertEqual(self.desk.snapshot(plan).split("|"), snapshot)
+        self.desk.input(f"{revision} click right 2".encode())
+        self.press("shown 2")
+        self.press("click right 2")
+        self.assertEqual(self.sent, ["screendump", "screendump", ("move", -123, 67)])
+        self.advance_watch(250)
+        self.press("shown 3")
+        self.assertEqual(self.desk.snapshot(plan).split("|")[8], "Sent movement")
+        self.desk.input(f"{revision} move -123 67 3".encode())
+        self.press("click right 3")
+        self.assertEqual(self.sent[-3:], ["screendump", ("right", True), ("right", False)])
+        self.assertFalse(read_history(history).entries)
+        self.worker.assert_not_called()
+        self.emit.assert_not_called()
+
+    def test_trackpad_rejects_other_views_and_noncanonical_gestures(self):
+        self.begin_watch()
+        for view in ("watch", "keys", "typing"):
+            if view != "watch":
+                self.arm_input(view)
+            self.press(f"move 4 -3 {self.desk.captures}")
+            self.press(f"click left {self.desk.captures}")
+            self.assertEqual(self.desk.view, view)
+            self.press("done")
+        frame = self.arm_input("trackpad")
+        revision = self.desk.revision
+        for gesture in ("move 0 0", "move -0 1", "move +3 1", "move 2 04", "move -458 0",
+                        "move 1 323", "move 1 1 ", "move 9", "move 1.5 2", "click middle",
+                        "click DOWN", "click left 2", "tap enter", "press 1", "freeze",
+                        "typing", "keys", "pause", "end"):
+            self.press(f"{gesture} {frame}")
+        for gesture in ("click left", "move 1 -1"):
+            for suffix in ("", " 1", f" 0{frame}", f" {frame + 1}", f" {frame} "):
+                self.press(gesture + suffix)
+        for action in ("keys", "typing", "tap up", "freeze", "end", f"press 1 {frame} 97 0"):
+            self.press(action)
+        self.assertEqual(self.desk.view, "trackpad")
+        self.assertEqual(self.desk.revision, revision)
+        self.assertEqual(self.sent, ["screendump"] * frame)
+        self.press(f"move -457 322 {frame}")
+        self.assertEqual(self.sent[-1], ("move", -457, 322))
+
+    def test_trackpad_honors_done_during_open_and_after_a_click_but_never_replays_it(self):
+        self.begin_watch()
+        revision = self.desk.revision
+        self.press("trackpad")
+        self.desk.input(f"{revision} done".encode())
+        self.assertEqual(self.desk.view, "watch")
+        self.arm_input("trackpad")
+        revision = self.desk.revision
+        click = f"{revision} click left 2".encode()
+        self.desk.input(click)
+        self.desk.input(click)
+        self.desk.input(f"{revision} done".encode())
+        self.assertEqual(self.desk.view, "watch")
+        self.arm_input("trackpad")
+        self.desk.input(click)
+        self.desk.input(f"{revision} done".encode())
+        self.assertEqual(self.desk.view, "trackpad")
+        self.assertEqual(self.sent, ["screendump"] * 2 + [("left", True), ("left", False), "screendump"])
+
+    def test_trackpad_rechecks_subject_state_and_deadline_after_pointer_lookup(self):
+        self.begin_watch()
+        self.arm_input("trackpad")
+        monitor = self.desk.guest.monitor
+        execute = monitor.execute.side_effect
+        for obj, field, value in ((self, "clock", None), (self, "live", False), (self, "state", "paused"),
+                                  (self.desk, "generation", 2), (self.desk.guest, "incarnation", "other"),
+                                  (self.desk, "operator", "replacement"), (self.desk, "view", "keys")):
+            with self.subTest(field=field):
+                def delayed(command, arguments=None):
+                    result = execute(command, arguments)
+                    if command == "query-mice":
+                        setattr(obj, field, self.clock + INPUT_FRAME_MS if field == "clock" else value)
+                    return result
+
+                with patch.object(obj, field, getattr(obj, field)), patch.object(monitor, "execute", delayed):
+                    self.press(f"click left {self.desk.captures}")
+                self.assertEqual(self.desk.input_notice, "Mouse input refused")
+                self.assertEqual(self.sent, ["screendump"] * self.desk.captures)
+                self.advance_watch(250)
+                self.press(f"shown {self.desk.captures}")
+
+    def test_trackpad_does_not_expose_pointer_operations_to_a_pipe_or_model(self):
+        for request in (b"trackpad", b"guest-move", b"guest-click", b"move 2 3 4", b"click left 2"):
+            self.desk.request(request)
+            self.emit.assert_called_once_with("denied")
+            self.emit.reset_mock()
+        model = self.local_assistant()
+        for operation in ("guest-move", "guest-click"):
+            model.poll.return_value = operation
+            self.press("ask Use the mouse")
+            self.desk.poll_model()
+            self.assertIsNone(self.desk.review)
+        model.reset_mock()
+        self.begin_watch()
+        self.arm_input("trackpad")
+        self.press("ask Click here")
+        self.press("move 8 9 2")
+        self.assertEqual(self.sent[-1], ("move", 8, 9))
+        self.assertFalse(model.mock_calls)
+        self.emit.assert_not_called()
+        self.worker.assert_not_called()
+
+    def test_trackpad_requires_a_confirmed_release_after_a_successful_press(self):
+        self.begin_watch()
+        self.arm_input("trackpad")
+        monitor = self.desk.guest.monitor
+        execute = monitor.execute.side_effect
+
+        def fail_release(command, arguments=None):
+            if command == "input-send-event" and not arguments["events"][0]["data"]["down"]:
+                raise CommandError("declined")
+            return execute(command, arguments)
+
+        monitor.execute.side_effect = fail_release
+        with self.assertRaisesRegex(MonitorError, "release"):
+            self.press("click left 2")
+        self.assertEqual(self.sent, ["screendump", "screendump", ("left", True)])
+
+    def arm_typing(self):
+        return self.arm_input("typing")
 
     def test_typing_keeps_order_across_frames_without_publishing_the_keys(self):
         history = self.record_session()
@@ -489,7 +637,7 @@ class DeskTests(unittest.TestCase):
     def test_repainting_an_expired_typing_frame_cannot_enable_enter(self):
         self.begin_watch()
         self.arm_typing()
-        self.clock += KEY_FRAME_MS
+        self.clock += INPUT_FRAME_MS
         self.press("shown 2")
         with patch.object(self.desk.guest, "type_key") as send:
             self.press("press 1 2 97 0")
@@ -523,7 +671,7 @@ class DeskTests(unittest.TestCase):
 
                 def slow(*args):
                     answer = self.plan(*args)
-                    setattr(obj, field, self.clock + KEY_FRAME_MS if field == "clock" else value)
+                    setattr(obj, field, self.clock + INPUT_FRAME_MS if field == "clock" else value)
                     return answer
 
                 with patch.object(obj, field, getattr(obj, field)), patch.object(self.desk.guest, "planner", slow):
