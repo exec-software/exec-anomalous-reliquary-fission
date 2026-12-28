@@ -1,7 +1,7 @@
 # Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
 # SPDX-License-Identifier: MIT
 
-"""Only guarded relative strokes and complete clicks can reach the monitor."""
+"""Only guarded relative strokes, complete clicks and vertical notches reach the monitor."""
 
 from pathlib import Path
 import sys
@@ -62,6 +62,43 @@ class PointerProviderTests(unittest.TestCase):
                     button_event(button, True), button_event(button, False),
                 ])
 
+    def test_each_vertical_notch_is_one_guarded_pair_in_one_command(self):
+        for direction in ("up", "down"):
+            with self.subTest(direction=direction):
+                self.trace.reset_mock()
+                self.guest.scroll_pointer(direction, guard=self.guard)
+                self.assertEqual(self.trace.mock_calls, [
+                    call.state(), call.plan("transition", "running", "guest-scroll"),
+                    call.send("query-mice"), call.state(), call.guard("running"),
+                    call.send("input-send-event", {"events": [
+                        {"type": "btn", "data": {"button": "wheel-" + direction, "down": down}}
+                        for down in (True, False)
+                    ]}),
+                ])
+
+    def test_scroll_needs_an_active_relative_pointer_and_a_fresh_running_guard(self):
+        self.send.return_value = [{"current": True, "absolute": True}]
+        with self.assertRaises(Refused):
+            self.guest.scroll_pointer("up", guard=self.guard)
+        self.send.assert_called_once_with("query-mice")
+        self.guard.assert_not_called()
+        self.send.return_value = MICE
+        self.guest.state.side_effect = ["paused", "running", "paused", "running", "running"]
+        self.guard.return_value = False
+        for _ in range(3):
+            with self.assertRaises(Refused):
+                self.guest.scroll_pointer("down", guard=self.guard)
+        self.assertEqual(self.send.mock_calls, [call("query-mice")] * 3)
+        self.guard.assert_called_once_with("running")
+
+    def test_wheel_refusal_or_uncertain_delivery_never_retries(self):
+        for error, expected in ((CommandError("refused"), Refused), (MonitorError("timeout"), MonitorError)):
+            self.send.reset_mock()
+            self.send.side_effect = [MICE, error]
+            with self.assertRaises(expected):
+                self.guest.scroll_pointer("up", guard=self.guard)
+            self.assertEqual(self.send.call_count, 2)
+
     def test_invalid_fields_and_missing_guard_fail_before_planning(self):
         for value in (501, -501, True, False, 1.0, "2", b"3", None, [], {}):
             for dx, dy in ((value, 1), (1, value)):
@@ -70,6 +107,11 @@ class PointerProviderTests(unittest.TestCase):
         for value in ("middle", "wheel-up", "Left", "right ", "left\n", b"left", 1, True, None, [], {}):
             with self.subTest(button=value), self.assertRaises(Refused):
                 self.guest.click_pointer(value, guard=self.guard)
+        for value in ("left", "right", "wheel-up", "Up", "up ", "down\n", "up 2", b"up", -1, True, None, [], {}):
+            with self.subTest(direction=value), self.assertRaises(Refused):
+                self.guest.scroll_pointer(value, guard=self.guard)
+        with self.assertRaises(Refused):
+            self.guest.scroll_pointer("up", guard=None)
         with self.assertRaises(Refused):
             self.guest.move_pointer(0, 0, guard=self.guard)
         with self.assertRaises(Refused):
@@ -108,7 +150,7 @@ class PointerProviderTests(unittest.TestCase):
             self.send.assert_called_once_with("query-mice")
 
     def test_general_actions_cannot_dispatch_pointer_input(self):
-        for operation in ("guest-move", "guest-click", "input-send-event"):
+        for operation in ("guest-move", "guest-click", "guest-scroll", "wheel-up", "wheel-down", "input-send-event"):
             with self.assertRaises(Refused):
                 self.guest.act(operation, "left")
         self.send.assert_not_called()

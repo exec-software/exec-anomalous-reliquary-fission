@@ -423,7 +423,7 @@ class Desk:
             self.stop_typing(failed=True)
 
     def viewer_gesture(self, button):
-        """Consume one displayed revision for one menu tap, movement or click."""
+        """Consume one displayed revision for one menu tap or trackpad gesture."""
         if self.input_frame is None:
             return
         mode = self.view
@@ -440,6 +440,9 @@ class Desk:
         elif mode == "trackpad" and gesture in (b"click left", b"click right"):
             side = gesture[6:].decode("ascii")
             dispatch, args, notice = self.guest.click_pointer, (side,), "Sent " + side + " click"
+        elif mode == "trackpad" and gesture in (b"scroll up", b"scroll down"):
+            direction = gesture[7:].decode("ascii")
+            dispatch, args, notice = self.guest.scroll_pointer, (direction,), "Sent scroll " + direction
         elif mode == "trackpad":
             match = re.fullmatch(rb"move (0|-?[1-9][0-9]{0,2}) (0|-?[1-9][0-9]{0,2})", gesture)
             if not match:
@@ -451,7 +454,7 @@ class Desk:
             dispatch, args, notice = self.guest.move_pointer, (dx, dy), "Sent movement"
         else:
             return
-        # One click spends this revision before any potentially slow work.
+        # One gesture spends this revision before any potentially slow work.
         # Disable the row until a subsequent capture reaches the window.
         self.change_input_controls()
         self.input_after = self.captures
@@ -493,7 +496,7 @@ class Desk:
             elif button == b"done" and self.view in ("keys", "trackpad"):
                 self.change_input_controls()
                 self.view = "watch"
-            elif button.startswith((b"tap ", b"click ", b"move ")) and self.view in ("keys", "trackpad"):
+            elif self.view in ("keys", "trackpad") and button.startswith((b"tap ", b"click ", b"move ", b"scroll ")):
                 self.viewer_gesture(button)
             elif button == b"freeze" and self.view == "watch":
                 self.typing_stopped = False

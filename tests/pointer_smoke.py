@@ -17,8 +17,8 @@ from history_smoke import graphical
 from startup_smoke import click, wait_panel, xdo
 
 
-def read_mouse(window):
-    # The VGA guest's four status swatches occupy the bottom of a 320x200
+def status_swatches(window, columns):
+    # Both VGA guests draw status swatches at the bottom of a 320x200
     # screen. Account for the aspect fit and the unused border on either axis.
     scale = min(window.width * .914 / 320, window.height * .644 / 200)
 
@@ -27,11 +27,16 @@ def read_mouse(window):
         py = round(window.height * .45 + scale * 92)
         return tuple(c >> 2 for c in window.getpixel((px, py)))
 
-    axes = (sample(100), sample(140))
+    return tuple(sample(x) for x in columns)
+
+
+def read_mouse(window):
+    a, b, left, right = status_swatches(window, (100, 140, 180, 220))
+    axes = (a, b)
     if any(blue != 42 for _, _, blue in axes):
         return None
     x, y = (((r | (g << 6)) + 2048) % 4096 - 2048 for r, g, _ in axes)
-    return x, y, sample(180), sample(220)
+    return x, y, left, right
 
 
 def exercise(launcher, base):
@@ -126,6 +131,16 @@ def exercise(launcher, base):
         # This screen is a relative pad. Taps, leaving it then returning,
         # and crossing between the buttons must all be inert.
         click(screen, *point(500, 450))
+        # A wheel interrupts a pending stroke or click, including when
+        # another wheel event arrives before the held button goes up.
+        for start, end in (((400, 450), (500, 370)), ((85, 846), (85, 846))):
+            move(*start)
+            xdo("mousedown", "1")
+            try:
+                move(*end)
+                xdo("click", "4", "click", "5")
+            finally:
+                xdo("mouseup", "1")
         drag((400, 450), (500, 370), via=(25, 450))
         drag((85, 846), (181, 846))
         drag((85, 846), (85, 846), via=(500, 450))

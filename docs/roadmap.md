@@ -123,6 +123,14 @@
   button transitions. Two strokes and a left click switched the Lambda
   guest to its dark theme without a separate console.
 
+- [Vertical scrolling](adr/0025-guest-scrolling.md) accepts a wheel turn
+  over the trackpad or a click on **Up** or **Down**.
+  [NIL Display #13](https://github.com/exec-software/exec-nilf-display/pull/13)
+  keeps the wheel's modifier keys in event order. The previous trackpad
+  provider retains the buttons. A wheel-aware BIOS guest confirmed both
+  directions and exact counts. Scrolling over Lambda's theme control
+  left it unchanged until a separate click.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted

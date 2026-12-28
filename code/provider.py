@@ -39,6 +39,10 @@ def _key_event(code, down):
     return {"type": "key", "data": {"key": {"type": "qcode", "data": code}, "down": down}}
 
 
+def _button_event(button, down):
+    return {"type": "btn", "data": {"button": button, "down": down}}
+
+
 class Refused(ValueError):
     """The host, planner or monitor declined a request."""
 
@@ -132,7 +136,7 @@ class Session:
         expected = self.planner("transition", "running", operation)
         if expected != {"expected": "running"}:
             raise Refused("The displayed guest is no longer current.")
-        if operation in ("guest-move", "guest-click"):
+        if operation in ("guest-move", "guest-click", "guest-scroll"):
             # Both supported machine layouts have one relative PS/2 mouse.
             mice = self.monitor.execute("query-mice")
             if (not isinstance(mice, list) or len(mice) != 1 or not isinstance(mice[0], dict)
@@ -191,9 +195,7 @@ class Session:
             raise Refused("Unsupported guest pointer button.")
 
         def send(down):
-            self.monitor.execute("input-send-event", {"events": [
-                {"type": "btn", "data": {"button": button, "down": down}},
-            ]})
+            self.monitor.execute("input-send-event", {"events": [_button_event(button, down)]})
 
         try:
             self._check_input("guest-click", guard)
@@ -207,6 +209,21 @@ class Session:
             send(False)
         except CommandError as exc:
             raise MonitorError("QEMU declined the pointer release.") from exc
+
+    def scroll_pointer(self, direction, *, guard):
+        """Send exactly one vertical wheel notch to a wheel-aware guest."""
+        if type(direction) is not str or direction not in ("up", "down"):
+            raise Refused("Unsupported guest scroll direction.")
+        button = "wheel-" + direction
+        try:
+            self._check_input("guest-scroll", guard)
+            # PS/2 accumulates wheel deltas on press. Pair the release
+            # in the same sync so no held wheel state reaches the next event.
+            self.monitor.execute("input-send-event", {"events": [
+                _button_event(button, True), _button_event(button, False),
+            ]})
+        except CommandError as exc:
+            raise Refused("QEMU declined the wheel notch.") from exc
 
     def powerdown(self, *, guard=None):
         """Signal the guest's ACPI power button. Only process exit confirms a stop."""

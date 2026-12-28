@@ -226,8 +226,9 @@ The tested development revisions are
 [Dimension 62e8453](https://github.com/exec-software/exec-anomalous-dimension/tree/62e8453fe9e7b731ad8f5d57ce3574ed3cc2a566)
 from `sdk/dimension-v1-rc.1`,
 [Lambda c6ee778](https://github.com/exec-software/exec-lambda/tree/c6ee7786690390bcf22a93077cc0bc7623dc1ece),
-and [NIL Display 46c99cd](https://github.com/exec-software/exec-nilf-display/tree/46c99cdab3cb64302174c58bb437f0d875650fc3)
-from `codex/display-pointer-timing`. The focus-aware
+and [NIL Display 56b8eba](https://github.com/exec-software/exec-nilf-display/tree/56b8eba7928360429e4d75e9a85bbe8ccb727752)
+from `codex/display-pointer-modifiers`. The earlier trackpad provider
+`46c99cd` supports scrolling with the on-screen buttons. The focus-aware
 [7c5b0bc](https://github.com/exec-software/exec-nilf-display/tree/7c5b0bcae1891b5fab28e70c51dfe189b3c06f58)
 supports typing without the trackpad. The earlier
 [4e7f26a](https://github.com/exec-software/exec-nilf-display/tree/4e7f26a31a4de52af75fd027fc7328cadc02d2ec)
@@ -391,6 +392,7 @@ FISSION_TEST_MEDIA=1 tests/desk-smoke.sh
 FISSION_TEST_PREVIEW=1 tests/desk-smoke.sh
 FISSION_TEST_TYPING=1 tests/desk-smoke.sh
 FISSION_TEST_POINTER=1 tests/desk-smoke.sh
+FISSION_TEST_WHEEL=1 tests/desk-smoke.sh
 # Or use a trusted offline image in place of the fixture.
 tests/desk-smoke.sh /path/to/an/offline.img
 ```
@@ -466,6 +468,31 @@ The provider caps each axis at 500. The window scales both axes by
 the same factor, using 500 counts for the longest window dimension.
 This bounds any one stroke to 457 horizontally and 322 vertically.
 See [ADR 0024](docs/adr/0024-guest-trackpad.md).
+
+The [wheel test](tests/wheel_smoke.py) boots a separate
+[IntelliMouse guest](tests/wheel_guest.s). The guest enables four-byte
+packets and checks mouse ID 3 before publishing counters and a highlighted
+row. The test reads those values from the Fission window. It checks the
+wheel and the two buttons, a burst, focus loss, modified input, held
+gestures and refusal of assistant requests. Run the pointer test too.
+It checks that a wheel turn cancels a stroke or click before release.
+
+Use `FISSION_TEST_WHEEL=buttons` for the earlier pointer provider
+[46c99cd](https://github.com/exec-software/exec-nilf-display/tree/46c99cdab3cb64302174c58bb437f0d875650fc3).
+When a key press, wheel turn and key release reached SDL in one batch,
+the old provider reported the final modifier state for the wheel.
+Ctrl, Shift and Alt each let a scroll through in that test. Fission
+requires `pointer_modifiers` for wheel input. On a display with only
+`pointer_timing`, verify that ordinary wheel turns stay local and both
+on-screen buttons still work.
+
+QEMU's emulated wheel counts a press even when its release is in the
+same input command. Sending six commands back to back lost a notch on
+q35 with TCG. Both q35 and pc delivered the expected counts at the
+viewer's 250 ms minimum interval under TCG and KVM. The operator window
+uses the wheel event's own coordinates. A vertical turn over the pad
+requests one step regardless of magnitude. Extra input on the same
+revision is discarded. See [ADR 0025](docs/adr/0025-guest-scrolling.md).
 
 The host passes one 0700 directory descriptor to the running desk. The
 provider accepts only a private `preview.png` up to 16 MiB, 8192 pixels on

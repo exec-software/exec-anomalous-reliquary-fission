@@ -246,8 +246,10 @@ end fn
 # Only the local window sees the start point and the intermediate positions.
 struct trackpad
   available: bool
+  wheel: bool
   active: bool
   dragging: bool
+  buttons: i32
   start_x: i32
   start_y: i32
   x: i32
@@ -255,12 +257,25 @@ struct trackpad
 end struct
 
 fn pad_target(target: text) -> bool
-  return target == "trackpad" or target == "move" or target == "click left" or target == "click right"
+  return target == "trackpad" or target == "move" or target == "click left" or target == "click right" or
+         target == "scroll up" or target == "scroll down"
 end fn
 
 fn fresh_pointer(output: i64, handle: i64) -> bool
   let age = dp_event_field(handle, "pointer_age_ms").unwrap_or(-1)
   return age >= 0 and age < 500 and dp_output_field(output, "keyboard_focus").unwrap_or(0) == 1
+end fn
+
+# Each accepted wheel event requests a single step on the displayed
+# revision. Never accumulate momentum for a later frame.
+fn wheel_step(output: i64, handle: i64, frame: text) -> text
+  let mods = dp_event_field(handle, "modifiers").unwrap_or(-1)
+  if mods < 0 or mods % 4 != 0 or (mods / 64) % 64 != 0 or (mods / 16384) % 2 != 0 then return "" end if
+  if dp_event_field(handle, "scroll_x").unwrap_or(1) != 0 or not fresh_pointer(output, handle) then return "" end if
+  let dy = dp_event_field(handle, "scroll_y").unwrap_or(0)
+  if dy > 0 then return "scroll up " + frame end if
+  if dy < 0 then return "scroll down " + frame end if
+  return ""
 end fn
 
 # Scale both axes by the same physical distance. At most half the
@@ -362,13 +377,17 @@ fn show_screen(output: i64, p: panel, dark: bool, hover: text, image: i32, can_t
     label(c, 543, 945, "Esc or switching windows releases the keyboard.", text_label, role_ink)
   else if pointing then
     let ready = image > 0 and p.notice != "pending"
-    # Neither click target overlaps the button that opens the trackpad.
+    # No guest action overlaps the button that opens the trackpad.
     sized_button(c, 43, 808, 84, if ready then "click left" else "" end if, "Left click", "", false)
     sized_button(c, 139, 808, 84, if ready then "click right" else "" end if, "Right click", "", false)
-    label(c, 252, 833, "Drag on the screen to move", text_label, role_display)
+    label(c, 278, 833, "Scroll one step", text_label, role_display)
+    sized_button(c, 404, 808, 55, if ready then "scroll up" else "" end if, "Up", "", false)
+    sized_button(c, 468, 808, 57, if ready then "scroll down" else "" end if, "Down", "", false)
     button(c, 543, 808, "done", "Done", "ESC", true)
     label(c, 43, 945, "Guest " + p.target + "   /   " + caption, text_label, role_ink)
-    label(c, 543, 945, "The buttons click at the guest cursor.", text_label, role_ink)
+    let hint = if pad.wheel then "Drag to move. Use the wheel over the screen to scroll." else
+               "Drag to move. Use Up or Down to scroll." end if
+    label(c, 543, 945, hint, text_label, role_ink)
   else if p.view == "watch" and can_type and image > 0 then
     if not pad.available then button(c, 43, 808, "typing", "Type in guest", "", false) end if
     label(c, 43, 945, "Guest " + p.target + "   /   " + caption, text_label, role_ink)
@@ -441,6 +460,8 @@ fn hit(p: panel, edge: i32, x: i32, y: i32, can_view: bool, image: i32, can_type
         if pad.active and image > 0 and p.notice != "pending" then
           if x >= 43 and x <= 127 then return "click left" end if
           if x >= 139 and x <= 223 then return "click right" end if
+          if x >= 404 and x <= 459 then return "scroll up" end if
+          if x >= 468 and x <= 525 then return "scroll down" end if
         end if
         return ""
       end if
@@ -553,7 +574,8 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
   let can_type = supported and dp_output_field(output, "keyboard_focus").unwrap_or(-1) >= 0
   let pad = trackpad {
     available: can_type and dp_output_field(output, "pointer_timing").unwrap_or(0) == 1,
-    active: false, dragging: false, start_x: 0, start_y: 0, x: 0, y: 0
+    wheel: dp_output_field(output, "pointer_modifiers").unwrap_or(0) == 1,
+    active: false, dragging: false, buttons: 0, start_x: 0, start_y: 0, x: 0, y: 0
   }
   let mut armed = false
   let mut sequence: i64 = 0
@@ -659,10 +681,12 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
         action = if p.view == "desk" then "end" else "back" end if
       else if kind == ND_SESSION_SUSPENDED or kind == ND_SESSION_RESUMED or kind == ND_OUTPUT_CHANGED then
         if kind != ND_OUTPUT_CHANGED then suspended = kind == ND_SESSION_SUSPENDED end if
+        let focus = dp_event_field(handle, "keyboard_focus").unwrap_or(-1)
+        if suspended or focus == 0 then pad.buttons = 0 end if
         if suspended and automatic(p) then
           action = "back"
           if armed then block_shortcuts = true end if
-        else if (armed or pad.active) and dp_event_field(handle, "keyboard_focus").unwrap_or(-1) == 0 then
+        else if (armed or pad.active) and focus == 0 then
           action = "done"
           if armed then block_shortcuts = true end if
         end if
@@ -671,7 +695,23 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
         held = 0
         dirty = true
       else if not suspended and p.state != "prelaunch" then
-        if kind == ND_POINTER_MOVED or kind == ND_POINTER_PRESSED or kind == ND_POINTER_RELEASED then
+        if kind == ND_POINTER_SCROLLED then
+          # Use the position attached to this event, never the last hover.
+          # A wheel during a held gesture cancels both actions.
+          if pad_target(pressed) or (pad.active and pressed != "") then
+            pressed = ""
+            pad.dragging = false
+            dirty = true
+          else if pad.active and pad.wheel and pad.buttons == 0 then
+            let x = dp_event_field(handle, "x_thousandths").unwrap_or(-1) as i32
+            let y = dp_event_field(handle, "y_thousandths").unwrap_or(-1) as i32
+            if hit(p, edge, x, y, can_view, image, can_type, pad) == "move" then
+              action = wheel_step(output, handle, p.frame_number)
+            end if
+          end if
+        else if kind == ND_POINTER_MOVED or kind == ND_POINTER_PRESSED or kind == ND_POINTER_RELEASED then
+          if kind == ND_POINTER_PRESSED then pad.buttons = pad.buttons + 1 end if
+          if kind == ND_POINTER_RELEASED and pad.buttons > 0 then pad.buttons = pad.buttons - 1 end if
           let x = dp_event_field(handle, "x_thousandths").unwrap_or(-1) as i32
           let y = dp_event_field(handle, "y_thousandths").unwrap_or(-1) as i32
           let target = hit(p, edge, x, y, can_view, image, can_type, pad)
@@ -700,7 +740,7 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
               block_shortcuts = false
               pressed = target
               if pad_target(target) then
-                if not fresh_pointer(output, handle) then
+                if pad.buttons != 1 or not fresh_pointer(output, handle) then
                   pressed = ""
                 else if target == "move" then
                   pad.start_x = x
