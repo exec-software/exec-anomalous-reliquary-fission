@@ -17,7 +17,9 @@ Require a local click and a new displayed frame before accepting input.
 A primary drag in the preview requests one relative move on release.
 A stationary press leaves the guest alone. Separate **Left click** and
 **Right click** controls act at the guest cursor. Wait for another
-displayed frame after each action. Never capture the host pointer.
+displayed frame after each action. Neither button occupies the area
+that opens the trackpad. A second click there is harmless even after
+a fresh frame. Never capture the host pointer.
 
 Cancel a gesture that leaves its target or crosses a focus, output or
 control change. Escape, Done or focus loss ends the mode. A pause,
@@ -28,7 +30,9 @@ Reuse the guest menu's single-use control revision and one-second
 frame deadline. Check the running guest, binding, latest acknowledged
 image and deadline before dispatch. Keep relative movement bounded,
 require a current relative mouse and allow only complete individual
-clicks. The assistant, command loop and request pipe have no pointer
+clicks. Send down and up in adjacent QEMU commands. Always attempt
+release after a confirmed press. An uncertain release ends the session.
+The assistant, command loop and request pipe have no pointer
 operation. Never write coordinates to the panel, receipts or history.
 
 ## Tradeoffs
