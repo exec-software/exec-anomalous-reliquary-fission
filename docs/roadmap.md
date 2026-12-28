@@ -123,6 +123,9 @@
   button transitions. Two strokes and a left click switched the Lambda
   guest to its dark theme without a separate console.
 
+- [Vertical scrolling](adr/0025-guest-scrolling.md) will use the
+  trackpad's existing frame and focus checks for individual wheel steps.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
