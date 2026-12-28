@@ -25,11 +25,14 @@ from provider import CaptureError, Refused, launch
 
 REVIEW_MS = 30_000
 WATCH_INTERVAL_MS = 250
+MOTION_REFRESH_MS = 60
 WATCH_TIMEOUT_MS = 3_000
 INPUT_FRAME_MS = 1_000
-INPUT_VIEWS = ("keys", "typing", "trackpad")
+INPUT_VIEWS = ("keys", "typing", "trackpad", "live")
 AUTOMATIC = ("watch", *INPUT_VIEWS)
 PROPOSALS = ("status", "pause", "resume", "shutdown")
+_DELTA = rb"(0|-?[1-9][0-9]{0,2}) (0|-?[1-9][0-9]{0,2})"
+_SLIDE = re.compile(rb"slide " + _DELTA + rb" ([1-9][0-9]{0,17}) ([1-9][0-9]{0,17})")
 # Small classifiers can overlook a negation or collapse a sequence. Decline
 # common examples up front. This is a usability check, never authorization.
 AMBIGUOUS = re.compile(rb"\b(?:no|not|never|dont|cannot|cancel|except|and|then|unless|instead|if)\b|n't\b", re.I)
@@ -83,6 +86,7 @@ class Desk:
         self.watch_until = 0
         self.frame_started = 0
         self.input_frame = None
+        self.previous_live_frame = None
         self.input_after = 0
         self.input_notice = "-"
         self.key_sequence = 0
@@ -130,7 +134,7 @@ class Desk:
         self.withdrawn = True
         if self.view == "typing":
             self.stop_typing(failed=True)
-        elif self.view == "trackpad":
+        elif self.view in ("trackpad", "live"):
             self.change_input_controls()
             self.view = "watch"
         elif self.thinking or (self.review and self.review.subject[1] == "agent"):
@@ -307,6 +311,7 @@ class Desk:
             self.preview.unlink(missing_ok=True)
         self.image_owner = None
         self.input_frame = None
+        self.previous_live_frame = None
         self.typing_stopped = False
         self.exit_revision = None
         self.watch_due = None
@@ -384,6 +389,7 @@ class Desk:
         self.exit_revision = self.revision
         self.revision += 1
         self.input_frame = None
+        self.previous_live_frame = None
         self.key_sequence = 0
         self.typing_stopped = False
 
@@ -422,6 +428,46 @@ class Desk:
         except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
             self.stop_typing(failed=True)
 
+    def live_motion(self, button):
+        """Use a displayed frame once. A newer image cannot renew an older sample."""
+        match = _SLIDE.fullmatch(button)
+        if not match or self.input_frame is None:
+            return False
+        dx, dy, source, frame = map(int, match.groups())
+        revision, number, deadline = self.input_frame
+        if (self.revision != revision or frame != number or number <= self.input_after
+                or not (dx or dy) or abs(dx) > 457 or abs(dy) > 322):
+            return False
+        if source != frame:
+            # Keep just the last local position while this frame is spent.
+            # Only the immediately following frame can carry the correction.
+            previous = self.previous_live_frame
+            if previous is None or previous[:2] != (revision, source) or source + 1 != frame:
+                return False
+            deadline = min(deadline, previous[2])
+        self.input_after = number
+        owner = self.image_owner
+
+        def current(before):
+            return (before == "running" and self.view == "live" and self.revision == revision
+                    and self.image_owner == owner and self.watch_current() and self.preview.is_file()
+                    and now_ms() < min(deadline, self.watch_until))
+
+        if not current("running"):
+            return False
+        try:
+            self.guest.move_pointer(dx, dy, guard=current)
+        except MonitorError:
+            raise
+        except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+            return False
+        self.input_notice = "Sent movement"
+        # Advance an already scheduled capture, never start another one
+        # while waiting for a submitted image.
+        if self.watch_due is not None:
+            self.watch_due = min(self.watch_due, now_ms() + MOTION_REFRESH_MS)
+        return True
+
     def viewer_gesture(self, button):
         """Consume one displayed revision for one menu tap or trackpad gesture."""
         if self.input_frame is None:
@@ -444,7 +490,7 @@ class Desk:
             direction = gesture[7:].decode("ascii")
             dispatch, args, notice = self.guest.scroll_pointer, (direction,), "Sent scroll " + direction
         elif mode == "trackpad":
-            match = re.fullmatch(rb"move (0|-?[1-9][0-9]{0,2}) (0|-?[1-9][0-9]{0,2})", gesture)
+            match = re.fullmatch(rb"move " + _DELTA, gesture)
             if not match:
                 return
             dx, dy = int(match[1]), int(match[2])
@@ -484,7 +530,10 @@ class Desk:
             if now_ms() >= self.watch_until or not self.watch_current():
                 self.hide_screen()
                 self.revision += 1
-            elif button in (b"keys", b"typing", b"trackpad") and self.view == "watch":
+            elif ((button in (b"keys", b"typing", b"trackpad") and self.view == "watch")
+                  or (button == b"trackpad" and self.view == "live")
+                  or (button == b"live" and self.view == "trackpad" and self.input_frame is not None
+                      and now_ms() < self.input_frame[2])):
                 self.view = button.decode("ascii")
                 self.change_input_controls()
                 self.input_after = self.captures
@@ -493,9 +542,13 @@ class Desk:
                 self.stop_typing(failed=button == b"missed")
             elif self.view == "typing" and button.startswith(b"press"):
                 self.type_press(button)
-            elif button == b"done" and self.view in ("keys", "trackpad"):
+            elif button == b"done" and self.view in ("keys", "trackpad", "live"):
                 self.change_input_controls()
                 self.view = "watch"
+            elif self.view == "live" and button.startswith(b"slide"):
+                if not self.live_motion(button):
+                    self.change_input_controls()
+                    self.view = "watch"
             elif self.view in ("keys", "trackpad") and button.startswith((b"tap ", b"click ", b"move ", b"scroll ")):
                 self.viewer_gesture(button)
             elif button == b"freeze" and self.view == "watch":
@@ -514,6 +567,8 @@ class Desk:
                 if self.view in INPUT_VIEWS and self.captures > self.input_after:
                     # Keep the last displayed frame valid while the next
                     # travels to the window. Repaints never extend its life.
+                    if self.view == "live" and self.input_frame and self.input_frame[1] != self.captures:
+                        self.previous_live_frame = self.input_frame
                     self.input_frame = (self.revision, self.captures, self.frame_started + INPUT_FRAME_MS)
         elif button == b"refresh":
             self.show_screen()
@@ -622,7 +677,10 @@ class Desk:
             channel = "off"
             notice = "History unavailable. Assistant disabled."
         if self.view in INPUT_VIEWS:
-            notice = "pending" if self.captures <= self.input_after else self.input_notice
+            pending = self.captures <= self.input_after
+            if self.view == "live" and self.input_frame is not None:
+                pending = False
+            notice = "pending" if pending else self.input_notice
         elif self.view == "watch" and self.typing_stopped:
             notice = "typing-stopped"
         fields = (self.revision, plan["profile"], plan["memory_mib"], plan["cpus"],
@@ -752,7 +810,7 @@ def control(desk, display, path, plan):
                 desk.input(line)
             # A burst can keep this descriptor readable for several frames.
             # Process exits in the batch before servicing a due capture.
-            if desk.view == "typing":
+            if desk.view in ("typing", "live"):
                 desk.poll_watch()
             continue
         if caller and caller.fd in ready:
