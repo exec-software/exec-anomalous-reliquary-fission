@@ -34,6 +34,8 @@ struct panel
   target: text
   generation: text
   saved: bool
+  view: text
+  captured: text
 end struct
 
 fn snapshot(parts: vec<text>) -> panel
@@ -44,7 +46,8 @@ fn snapshot(parts: vec<text>) -> panel
     review: vec_get(parts, 6).unwrap(), seconds: vec_get(parts, 7).unwrap(),
     notice: vec_get(parts, 8).unwrap(), pipe: vec_get(parts, 9).unwrap(),
     target: vec_get(parts, 10).unwrap(), generation: vec_get(parts, 11).unwrap(),
-    saved: vec_get(parts, 12).unwrap() == "saved"
+    saved: vec_get(parts, 12).unwrap() == "saved", view: vec_get(parts, 13).unwrap(),
+    captured: vec_get(parts, 14).unwrap()
   }
 end fn
 
@@ -60,7 +63,7 @@ fn row(c: canvas, edge: i32, y: i32, name: text, value: text)
   label(c, 247, y + 23, value, text_label, role_display)
 end fn
 
-fn guest(c: canvas, p: panel, edge: i32)
+fn guest(c: canvas, p: panel, edge: i32, can_view: bool)
   let live = p.state == "running"
   label(c, 43, 154, "GUEST STATUS", text_ambient, role_ink)
   machine(c, live)
@@ -81,6 +84,7 @@ fn guest(c: canvas, p: panel, edge: i32)
   let mut state = if live then "Running" else "Paused" end if
   if p.state == "prelaunch" then state = "Starting" end if
   label(c, 267, 392, state, text_label, role_ink)
+  if can_view then button(c, 247, 449, "preview", "View screen", "V", false) end if
   row(c, edge, 545, "Processors", p.cpus + if p.cpus == "1" then " vCPU" else " vCPUs" end if)
   row(c, edge, 613, "Memory", p.memory + " MiB")
   row(c, edge, 681, "Acceleration", if p.engine == "kvm" then "KVM" else "TCG" end if)
@@ -227,17 +231,45 @@ fn controls(c: canvas, p: panel, edge: i32, entry: composer)
   end if
 end fn
 
-fn paint(output: i64, p: panel, edge: i32, dark: bool, hover: text, entry: composer) -> text
+fn show_still(output: i64, p: panel, dark: bool, hover: text, image: i32) -> text
+  let c = desk_frame(0, dark, hover)
+  label(c, 434, 37, "GUEST SCREEN", text_ambient, role_ink)
+  c.page = corner_marks(c.page, depth_surface, role_line, 35, 118, 930, 664, 12)
+  if image > 0 then
+    c.page = content(c.page, depth_surface, 43, 128, 914, 644, image)
+  else
+    label(c, 373, 417, "Screen unavailable", text_reading, role_display)
+    label(c, 373, 485, "Refresh or return to the controls.", text_label, role_ink)
+  end if
+  let caption = if image > 0 then p.captured else "No image" end if
+  label(c, 43, 833, caption + "   /   " + if p.state == "paused" then "Guest paused" else "Guest running" end if,
+        text_label, role_display)
+  button(c, 543, 808, "refresh", "Refresh", "R", true)
+  button(c, 765, 808, "back", "Back", "ESC", false)
+  label(c, 43, 945, "Guest " + p.target + "   /   Generation " + p.generation, text_label, role_ink)
+  label(c, 543, 945, "No input is sent to the guest.", text_label, role_ink)
+  return present_desk(output, c.page, c.words)
+end fn
+
+fn paint(output: i64, p: panel, edge: i32, dark: bool, hover: text, entry: composer, can_view: bool) -> text
   let c = desk_frame(edge, dark, hover)
-  guest(c, p, edge)
+  guest(c, p, edge, can_view)
   controls(c, p, edge, entry)
   label(c, 43, 945, "Guest " + p.target + "   /   Generation " + p.generation, text_label, role_ink)
   label(c, edge + 43, 945, "Fission   /   Local session", text_label, role_ink)
   return present_desk(output, c.page, c.words)
 end fn
 
-fn hit(p: panel, edge: i32, x: i32, y: i32) -> text
+fn hit(p: panel, edge: i32, x: i32, y: i32, can_view: bool) -> text
   if x >= 842 and x <= 966 and y >= 16 and y <= 84 then return "theme" end if
+  if p.view != "desk" then
+    if y >= 808 and y <= 884 then
+      if x >= 543 and x <= 735 then return "refresh" end if
+      if x >= 765 and x <= 957 then return "back" end if
+    end if
+    return ""
+  end if
+  if can_view and x >= 247 and x <= 439 and y >= 449 and y <= 525 then return "preview" end if
   let first = x >= edge + 43 and x <= edge + 235
   let second = x >= edge + 265 and x <= edge + 457
   if p.saved and p.review == "end" and first and y >= 829 and y <= 890 then return "force" end if
@@ -304,18 +336,29 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
   let mut dirty = true
   let mut issue = set_theme(output, dark)
   if issue != "" then return issue end if
+  let supported = dp_output_field(output, "preview_available").unwrap_or(0) == 1
+  let mut image: i32 = 0
   while true
     let read = read_text(path)
     if read.is_error() then return read.unwrap_error() end if
     let raw = read.unwrap()
     let fields = split(raw, "|")
-    if vec_length(fields) != 13 then return "Invalid session snapshot." end if
+    if vec_length(fields) != 15 then return "Invalid session snapshot." end if
     let storage = vec_get(fields, 12).unwrap()
     if storage != "saved" and storage != "temporary" then return "Invalid storage mode." end if
     let p = snapshot(fields)
+    if p.view != "desk" and p.view != "preview" and p.view != "unavailable" then
+      return "Invalid guest view."
+    end if
     if revision != p.revision then
       pressed = ""
       hover = ""
+      # Reload only on a new publication. A missing file also retires the
+      # provider's old raster when the operator leaves the preview.
+      if supported and (p.view == "preview" or image > 0) then
+        image = dp_output_field(output, "preview_image").unwrap_or(0) as i32
+      end if
+      if p.view != "preview" then image = 0 end if
       # A fresh observation (including a change in the separate console)
       # must never turn a letter being typed into a lifecycle shortcut.
       if p.pipe != "local" or p.review != "none" then
@@ -327,8 +370,19 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
       if p.pipe != "busy" and p.review == "none" then entry.submitted = "" end if
       revision = p.revision
     end if
+    let can_view = supported and p.review == "none" and p.pipe != "busy" and not entry.editing and
+                   (p.state == "running" or p.state == "paused")
     if not suspended and (dirty or raw != last) then
-      issue = paint(output, p, edge, dark, hover, entry)
+      if p.view == "desk" then
+        issue = paint(output, p, edge, dark, hover, entry, can_view)
+      else
+        issue = show_still(output, p, dark, hover, image)
+        if issue != "" and image > 0 then
+          # A replacement can retire the handle between input and submit.
+          image = 0
+          issue = show_still(output, p, dark, hover, image)
+        end if
+      end if
       if issue != "" or once then return issue end if
       if last == "" then
         writeln("ready")
@@ -344,7 +398,7 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
       let kind = dp_event_field(handle, "kind").unwrap_or(-1)
       let mut action = ""
       if kind == ND_CLOSE_REQUESTED then
-        action = "end"
+        action = if p.view == "desk" then "end" else "back" end if
       else if kind == ND_SESSION_SUSPENDED or kind == ND_SESSION_RESUMED or kind == ND_OUTPUT_CHANGED then
         if kind != ND_OUTPUT_CHANGED then suspended = kind == ND_SESSION_SUSPENDED end if
         pressed = ""
@@ -354,7 +408,7 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
         if kind == ND_POINTER_MOVED or kind == ND_POINTER_PRESSED or kind == ND_POINTER_RELEASED then
           let x = dp_event_field(handle, "x_thousandths").unwrap_or(-1) as i32
           let y = dp_event_field(handle, "y_thousandths").unwrap_or(-1) as i32
-          let target = hit(p, edge, x, y)
+          let target = hit(p, edge, x, y, can_view)
           if target != hover then
             dirty = true
             hover = target
@@ -370,6 +424,13 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
           let key = dp_event_field(handle, "keycode").unwrap_or(0)
           if kind == ND_KEY_RELEASED then
             if held == key then held = 0 end if
+          else if p.view != "desk" then
+            if held == 0 then
+              held = key
+              if key == 27 or key == 118 then action = "back" end if
+              if key == 114 then action = "refresh" end if
+              if key == 116 then action = "theme" end if
+            end if
           else if entry.editing and p.pipe == "withdrawn" then
             if key == 27 or key == 13 then
               entry.editing = false
@@ -384,6 +445,7 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
             if key == 102 and p.saved and p.review == "end" then action = "force" end if
             if key == 27 and (p.review != "none" or p.pipe == "busy") then action = "deny" end if
             if p.review == "none" and p.pipe != "busy" then
+              if key == 118 and can_view then action = "preview" end if
               if key == 47 and p.pipe == "local" then action = "edit" end if
               if key == 112 then action = operation(p) end if
               if key == 113 then action = "end" end if

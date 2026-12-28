@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
-from monitor import Monitor, MonitorError
+from monitor import CommandError, Monitor, MonitorError
 
 
 class MonitorTests(unittest.TestCase):
@@ -44,8 +44,10 @@ class MonitorTests(unittest.TestCase):
 
     def test_error_response(self):
         self.peer.sendall(b'{"error":{"class":"GenericError","desc":"busy"},"id":1}\n')
-        with self.assertRaisesRegex(MonitorError, "stop failed: busy"):
+        with self.assertRaisesRegex(CommandError, "stop failed: busy"):
             self.monitor.execute("stop")
+        self.peer.sendall(b'{"return":{"status":"running"},"id":2}\n')
+        self.assertEqual(self.monitor.execute("query-status"), {"status": "running"})
 
     def test_invalid_greeting(self):
         self.peer.sendall(b'{"return":{}}\n')

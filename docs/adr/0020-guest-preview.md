@@ -1,6 +1,6 @@
 # 0020 · Inspect a guest screen from the local desk
 
-Proposed for the hosted Linux desktop on 2026-12-28.
+Accepted for the hosted Linux desktop on 2026-12-28.
 
 ## Problem
 
@@ -24,7 +24,11 @@ change or exit. Repaint without the image if the display refuses it.
 Keep the current Dimension declaration and assistant permissions. A
 preview is a local display operation like viewing the GTK console.
 The request pipe and model cannot open it. Refuse proposals while the
-preview is visible, and keep power and approval controls on the desk.
+preview is visible, including incomplete lines and input already waiting
+when the desk reopens. On Linux, sample the unread byte count at that
+boundary and reject that prefix on ordinary bounded reads. This keeps
+the operator responsive even if the caller stops reading receipts.
+Keep power and approval controls on the desk.
 The guest receives no keyboard or pointer events from this view.
 
 ## Tradeoffs

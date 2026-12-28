@@ -3,8 +3,10 @@
 
 """Serialized Linux owner of one display, one request pipe and one QEMU child."""
 
+from array import array
 from contextlib import ExitStack, closing, nullcontext
 from dataclasses import dataclass
+import fcntl
 import os
 from pathlib import Path
 import re
@@ -12,12 +14,13 @@ import secrets
 import select
 import subprocess
 import sys
+import termios
 import time
 
 from admission import authorize
 from history import recording
 from monitor import MonitorError
-from provider import Refused, launch
+from provider import CaptureError, Refused, launch
 
 
 REVIEW_MS = 30_000
@@ -41,7 +44,7 @@ class Review:
 
 class Desk:
     def __init__(self, guest, worker, requests, emit, attended, connected, model=None, recorder=None,
-                 registration=None):
+                 registration=None, preview_dir=None):
         if requests and model is not None:
             raise Refused("Choose one source of assistant requests.")
         self.guest = guest
@@ -66,6 +69,10 @@ class Desk:
         self.review = None
         self.notice = "-"
         self.state = "prelaunch"
+        self.view = "desk"
+        self.preview = preview_dir / "preview.png" if preview_dir is not None else None
+        self.captures = 0
+        self.captured = "-"
 
     def subject(self, actor):
         principal = self.operator if actor == "person" else self.agent
@@ -196,7 +203,7 @@ class Desk:
                 raise Refused(f"Dimension refused the operator's {action} request.")
 
     def request(self, line):
-        if self.pipe != "open" or self.review is not None or self.history_failed:
+        if self.view != "desk" or self.pipe != "open" or self.review is not None or self.history_failed:
             self.emit("denied")
             return
         action = line.decode("ascii", errors="replace")
@@ -208,7 +215,7 @@ class Desk:
     def ask(self, prompt):
         # Only a deliberate submission from the operator's window can start
         # inference. Neither the snapshot nor private identifiers go with it.
-        if (self.history_failed or self.model is None or self.review or self.thinking
+        if (self.view != "desk" or self.history_failed or self.model is None or self.review or self.thinking
                 or self.state not in ("paused", "running") or not self.check_registration()):
             return
         self.revision += 1
@@ -268,15 +275,64 @@ class Desk:
         # Invalidate any displayed request before publishing a fresh reading.
         state = self.guest.state()
         if state != self.state:
+            self.hide_screen()
             self.cancel("Guest state changed. Previous requests expired.")
             self.generation += 1
             self.state = state
             if not self.dispatch(self.proposal("status", "person")):
                 raise Refused("Unable to confirm the new guest state.")
 
+    def hide_screen(self):
+        if self.preview is not None:
+            self.preview.unlink(missing_ok=True)
+        self.view = "desk"
+
+    def show_screen(self):
+        # This is the local operator's display, outside assistant dispatch.
+        if (self.preview is None or self.review or self.thinking
+                or self.state not in ("running", "paused") or not self.attended()):
+            return
+        owner = self.subject("person")
+        expires = now_ms() + REVIEW_MS
+
+        def current(before):
+            return (before == self.state and self.guest.process.poll() is None
+                    and self.guest.state() == before and self.subject("person") == owner
+                    and self.attended() and now_ms() < expires)
+
+        self.revision += 1
+        self.view = "unavailable"
+        staging = self.preview.with_suffix(".tmp")
+        try:
+            state = self.guest.act("screen", staging, guard=current)
+            if not current(state) or staging.stat().st_size > 16 * 1024 * 1024:
+                return
+            staging.chmod(0o600)
+            staging.replace(self.preview)
+            self.captures += 1
+            self.captured = f"Still {self.captures}   /   {time.strftime('%H:%M:%S')}"
+            self.view = "preview"
+        except (CaptureError, Refused, OSError):
+            # A refused screenshot is recoverable. A broken QMP stream is not.
+            pass
+        finally:
+            staging.unlink(missing_ok=True)
+            if self.view != "preview":
+                self.preview.unlink(missing_ok=True)
+
     def input(self, line):
         revision, _, button = line.partition(b" ")
         if revision != str(self.revision).encode("ascii"):
+            return
+        if self.view != "desk":
+            if button == b"refresh":
+                self.show_screen()
+            elif button == b"back":
+                self.hide_screen()
+                self.revision += 1
+            return
+        if button == b"preview":
+            self.show_screen()
             return
         if (button == b"force" and self.saved and self.review and not self.review.force
                 and self.review.subject[1] == "person" and self.review.action == "shutdown"):
@@ -362,7 +418,8 @@ class Desk:
             notice = "History unavailable. Assistant disabled."
         fields = (self.revision, plan["profile"], plan["memory_mib"], plan["cpus"],
                   plan["accelerator"], self.state, review, seconds, notice, channel,
-                  self.target, self.generation, "saved" if self.saved else "temporary")
+                  self.target, self.generation, "saved" if self.saved else "temporary", self.view,
+                  self.captured if self.view == "preview" else "-")
         return "|".join(map(str, fields))
 
 
@@ -374,11 +431,27 @@ class Lines:
         self.limit = limit
         self.buffer = bytearray()
         self.discard = False
+        self.rejected = 0
+
+    def reject_pending(self):
+        # A proposal can coincide with Back, or be waiting for space in
+        # the receipt pipe. Mark just the queued bytes without blocking
+        # the UI on either pipe. A partial line stays invalid through LF.
+        if self.buffer:
+            self.buffer.clear()
+            self.discard = True
+        queued = array("i", [0])
+        fcntl.ioctl(self.fd, termios.FIONREAD, queued)
+        self.rejected = queued[0]
 
     def read(self):
-        chunk = os.read(self.fd, 256)
+        chunk = os.read(self.fd, min(self.rejected, 256) if self.rejected else 256)
         if not chunk:
             return None
+        if self.rejected:
+            self.rejected -= len(chunk)
+            self.discard = not chunk.endswith(b"\n")
+            return [b""] if b"\n" in chunk else []
         self.buffer.extend(chunk)
         lines = []
         while b"\n" in self.buffer:
@@ -426,6 +499,7 @@ def control(desk, display, path, plan):
     desk.start()
     caller = Lines(sys.stdin) if desk.pipe == "open" else None
     previous = None
+    viewing = False
     next_poll = now_ms() + 1000
     while desk.state != "stopped":
         if desk.guest.process.poll() is not None:
@@ -445,6 +519,9 @@ def control(desk, display, path, plan):
             desk.observe()
             next_poll = now_ms() + 1000
         desk.poll_model()
+        if caller and viewing and desk.view == "desk":
+            caller.reject_pending()
+        viewing = desk.view != "desk"
         frame = desk.snapshot(plan)
         if frame != previous:
             publish(path, frame)
@@ -497,11 +574,18 @@ def run_desk(commands, scratch, args, executable, media, plan, planner, emit, da
 
 def supervise(command, guest, worker, model, requests, emit, path, plan, recorder=None, registration=None):
     # The launch request authorizes startup only after the initial frame.
+    preview_dir = path.parent / "screen"
+    preview_dir.mkdir(mode=0o700)
     desk = Desk(guest, worker, requests, emit,
-                lambda: display.poll() is None, channel_open, model, recorder, registration)
+                lambda: display.poll() is None, channel_open, model, recorder, registration, preview_dir)
     publish(path, desk.snapshot(plan))
-    display = subprocess.Popen(command, env=dict(os.environ, SDL_APP_NAME="Fission"),
-                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, bufsize=0)
+    directory = os.open(preview_dir, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        env = dict(os.environ, SDL_APP_NAME="Fission", ND_PREVIEW_DIR_FD=str(directory))
+        display = subprocess.Popen(command, env=env, pass_fds=(directory,),
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, bufsize=0)
+    finally:
+        os.close(directory)
     try:
         control(desk, display, path, plan)
     finally:
@@ -515,3 +599,4 @@ def supervise(command, guest, worker, model, requests, emit, path, plan, recorde
             except subprocess.TimeoutExpired:
                 display.kill()
                 display.wait()
+        desk.hide_screen()

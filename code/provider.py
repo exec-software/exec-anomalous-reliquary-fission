@@ -18,11 +18,15 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from media import QCOW_METADATA_BYTES, check_source, qemu_args
-from monitor import Monitor, MonitorError
+from monitor import CommandError, Monitor, MonitorError
 
 
 class Refused(ValueError):
     """Ny declined a request. No operation was sent to the monitor."""
+
+
+class CaptureError(MonitorError):
+    """A screen request failed without losing the monitor connection."""
 
 
 class SerialWitness:
@@ -86,12 +90,17 @@ class Session:
         if destination is None:
             raise Refused("Specify --capture FILE.png when opening this session.")
         source = self.scratch / "frame.png"
-        self.monitor.execute("screendump", {"filename": str(source), "format": "png"})
-        if source.stat().st_size > 64 * 1024 * 1024:
-            raise MonitorError("Frame exceeds the capture size limit")
-        frame = source.read_bytes()
+        try:
+            self.monitor.execute("screendump", {"filename": str(source), "format": "png"})
+            if source.stat().st_size > 64 * 1024 * 1024:
+                raise CaptureError("Frame exceeds the capture size limit")
+            frame = source.read_bytes()
+        except CommandError as exc:
+            raise CaptureError("QEMU declined the screen capture") from exc
+        finally:
+            source.unlink(missing_ok=True)
         if not frame.startswith(b"\x89PNG\r\n\x1a\n"):
-            raise MonitorError("QEMU did not produce a PNG frame")
+            raise CaptureError("QEMU did not produce a PNG frame")
         # Exclusive creation prevents overwriting a guest disk or an existing capture.
         try:
             with open(destination, "xb") as output:
@@ -133,6 +142,8 @@ class Session:
             raise Refused("Unknown guest action")
         observed = "stopped" if action == "shutdown" else self.state()
         if observed != expected:
+            if action == "screen":
+                raise CaptureError("Guest state changed during screen capture")
             raise MonitorError(f"After {action}, expected {expected}, observed {observed}")
         return observed
 

@@ -17,6 +17,10 @@ class MonitorError(RuntimeError):
     """The monitor failed to complete the requested exchange."""
 
 
+class CommandError(MonitorError):
+    """QEMU declined a command but the reply stream is still synchronized."""
+
+
 def _deadline(timeout):
     # Linux poll takes a signed 32-bit millisecond interval.
     if type(timeout) not in (int, float) or not 0 < timeout <= 2147483:
@@ -109,7 +113,7 @@ class Monitor:
                 error = response["error"]
                 if not isinstance(error, dict) or not isinstance(error.get("desc"), str):
                     raise MonitorError("Invalid QMP error")
-                raise MonitorError(f"{command} failed: {error['desc']}")
+                raise CommandError(f"{command} failed: {error['desc']}")
             return response["return"]
 
     def _receive(self, deadline):

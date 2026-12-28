@@ -226,7 +226,10 @@ The tested development revisions are
 [Dimension 62e8453](https://github.com/exec-software/exec-anomalous-dimension/tree/62e8453fe9e7b731ad8f5d57ce3574ed3cc2a566)
 from `sdk/dimension-v1-rc.1`,
 [Lambda c6ee778](https://github.com/exec-software/exec-lambda/tree/c6ee7786690390bcf22a93077cc0bc7623dc1ece),
-and [NIL Display 1697ff2](https://github.com/exec-software/exec-nilf-display/tree/1697ff2e53ab53af219cad5fe81273b45546e3e0).
+and [NIL Display 4e7f26a](https://github.com/exec-software/exec-nilf-display/tree/4e7f26a31a4de52af75fd027fc7328cadc02d2ec)
+from `codex/display-preview`. Older providers such as
+[1697ff2](https://github.com/exec-software/exec-nilf-display/tree/1697ff2e53ab53af219cad5fe81273b45546e3e0)
+can still run the controls without **View screen**.
 Build the nested provider with `make -C ../exec-nilf-display`. Both Matrix
 files declare the same book. The compiler also needs the provider's
 `src` directory on its import path to resolve `nildisplay.types`. The
@@ -381,6 +384,7 @@ a fresh status after each decision, shutdown and base disk integrity.
 tests/desk-smoke.sh
 FISSION_TEST_SETUP=1 FISSION_TEST_SAVED=1 tests/desk-smoke.sh
 FISSION_TEST_MEDIA=1 tests/desk-smoke.sh
+FISSION_TEST_PREVIEW=1 tests/desk-smoke.sh
 # Or use a trusted offline image in place of the fixture.
 tests/desk-smoke.sh /path/to/an/offline.img
 ```
@@ -390,6 +394,21 @@ place while setup is open. A temporary QEMU stand-in records any launch
 attempt during that review. The test dismisses the warning and cancels
 the new selection. The ordinary approval test then runs with real QEMU.
 Both graphical file selection tests need Zenity 4 and X11.
+
+The [screen test](tests/preview_smoke.py) needs Python Pillow with XCB
+and the preview-capable provider. It boots a [VGA fixture](tests/preview_guest.s)
+without GTK, compares the window's actual color bands with the QEMU still,
+and checks that only an explicit refresh advances the clock band. With a
+paused guest the old and new images match. Wait for the capture number to
+change in the rendered window before sending another key. The host panel
+can advance before the Ny event loop has drawn it.
+
+The host passes one 0700 directory descriptor to the running desk. The
+provider accepts only a private `preview.png` up to 16 MiB, 8192 pixels on
+either edge and 16,777,216 pixels total. An absent or refused image leaves
+Refresh and Back available. Publication ends on return, a change in guest
+state or normal cleanup. As with other temporary session data, a forced
+kill of the supervisor can interrupt cleanup. See [ADR 0020](docs/adr/0020-guest-preview.md).
 
 The saved-machine test exercises the GTK save dialog in a temporary home,
 cancels once, installs the small generated ISO, checks the disk lock and

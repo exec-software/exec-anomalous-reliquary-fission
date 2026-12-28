@@ -76,7 +76,7 @@ def exercise(launcher, base):
         xdo("key", "Return")
         panel = wait_panel(desk, base, "running")
         disk = destination / "disk.img"
-        if panel[-1] != "saved" or disk.stat().st_size != 4 * 1024**3:
+        if panel[12] != "saved" or disk.stat().st_size != 4 * 1024**3:
             raise RuntimeError("Wrong capacity or storage mode after confirmation.")
         screen = window(desk)
         with disk.open("rb") as stream:
