@@ -88,6 +88,11 @@
   left their TCG guests in prelaunch. The packaged desktop booted an
   unchanged Anomalous image under KVM and TCG.
 
+- [Fission Guest Overview](adr/0019-reactor-launcher.md) is the next
+  hosted desktop feature. Let the operator add a reviewed catalogue to
+  the Linux application menu, launch it from Lambda Reactor and remove
+  it without changing the catalogue or opening a machine.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
