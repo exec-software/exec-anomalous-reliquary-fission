@@ -18,6 +18,42 @@ it under TCG. Its serial marker follows a successful BIOS disk write.
 The tests compare the complete base disk before and after, check state
 transitions and verify cleanup on timeout and input closure.
 
+## Build the NIL SDK
+
+Fission consumes one installed SDK. The [framework](https://github.com/exec-software/exec-nilf)
+owns its 21 source units and their revisions. Starting in the parent of
+the Fission checkout, use the [framework prerequisites](https://github.com/exec-software/exec-nilf/blob/76668871ca2a4da85434397f6640cb777ea52cdb/docs/getting-started/index.md)
+including LLVM for a native build.
+
+```sh
+git clone https://github.com/exec-software/exec-nilf.git
+cd exec-nilf
+git checkout --detach 76668871ca2a4da85434397f6640cb777ea52cdb
+git submodule update --init --recursive --jobs 6
+git submodule status --recursive
+CMAKE_GENERATOR=Ninja CMAKE_BUILD_PARALLEL_LEVEL=6 NIL_RUN_TESTS=OFF ./scripts/build-sdk.sh
+export NIL_SDK="$PWD/sdk"
+cd ../exec-anomalous-reliquary-fission
+./fission --json status
+```
+
+This builds a development SDK with the framework's packaging and
+validation checks. Omit `NIL_RUN_TESTS=OFF` to run the framework's full
+CTest suite too. Run Fission's tests above separately. Each submodule
+status line should start with a space. A minus sign marks missing source,
+a plus sign marks a different commit, and `U` marks a conflict. Keep the
+pinned revisions when updating an existing checkout.
+
+The planner runs as loose bytecode with strict bounds. Newer `nilbuild`
+versions default to a bundled executable. Fission requests `--no-bundle`
+when available and verifies the reported path before copying the planner
+into a private session directory. Old bytecode may still exist after an
+SDK upgrade, so finding a file alone does not establish which build ran.
+
+The framework root contains directories named after the tools. A source
+root or the intermediate CMake binaries alone cannot supply the installed
+standard library. See [ADR 0017](docs/adr/0017-modular-nil-sdk.md).
+
 ## Prove a saved disk survives restart
 
 Use `python3 -I -B -m unittest discover -s tests -p 'test*session.py'`.
@@ -175,28 +211,34 @@ desktop or granting a guest operation.
 ## Build the Lambda window
 
 The optional desktop uses Linux, Bash, jq and a graphical session with
-Wayland or X11. Start with the same flat SDK as the CLI. The build reads
-four trusted development trees. Their default locations are siblings of
-this repository. Set the overrides to absolute checkout directories when
-using another layout.
+Wayland or X11. The flat SDK above builds all five executables. Check out
+the three projects below as siblings of Fission or set the overrides to
+absolute directories. Building the desktop requires access to the Lambda
+and NIL Display repositories. The CLI and its Ny tests use the public SDK.
 
 | Override | Sibling directory | Required contents |
 | --- | --- | --- |
 | `DIMENSION_ROOT` | `exec-anomalous-dimension` | `dimension`, `anomalous.admission`, `anomalous.application`, `anomalous.inventory`, `anomalous.settings` and the Lambda bridge |
 | `LAMBDA_ROOT` | `exec-lambda` | Lattice, surface, host and Linux display sources |
-| `NIL_DISPLAY_ROOT` | `exec-nil-framework-display` | Matrix sources and `build/linux-nested.so` from `make` |
-| `NIL_DISPLAY_RUNTIME` | `exec-nil-framework-display-runtime` | Built NIL Framework with `display.v1`, `build/bin` tools and `nilstd/src` |
+| `NIL_DISPLAY_ROOT` | `exec-nilf-display` | Matrix sources and `build/linux-nested.so` from `make` |
 
 The tested development revisions are
-[Dimension 6266824](https://github.com/exec-software/exec-anomalous-dimension/tree/62668244db94796d0a1eab75e4a67ab5eaea22ea)
+[Dimension 62e8453](https://github.com/exec-software/exec-anomalous-dimension/tree/62e8453fe9e7b731ad8f5d57ce3574ed3cc2a566)
 from `sdk/dimension-v1-rc.1`,
 [Lambda c6ee778](https://github.com/exec-software/exec-lambda/tree/c6ee7786690390bcf22a93077cc0bc7623dc1ece),
-[NIL Display 1697ff2](https://github.com/exec-software/exec-nilf-display/tree/1697ff2e53ab53af219cad5fe81273b45546e3e0)
-and [the display runtime b13a6bd](https://github.com/exec-software/exec-nilf/tree/b13a6bd4abaa921a555e7d716bbb973cbb5fec9b).
-Use the display runtime's `build/bin` tools for the window. The flat SDK
-builds the planner and private worker. The worker now imports
-`anomalous.inventory` even for direct sessions. Use a kit with the
-inventory, session and receipt APIs when building from source.
+and [NIL Display 1697ff2](https://github.com/exec-software/exec-nilf-display/tree/1697ff2e53ab53af219cad5fe81273b45546e3e0).
+Build the nested provider with `make -C ../exec-nilf-display`. Both Matrix
+files declare the same book. The compiler also needs the provider's
+`src` directory on its import path to resolve `nildisplay.types`. The
+Lambda lattice and catalogue both export `atom_named`. Fission and the
+Dimension bridge qualify catalogue calls explicitly.
+
+The worker imports `anomalous.inventory` even for direct sessions. Use
+a kit with the inventory, session and receipt APIs. For an older SDK
+without display support, set `NIL_DISPLAY_RUNTIME` to the
+[separate build of b13a6bd](https://github.com/exec-software/exec-nilf/tree/b13a6bd4abaa921a555e7d716bbb973cbb5fec9b)
+with tools in `build/bin` and library sources in `nilstd/src`. The old
+`exec-nil-framework-display` directory name also remains supported.
 
 ```sh
 ./fission desk /path/to/an/offline.img
@@ -226,8 +268,8 @@ default is `vm`. A failed native build stops the launch.
 
 ## Stage the Linux application
 
-Use the four display and Dimension trees above and a flat native SDK
-with `nilstd`, `LICENSE`, the compiler, assembler, linker and interpreter.
+Use the three development trees above and a flat native SDK with
+`nilstd`, `LICENSE`, `nilbuild`, the compiler, assembler, linker and interpreter.
 Add GNU binutils for `strip`. Give the builder a new directory under an
 existing parent. It creates a temporary sibling, compiles the five Ny
 programs, copies the local display provider and Linux adapter, then runs

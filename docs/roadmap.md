@@ -75,6 +75,12 @@
   still worked and the assistant stayed disconnected. Verified that a
   change after approval blocked the simulated monitor command.
 
+- [Modular NIL Framework](adr/0017-modular-nil-sdk.md) supplies one SDK
+  for the planner, workers and Lambda window. Verified all 21 source
+  units at their pinned commits. Rendered the window in native and
+  interpreted builds and booted a test guest with both generations
+  of the project driver.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted

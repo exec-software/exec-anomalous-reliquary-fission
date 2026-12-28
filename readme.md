@@ -256,9 +256,12 @@ is required. The archive includes no guest images or model weights.
 
 For a source checkout, add a
 [NIL Framework](https://github.com/exec-software/exec-nilf)
-SDK. Set `NIL_SDK` to the directory containing `nilbuild`, `nilcompiler`,
-`nilinterpreter`, `niltest` and `nilstd`. The launcher also recognizes a
-local SDK under `.execute/djinn-runtime/nil-sdk/bin` or on `PATH`.
+SDK. [Build it with the pinned source units](seed.md#build-the-nil-sdk)
+or use an installed SDK. Set `NIL_SDK` to the directory containing the
+`nilbuild`, `nilcompiler`, `nilinterpreter` and `niltest` executables
+alongside `nilstd/prelude.ny`. For a framework checkout named `exec-nilf`,
+this is normally `exec-nilf/sdk`. The launcher also recognizes an installed
+SDK under `.execute/djinn-runtime/nil-sdk/bin` or on `PATH`.
 Reading or saving customized defaults from a source checkout also requires
 [Dimension with portable settings](seed.md#build-the-lambda-window).
 
@@ -272,8 +275,6 @@ guest image or hypervisor.
 ```sh
 git clone https://github.com/exec-software/exec-anomalous-reliquary-fission.git
 cd exec-anomalous-reliquary-fission
-# For the catalogue admission development branch
-git switch feature/catalogue-admission
 ./setup.sh
 "$NIL_SDK/nilbuild" run --project nil.project.nildata --sdk "$NIL_SDK"
 ```
