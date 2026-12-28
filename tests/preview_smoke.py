@@ -7,14 +7,16 @@ import json
 import os
 from pathlib import Path
 import select
+import subprocess
 import sys
+import tempfile
 import time
 
 from PIL import Image, ImageGrab
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from history_smoke import graphical
-from startup_smoke import click, wait_panel, xdo
+from startup_smoke import click, wait_panel, window, xdo
 
 
 RGB = ((255, 0, 0), (0, 255, 0), (0, 0, 255))
@@ -29,6 +31,61 @@ def bands(image):
         colors = image.crop((x - 4, y - 4, x + 5, y + 5)).getcolors(1)
         result.append(colors[0][1] if colors else None)
     return tuple(result)
+
+
+def check_redraw(launcher, base, sample):
+    # Keep the panel fixed while the slot disappears. A running QEMU
+    # session could publish another frame before the theme key arrives.
+    lib = Path(launcher).resolve().parent
+    binary = lib / "runtime/desk.native"
+    if not binary.is_file():
+        print("Standalone redraw check requires the packaged controller.")
+        return
+    with tempfile.TemporaryDirectory(dir=base) as directory:
+        root = Path(directory)
+        slot = root / "screen"
+        slot.mkdir(mode=0o700)
+        image = slot / "preview.png"
+        image.write_bytes(sample)
+        image.chmod(0o600)
+        panel = root / "panel"
+        guest = "anomalous|256|1|tcg|running|none|0|-|off|0123456789|1|temporary"
+        panel.write_text(f"1|{guest}|preview|10:00:00|1")
+        fd = os.open(slot, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            command = [binary, lib / "runtime/linux-nested.so", lib / "code/fission.nildata", panel]
+            desk = subprocess.Popen(command, env=dict(os.environ, ND_PREVIEW_DIR_FD=str(fd)),
+                                    pass_fds=(fd,), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, bufsize=0)
+        finally:
+            os.close(fd)
+
+        def reply(expected):
+            if not select.select([desk.stdout], [], [], 5)[0] or desk.stdout.readline() != expected:
+                raise RuntimeError(f"Expected display reply {expected!r}.")
+
+        def repaint():
+            xdo("key", "t")
+            if select.select([desk.stdout], [], [], 0.25)[0]:
+                raise RuntimeError("Redrawing the same image repeated a display reply.")
+
+        try:
+            reply(b"ready\n")
+            window(desk)
+            update = root / "new"
+            update.write_text(f"2|{guest}|watch|10:00:00|1")
+            update.replace(panel)
+            reply(b"2 shown 1\n")
+            repaint()
+            image.unlink()
+            xdo("key", "t")
+            reply(b"2 missing 1\n")
+            repaint()
+        finally:
+            # This isolated renderer has no host to handle a close request.
+            desk.kill()
+            desk.wait(timeout=5)
+            desk.stdout.close()
+    print("A redraw reported withdrawal once without repeating a frame acknowledgement.")
 
 
 def exercise(launcher, base):
@@ -58,6 +115,34 @@ def exercise(launcher, base):
         def fields():
             return panel.read_text(encoding="ascii").split("|")
 
+        def published_pixels():
+            with Image.open(frame) as image:
+                expected = bands(image.convert("RGB"))
+            if expected[:3] != RGB or expected[3] is None or expected[3][1] != 255:
+                raise RuntimeError(f"Unexpected BIOS pattern: {expected}")
+            return expected
+
+        def wait_ticks(start, count):
+            # Each new clock color must reach the real window. A changing
+            # host counter or an updated PNG alone is not sufficient.
+            seen = {pixels()}
+            number = int(start[15])
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline and desk.poll() is None:
+                current = fields()
+                if (current[0] != start[0] or current[5:7] != ["running", "none"]
+                        or current[10:12] != start[10:12] or current[13] != "watch"):
+                    raise RuntimeError(f"Controls or guest changed during automatic refresh: {current}")
+                if int(current[15]) > number:
+                    expected = published_pixels()
+                    if expected not in seen and pixels() == expected and fields() == current:
+                        seen.add(expected)
+                        number = int(current[15])
+                        if len(seen) == count + 1:
+                            return
+                time.sleep(0.04)
+            raise RuntimeError(f"Expected {count} changing VGA frames, saw {len(seen) - 1}.")
+
         def receipt(action, allow=False, state=None):
             desk.stdin.write((action + "\n").encode("ascii"))
             expected = {"event": "denied"}
@@ -73,60 +158,91 @@ def exercise(launcher, base):
         def change_view(state, key):
             before = fields()
             previous = caption()
+            view = "desk" if key == "Escape" else "preview"
             if key == "click":
                 click(screen, width * 340 // 1000, height * 480 // 1000)
+            elif key == "freeze":
+                # A frame published between press and release must not
+                # clear the pressed control or invalidate its revision.
+                xdo("mousemove", "--window", screen, str(width * 417 // 1000),
+                    str(height * 846 // 1000), "mousedown", "1")
+                try:
+                    wait_ticks(fields(), 1)
+                finally:
+                    xdo("mouseup", "1")
             else:
+                if key == "a":
+                    view = "watch"
                 xdo("key", key)
-            view = "desk" if key == "Escape" else "preview"
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline and desk.poll() is None:
                 current = fields()
                 if int(current[0]) > int(before[0]):
                     if current[5:7] != [state, "none"] or current[13] != view:
                         raise RuntimeError(f"Unexpected panel after {key}: {current}")
+                    if view == "watch":
+                        return current
                     if view == "desk":
                         if frame.exists():
                             raise RuntimeError("Escape left a private screen on disk.")
                         if pixels()[:3] != RGB:
                             return
                     else:
-                        with Image.open(frame) as image:
-                            expected = bands(image.convert("RGB"))
-                        if expected[:3] != RGB or expected[3] is None or expected[3][1] != 255:
-                            raise RuntimeError(f"Unexpected BIOS pattern: {expected}")
+                        expected = published_pixels()
                         if pixels() == expected and caption() != previous:
                             return expected
                 time.sleep(0.05)
             raise RuntimeError(f"Missing {state} {view} or stale display after {key}.")
 
-        for action in ("screen", "preview", "refresh"):
+        for action in ("screen", "preview", "refresh", "watch", "shown", "freeze"):
             receipt(action)
         if frame.exists():
             raise RuntimeError("A pipe request captured the guest.")
         original = change_view("running", "v")
+        sample = frame.read_bytes()
         before = fields()
         xdo("key", "p", "q")
-        for action in ("status", "pause", "resume", "shutdown", "screen", "preview", "refresh"):
+        for action in ("status", "pause", "resume", "shutdown", "screen", "preview", "refresh", "watch"):
             receipt(action)
         time.sleep(0.4)
         if fields() != before or pixels() != original:
             raise RuntimeError("Preview changed without a local refresh.")
         if change_view("running", "r") == original:
             raise RuntimeError("Refresh did not show a new BIOS tick.")
+        watching = change_view("running", "a")
+        for action in ("status", "pause", "resume", "shutdown", "watch", "shown " + watching[15], "freeze"):
+            receipt(action)
+        wait_ticks(watching, 3)
+        frozen = change_view("running", "freeze")
+        before = fields()
+        time.sleep(1.0)
+        if fields() != before or pixels() != frozen or published_pixels() != frozen:
+            raise RuntimeError("Freeze left automatic refresh active.")
+        wait_ticks(change_view("running", "a"), 1)
         change_view("running", "Escape")
+        before = fields()
+        time.sleep(0.8)
+        if fields() != before or frame.exists() or pixels()[:3] == RGB:
+            raise RuntimeError("Automatic refresh survived leaving the preview.")
         xdo("key", "p")
         wait_panel(desk, base, "paused")
         paused = change_view("paused", "click")
+        before = fields()
+        xdo("key", "a")
+        click(screen, width * 417 // 1000, height * 846 // 1000)
         receipt("resume")
-        time.sleep(0.3)
+        time.sleep(0.6)
+        if fields() != before or pixels() != paused:
+            raise RuntimeError("A paused guest entered automatic refresh.")
         if change_view("paused", "r") != paused:
             raise RuntimeError("The BIOS clock advanced while paused.")
         change_view("paused", "Escape")
         receipt("resume", True, "paused")
         wait_panel(desk, base, "running")
         receipt("shutdown", True, "running")
+    check_redraw(launcher, base, sample)
 
 
 if __name__ == "__main__":
     exercise(sys.argv[1], Path(sys.argv[2]))
-    print("Verified local preview pixels, explicit refresh, paused display and request isolation.")
+    print("Verified manual and automatic VGA frames, held-click freeze, pause and request isolation.")

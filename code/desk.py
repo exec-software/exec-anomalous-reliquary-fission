@@ -24,6 +24,8 @@ from provider import CaptureError, Refused, launch
 
 
 REVIEW_MS = 30_000
+WATCH_INTERVAL_MS = 250
+WATCH_TIMEOUT_MS = 3_000
 PROPOSALS = ("status", "pause", "resume", "shutdown")
 # Small classifiers can overlook a negation or collapse a sequence. Decline
 # common examples up front. This is a usability check, never authorization.
@@ -73,6 +75,9 @@ class Desk:
         self.preview = preview_dir / "preview.png" if preview_dir is not None else None
         self.captures = 0
         self.captured = "-"
+        self.image_owner = None
+        self.watch_due = None
+        self.watch_until = 0
 
     def subject(self, actor):
         principal = self.operator if actor == "person" else self.agent
@@ -285,22 +290,43 @@ class Desk:
     def hide_screen(self):
         if self.preview is not None:
             self.preview.unlink(missing_ok=True)
+        self.image_owner = None
+        self.watch_due = None
         self.view = "desk"
+
+    def watch_current(self):
+        return (self.state == "running" and self.image_owner == self.subject("person")
+                and self.attended() and self.guest.process.poll() is None)
+
+    def poll_watch(self):
+        if self.view != "watch":
+            return
+        now = now_ms()
+        if now >= self.watch_until or not self.watch_current():
+            self.hide_screen()
+            self.revision += 1
+        elif self.watch_due is not None and now >= self.watch_due:
+            self.watch_due = None
+            self.show_screen()
 
     def show_screen(self):
         # This is the local operator's display, outside assistant dispatch.
         if (self.preview is None or self.review or self.thinking
                 or self.state not in ("running", "paused") or not self.attended()):
             return
-        owner = self.subject("person")
-        expires = now_ms() + REVIEW_MS
+        automatic = self.view == "watch"
+        owner = self.image_owner if automatic else self.subject("person")
+        expires = self.watch_until if automatic else now_ms() + REVIEW_MS
 
         def current(before):
             return (before == self.state and self.guest.process.poll() is None
                     and self.guest.state() == before and self.subject("person") == owner
                     and self.attended() and now_ms() < expires)
 
-        self.revision += 1
+        # Frame numbers advance independently. Keep a held Freeze or Back
+        # click valid across automatic updates to the same guest.
+        if not automatic:
+            self.revision += 1
         self.view = "unavailable"
         staging = self.preview.with_suffix(".tmp")
         try:
@@ -310,26 +336,58 @@ class Desk:
             staging.chmod(0o600)
             staging.replace(self.preview)
             self.captures += 1
-            self.captured = f"Still {self.captures}   /   {time.strftime('%H:%M:%S')}"
-            self.view = "preview"
-        except (CaptureError, Refused, OSError):
-            # A refused screenshot is recoverable. A broken QMP stream is not.
+            self.captured = time.strftime("%H:%M:%S")
+            self.image_owner = owner
+            self.view = "watch" if automatic else "preview"
+            if automatic:
+                self.watch_until = now_ms() + WATCH_TIMEOUT_MS
+        except CaptureError:
+            pass
+        except MonitorError:
+            raise
+        except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+            # Failed planning and refused captures leave a usable desk.
             pass
         finally:
             staging.unlink(missing_ok=True)
-            if self.view != "preview":
+            if self.view == "unavailable":
                 self.preview.unlink(missing_ok=True)
+                self.image_owner = None
+                if automatic:
+                    self.revision += 1
+
+    def screen_input(self, button):
+        if button == b"back":
+            self.hide_screen()
+            self.revision += 1
+        elif self.view == "watch":
+            if now_ms() >= self.watch_until or not self.watch_current():
+                self.hide_screen()
+                self.revision += 1
+            elif button == b"freeze":
+                self.watch_due = None
+                self.view = "preview"
+                self.revision += 1
+            elif button == f"missing {self.captures}".encode():
+                self.hide_screen()
+                self.view = "unavailable"
+                self.revision += 1
+            elif button == f"shown {self.captures}".encode() and self.watch_due is None:
+                # Only the current submitted image can schedule another.
+                self.watch_due = now_ms() + WATCH_INTERVAL_MS
+        elif button == b"refresh":
+            self.show_screen()
+        elif button == b"watch" and self.view == "preview" and self.watch_current():
+            self.view = "watch"
+            self.watch_until = now_ms() + WATCH_TIMEOUT_MS
+            self.revision += 1
 
     def input(self, line):
         revision, _, button = line.partition(b" ")
         if revision != str(self.revision).encode("ascii"):
             return
         if self.view != "desk":
-            if button == b"refresh":
-                self.show_screen()
-            elif button == b"back":
-                self.hide_screen()
-                self.revision += 1
+            self.screen_input(button)
             return
         if button == b"preview":
             self.show_screen()
@@ -419,7 +477,7 @@ class Desk:
         fields = (self.revision, plan["profile"], plan["memory_mib"], plan["cpus"],
                   plan["accelerator"], self.state, review, seconds, notice, channel,
                   self.target, self.generation, "saved" if self.saved else "temporary", self.view,
-                  self.captured if self.view == "preview" else "-")
+                  self.captured if self.image_owner else "-", self.captures)
         return "|".join(map(str, fields))
 
 
@@ -531,7 +589,10 @@ def control(desk, display, path, plan):
         inputs = [ui.fd]
         if caller and not desk.review and select.select([], [sys.stdout], [], 0)[1]:
             inputs.append(caller.fd)
-        ready, _, _ = select.select(inputs, [], [], 0.1)
+        wait = 0.1
+        if desk.watch_due is not None:
+            wait = min(wait, max(0, desk.watch_due - now_ms()) / 1000)
+        ready, _, _ = select.select(inputs, [], [], wait)
         if ui.fd in ready:
             lines = ui.read()
             if lines is None:
@@ -548,6 +609,8 @@ def control(desk, display, path, plan):
                 # A batch is not a sequence of approvals. Refuse the entire
                 # batch as one invalid request, without displaying its text.
                 desk.request(lines[0] if len(lines) == 1 else b"")
+        # A pending Back or Freeze gets priority over the capture timer.
+        desk.poll_watch()
 
 
 def run_desk(commands, scratch, args, executable, media, plan, planner, emit, dark=False, cdrom=None,

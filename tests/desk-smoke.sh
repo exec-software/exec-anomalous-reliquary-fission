@@ -115,34 +115,21 @@ if [[ ${FISSION_TEST_STORAGE:-0} == 1 ]]; then
     python3 -I -B "$root/tests/storage_smoke.py" "$launcher" "$work"
 fi
 
-python3 -I -B - "$launcher" "$image" <<'PY'
+python3 -I -B - "$launcher" "$image" "$root/tests" <<'PY'
 import json
 import select
 import subprocess
 import sys
 import time
 
-launcher, image = sys.argv[1:]
+launcher, image, helpers = sys.argv[1:]
+sys.path.insert(0, helpers)
+from startup_smoke import window as stable_window
+
 desk = subprocess.Popen(
     [launcher, "--json", "desk", image, "--accel", "tcg", "--requests"],
     stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0,
 )
-
-
-def wait_for_window():
-    deadline = time.monotonic() + 120
-    while time.monotonic() < deadline:
-        if desk.poll() is not None:
-            raise SystemExit(f"Fission exited before opening the desk ({desk.returncode})")
-        found = subprocess.run(
-            ["xdotool", "search", "--onlyvisible", "--name", "^Fission$"],
-            stdout=subprocess.PIPE, text=True, timeout=5,
-        )
-        if found.returncode == 0:
-            window, = found.stdout.split()
-            return window
-        time.sleep(0.1)
-    raise SystemExit("Timed out waiting for the Fission window")
 
 
 def receipt(action, expected, report=False):
@@ -186,13 +173,13 @@ def request(window, action, allow, state=None, *, report=True):
 
 
 try:
-    wait_for_window()
+    stable_window(desk)
     # Only the desk may send approval decisions. The request pipe can't vote.
     desk.stdin.write(b"1 allow\n")
     receipt("forged approval", {"event": "denied"})
     # SDL may replace its initial X window on the first surface update.
     # The receipt arrives only after Fission has confirmed that frame.
-    window = wait_for_window()
+    window = stable_window(desk)
     request(window, "pause", True)
     request(window, "status", True, "paused")
     request(window, "resume", False)

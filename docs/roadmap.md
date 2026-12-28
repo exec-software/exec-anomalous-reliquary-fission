@@ -100,6 +100,12 @@
   a GTK console. A ticking BIOS guest verified color, refresh and pause on
   a private X server. The assistant has no screen operation.
 
+- [Auto refresh and Freeze](adr/0021-guest-watch.md) let the local
+  operator watch a running guest. Each new capture waits for the
+  previous image to reach the window. Verified changing VGA pixels,
+  a held click across a frame change and a complete Anomalous session
+  launched through Lambda Reactor.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted

@@ -374,9 +374,18 @@ Terminating the launcher or QEMU can still cause sudden power loss.
 
 Select **View screen** or press **V** to see a still of a running or
 paused guest, even without `--window`. **R** captures another still.
-The number and local capture time show when it changed. Press **Esc**
-or choose **Back** to clear the image and return to the controls.
-Older NIL Display builds omit this feature.
+The number and local capture time show when it changed. Older NIL
+Display builds omit this feature.
+
+While the guest runs, press **A** or choose **Auto refresh** to watch
+boot progress. Press **A** again to **Freeze** the image. The guest keeps
+running. Press **Esc** or choose **Back** to stop watching, clear the image
+and return to the controls. **P** on the controls pauses the guest.
+
+Auto refresh waits for the window to show the previous frame and captures
+at most four frames per second. Use the separate GTK console for interactive
+work. If the display reports suspension or stops confirming frames,
+automatic refresh stops. Reopen the viewer to start again.
 
 The preview sends no input to the guest. Fission keeps the image in the
 private session directory while you view it. The assistant cannot open
