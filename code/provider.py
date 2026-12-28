@@ -22,7 +22,7 @@ from monitor import CommandError, Monitor, MonitorError
 
 
 class Refused(ValueError):
-    """Ny declined a request. No operation was sent to the monitor."""
+    """The host, planner or monitor declined a request."""
 
 
 class CaptureError(MonitorError):
@@ -107,6 +107,25 @@ class Session:
                 output.write(frame)
         except FileExistsError as exc:
             raise Refused("Capture already exists. Choose a new file.") from exc
+
+    def tap_key(self, key, *, guard):
+        """Send one navigation key from the attended desk. QEMU handles release."""
+        codes = {"up": "up", "down": "down", "left": "left", "right": "right",
+                 "esc": "esc", "enter": "ret"}
+        if type(key) is not str or key not in codes or not callable(guard):
+            raise Refused("Choose a guest key from the local display.")
+        try:
+            if self.state() != "running":
+                raise Refused("Guest keys need a running machine.")
+            expected = self.planner("transition", "running", "guest-key")
+            if (expected != {"expected": "running"} or self.state() != "running"
+                    or guard("running") is not True):
+                raise Refused("The displayed guest is no longer current.")
+            self.monitor.execute("send-key", {
+                "keys": [{"type": "qcode", "data": codes[key]}], "hold-time": 50,
+            })
+        except CommandError as exc:
+            raise Refused("QEMU declined the guest key.") from exc
 
     def powerdown(self, *, guard=None):
         """Signal the guest's ACPI power button. Only process exit confirms a stop."""
