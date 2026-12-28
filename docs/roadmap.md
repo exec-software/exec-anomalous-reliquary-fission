@@ -117,6 +117,10 @@
   The BIOS test confirmed that Esc and even a brief focus loss stop typing.
   The previous preview provider retains the six menu buttons.
 
+- [Guest trackpad](adr/0024-guest-trackpad.md) will use NIL Display
+  pointer timing and focus changes to move the guest's existing relative
+  mouse. Left and right clicks require separate local actions.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
