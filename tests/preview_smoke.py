@@ -278,7 +278,8 @@ def exercise(launcher, base):
             key_control(count * 80, "keys", (scan, count))
         key_control(639, "watch", (0x1C, 6))
         before = fields()
-        click(screen, width * 80 // 1000, height * 846 // 1000)
+        # Empty space between Type in guest and Freeze remains read-only.
+        click(screen, width * 278 // 1000, height * 846 // 1000)
         xdo("key", "Up", "Return")
         wait_ticks(before, 2, (0x1C, 6))
         key_control(None, "keys", (0x1C, 6))

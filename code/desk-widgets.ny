@@ -86,7 +86,7 @@ pub fn button(c: canvas, left: i32, top: i32, action: text, title: text, key: te
   label(c, left + 154, top + 28, key, text_ambient, ink)
 end fn
 
-pub fn desk_frame(edge: i32, dark: bool, hover: text) -> canvas
+pub fn desk_chrome(edge: i32, dark: bool, hover: text, shortcuts: bool) -> canvas
   let c = canvas { page: new_scene(1000, 1000), words: vec_new<text>(), hover: hover }
   c.page = fill(c.page, depth_surface, role_field, 0, 0, 1000, 1000)
   stroke(c, 0, 100, 1000, 100, role_line)
@@ -101,6 +101,10 @@ pub fn desk_frame(edge: i32, dark: bool, hover: text) -> canvas
   c.page = ring(c.page, depth_surface, theme_ink, 861, 50, 10, false)
   stroke(c, 861, 40, 861, 60, theme_ink)
   label(c, 878, 37, if dark then "Light" else "Dark" end if, text_label, theme_ink)
-  label(c, 945, 39, "T", text_ambient, role_ink)
+  if shortcuts then label(c, 945, 39, "T", text_ambient, role_ink) end if
   return c
+end fn
+
+pub fn desk_frame(edge: i32, dark: bool, hover: text) -> canvas
+  return desk_chrome(edge, dark, hover, true)
 end fn

@@ -78,6 +78,15 @@ if [[ ${FISSION_TEST_PREVIEW:-0} == 1 ]]; then
     cmp "$work/preview-original.img" "$work/preview.img"
 fi
 
+if [[ ${FISSION_TEST_TYPING:-0} == 1 ]]; then
+    as --32 "$root/tests/typing_guest.s" -o "$work/typing.o"
+    ld -m elf_i386 -Ttext 0x7c00 --oformat binary -o "$work/typing.img" "$work/typing.o"
+    truncate -s 1M "$work/typing.img"
+    cp -- "$work/typing.img" "$work/typing-original.img"
+    python3 -I -B "$root/tests/typing_smoke.py" "$launcher" "$work"
+    cmp "$work/typing-original.img" "$work/typing.img"
+fi
+
 if [[ ${FISSION_TEST_CATALOGUE:-0} == 1 ]]; then
     command -v zenity >/dev/null || { echo 'Missing zenity' >&2; exit 1; }
     python3 -I -B "$root/tests/catalogue_desk_smoke.py" "$launcher" "$image" "$work"

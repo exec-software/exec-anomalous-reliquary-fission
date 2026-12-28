@@ -722,6 +722,10 @@ def control(desk, display, path, plan):
                 raise RuntimeError("The Lambda display closed unexpectedly.")
             for line in lines:
                 desk.input(line)
+            # A burst can keep this descriptor readable for several frames.
+            # Process exits in the batch before servicing a due capture.
+            if desk.view == "typing":
+                desk.poll_watch()
             continue
         if caller and caller.fd in ready:
             lines = caller.read()

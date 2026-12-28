@@ -447,6 +447,31 @@ class DeskTests(unittest.TestCase):
                 self.assertEqual(self.desk.view, "watch")
                 self.assertTrue(self.desk.typing_stopped)
 
+    def test_sustained_typing_services_a_due_capture_between_pipe_reads(self):
+        frame = self.begin_watch()
+        self.arm_typing()
+        revision = self.desk.revision
+        plan = dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg")
+        self.desk.pipe = "closed"
+        ui, buttons = os.pipe()
+        with os.fdopen(ui, "rb") as display, os.fdopen(buttons, "wb", buffering=0) as presses:
+            presses.write(b"ready\n")
+
+            def start():
+                # More than one bounded read. Back closes the viewer before
+                # the loop could service an idle timer after this burst.
+                self.clock += 250
+                presses.write(b"".join(f"{revision} press {n} 2 97 0\n".encode() for n in range(1, 21))
+                              + f"{revision} back\n".encode())
+
+            self.desk.start = start
+            self.desk.guest.process.poll.side_effect = lambda: 0 if self.desk.view == "desk" else None
+            self.desk.guest.process.returncode = 0
+            control(self.desk, Mock(stdout=display), frame.parent.parent / "panel", plan)
+        self.assertEqual(self.sent.count(("a",)), 20)
+        self.assertEqual(self.sent.count("screendump"), 3)
+        self.assertEqual(self.desk.view, "desk")
+
     def test_typing_needs_a_new_frame_and_honors_a_late_done_after_open(self):
         self.begin_watch()
         self.press("typing")
