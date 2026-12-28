@@ -140,6 +140,9 @@
   adds it for Ny and Matrix. Fission still uses the host clock for input
   deadlines and builds with the existing NIL pin at `7666887`.
 
+- [Drag once](adr/0027-guest-drag.md) will let an operator move a guest
+  object from the current cursor position with one completed stroke.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
