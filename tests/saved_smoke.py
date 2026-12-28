@@ -15,6 +15,9 @@ from startup_smoke import before_boot, click, wait_panel, window, xdo
 from test_saved_session import boot_sector, installer
 
 
+STORAGE_FIELD = 12  # Preview state and caption follow the storage mode.
+
+
 @contextmanager
 def graphical(launcher, image, base):
     home = base / "private"
@@ -76,7 +79,7 @@ def exercise(launcher, base):
         xdo("key", "Return")
         panel = wait_panel(desk, base, "running")
         disk = destination / "disk.img"
-        if panel[12] != "saved" or disk.stat().st_size != 4 * 1024**3:
+        if panel[STORAGE_FIELD] != "saved" or disk.stat().st_size != 4 * 1024**3:
             raise RuntimeError("Wrong capacity or storage mode after confirmation.")
         screen = window(desk)
         with disk.open("rb") as stream:
@@ -105,7 +108,7 @@ def exercise(launcher, base):
         if fields[1:3] != ["512", "2"] or fields[8] != "1" or fields[12] != "-":
             raise RuntimeError("Reopening should retain resources and forget console visibility and installer.")
         xdo("key", "v", "s")
-        if wait_panel(desk, base, "running")[-1] != "saved":
+        if wait_panel(desk, base, "running")[STORAGE_FIELD] != "saved":
             raise RuntimeError("Reopen lost the saved disk.")
         screen = window(desk)
         xdo("key", "p")
