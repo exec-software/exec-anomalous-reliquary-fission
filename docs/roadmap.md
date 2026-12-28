@@ -81,6 +81,11 @@
   interpreted builds and booted a test guest with both generations
   of the project driver.
 
+- [Reviewed boot media](adr/0018-reviewed-media.md) keeps each Linux
+  image selection live only while the host holds the file. Check the
+  original file and boot format before copying, publishing a new machine,
+  handing media to QEMU and allowing a paused guest to start.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted

@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from machine import capacity_bytes, create_machine, open_machine
 from media import MAX_DISK_BYTES, open_media
-from test_media import bios_disk, hybrid_disc, qcow_header
+from test_media import bios_disk, change_payload, hybrid_disc, qcow_header
 
 
 GIB = 1024 ** 3
@@ -201,6 +201,18 @@ class MachineTests(unittest.TestCase):
             raise RuntimeError("boot failed")
         with open_machine(self.machine) as disk:
             self.assertEqual(os.pread(disk.fd, 512, 0), bios_disk())
+
+    def test_changed_sources_never_publish_a_disk_or_blank_install_target(self):
+        for data, capacity in ((bios_disk() + bytes(512), 1024), (hybrid_disc(), GIB), (qcow_header(), 1 << 24)):
+            for when in ("review", "initialization"):
+                self.source.write_bytes(data)
+                with self.subTest(size=len(data), when=when), open_media(self.source) as source:
+                    if when == "review":
+                        change_payload(self.source)
+                    with self.assertRaisesRegex(ValueError, "changed"), create_machine(
+                            self.machine, source, capacity, initialize=lambda _: change_payload(self.source)):
+                        self.fail("changed source published a machine")
+                    self.assertEqual(list(self.base.iterdir()), [self.source])
 
     def test_source_change_during_copy_aborts_creation(self):
         write = os.pwrite

@@ -16,7 +16,7 @@ from typing import Iterator
 
 from bundle import (_CREATE, _DIRECTORY, _DISKS, _MARKER, _SNAPSHOT, _capacity, _directory,
                     _file, _private, _publish, descriptor, folder_path)
-from media import QCOW_METADATA_BYTES, Media, _check_drive, _identify, validate_disk
+from media import QCOW_METADATA_BYTES, Media, _check_drive, _identify, check_source, validate_disk
 from storage import admit_disk
 
 
@@ -40,6 +40,7 @@ class Snapshot:
 
 def capacity_bytes(source: Media) -> int:
     """Return virtual disk capacity. An optical source has no writable disk."""
+    check_source(source)
     if source.kind == "iso":
         return 0
     if source.kind == "raw":
@@ -173,15 +174,13 @@ def _copy_disk(source, target):
 def create_machine(destination, source: Media, capacity: int, *, initialize=None) -> Iterator[Machine]:
     """Publish a complete independent clone or blank install disk, then hold it."""
     _capacity(capacity)
-    if (not isinstance(source, Media) or source.persistent
-            or fcntl.fcntl(source.fd, fcntl.F_GETFL) & os.O_ACCMODE != os.O_RDONLY):
-        raise ValueError("Choose a read-only source image.")
+    available = capacity_bytes(source)
     if source.kind == "iso":
         if capacity % 1024**3:
             raise ValueError("Choose a whole number of GiB for an installation disk.")
         kind = "raw"
     else:
-        if capacity != capacity_bytes(source) or source.size > capacity + QCOW_METADATA_BYTES:
+        if capacity != available or source.size > capacity + QCOW_METADATA_BYTES:
             raise ValueError("The requested capacity does not match the source disk.")
         kind = source.kind
 
@@ -262,6 +261,8 @@ def _create_bundle(destination, source, kind, capacity, *, snapshot=False, initi
             if initialize is not None:
                 initialize(Machine(fd, kind, capacity, persistent=True, directory=directory))
             os.fsync(directory)
+            if isinstance(source, Media) and not source.persistent:
+                check_source(source)
             _publish(parent, staging, path.name)
             os.fsync(parent)
         try:
