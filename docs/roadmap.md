@@ -131,8 +131,14 @@
   directions and exact counts. Scrolling over Lambda's theme control
   left it unchanged until a separate click.
 
-- [Live move](adr/0026-live-pointer.md) will let an operator correct a
-  stroke while watching the guest cursor, without pressing a guest button.
+- [Live move](adr/0026-live-pointer.md) lets an operator correct a
+  stroke while watching the guest cursor. A PS/2 guest reported three
+  positions before release and zero button transitions. On Lambda,
+  the cursor moved twice during one stroke and stayed put on release.
+  Testing the viewer exposed a missing native monotonic clock binding.
+  [NIL Compiler #4](https://github.com/exec-software/exec-nilf-compiler/pull/4)
+  adds it for Ny and Matrix. Fission still uses the host clock for input
+  deadlines and builds with the existing NIL pin at `7666887`.
 
 ## Remaining release work
 
@@ -143,6 +149,6 @@
 2. **Install into the direct Lambda guest.** Add verified Fission
    registration to the installed host, which currently accepts Monitor
    and Signal. A general interactive console inside Fission still needs
-   a streaming display path, more keyboard layouts and continuous pointer input.
+   a streaming display path, more keyboard layouts and guest drag and drop.
 3. **Ship on Anomalous.** Replace the Linux development adapter with a native
    provider, sign a Reliquary and verify normal installation and execution.

@@ -14,9 +14,9 @@ Forwarding every motion would queue input behind screen captures.
 Add **Live move** inside the existing trackpad. Keep ordinary strokes,
 clicks and wheel input in the original mode. Require a local click and a
 new confirmed frame before live input. While the primary button is held
-inside the preview, keep only the latest local position. Round the total
-displacement from the start of the stroke, then subtract what was
-already sent. A stationary pointer produces no input. Never send a
+inside the preview, keep only the latest local position. Round both
+positions on the same grid and subtract the starting position and the
+distance already sent. A stationary pointer produces no input. Never send a
 guest button, wheel event or key from this mode.
 
 Spend each confirmed frame at most once on a bounded relative move.
