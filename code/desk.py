@@ -27,6 +27,7 @@ REVIEW_MS = 30_000
 WATCH_INTERVAL_MS = 250
 WATCH_TIMEOUT_MS = 3_000
 KEY_FRAME_MS = 1_000
+AUTOMATIC = ("watch", "keys", "typing")
 PROPOSALS = ("status", "pause", "resume", "shutdown")
 # Small classifiers can overlook a negation or collapse a sequence. Decline
 # common examples up front. This is a usability check, never authorization.
@@ -83,6 +84,8 @@ class Desk:
         self.key_frame = None
         self.keys_after = 0
         self.key_notice = "-"
+        self.key_sequence = 0
+        self.typing_stopped = False
         self.exit_revision = None
 
     def subject(self, actor):
@@ -124,7 +127,9 @@ class Desk:
         # Reinstalling the same build must never reconnect a previous session.
         # Leave any operator power confirmation intact.
         self.withdrawn = True
-        if self.thinking or (self.review and self.review.subject[1] == "agent"):
+        if self.view == "typing":
+            self.stop_typing(failed=True)
+        elif self.thinking or (self.review and self.review.subject[1] == "agent"):
             self.cancel("-")
         else:
             self.revision += 1
@@ -298,6 +303,7 @@ class Desk:
             self.preview.unlink(missing_ok=True)
         self.image_owner = None
         self.key_frame = None
+        self.typing_stopped = False
         self.exit_revision = None
         self.watch_due = None
         self.view = "desk"
@@ -307,7 +313,7 @@ class Desk:
                 and self.attended() and self.guest.process.poll() is None)
 
     def poll_watch(self):
-        if self.view not in ("watch", "keys"):
+        if self.view not in AUTOMATIC:
             return
         now = now_ms()
         if now >= self.watch_until or not self.watch_current():
@@ -323,7 +329,7 @@ class Desk:
                 or self.state not in ("running", "paused") or not self.attended()):
             return
         mode = self.view
-        automatic = mode in ("watch", "keys")
+        automatic = mode in AUTOMATIC
         owner = self.image_owner if automatic else self.subject("person")
         expires = self.watch_until if automatic else now_ms() + REVIEW_MS
 
@@ -374,6 +380,43 @@ class Desk:
         self.exit_revision = self.revision
         self.revision += 1
         self.key_frame = None
+        self.key_sequence = 0
+        self.typing_stopped = False
+
+    def stop_typing(self, *, failed=False):
+        self.change_key_controls()
+        self.typing_stopped = failed
+        self.view = "watch"
+
+    def type_press(self, button):
+        # The display emits one numbered keydown, never a text buffer.
+        # Losing a character must also block a trailing Enter in that batch.
+        match = re.fullmatch(rb"press ([1-9][0-9]{0,17}) ([1-9][0-9]{0,17}) ([1-9][0-9]{0,9}) ([01])", button)
+        if not match or self.key_frame is None:
+            self.stop_typing(failed=True)
+            return
+        revision, number, deadline = self.key_frame
+        if (self.revision != revision or int(match[1]) != self.key_sequence + 1
+                or int(match[2]) != number):
+            self.stop_typing(failed=True)
+            return
+        self.key_sequence += 1
+        owner = self.image_owner
+
+        def current(before):
+            return (before == "running" and self.view == "typing" and self.revision == revision
+                    and self.image_owner == owner and self.watch_current()
+                    and self.preview.is_file() and now_ms() < min(deadline, self.watch_until))
+
+        if not current("running"):
+            self.stop_typing(failed=True)
+            return
+        try:
+            self.guest.type_key(int(match[3]), match[4] == b"1", guard=current)
+        except MonitorError:
+            raise
+        except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+            self.stop_typing(failed=True)
 
     def tap(self, button):
         match = re.fullmatch(rb"tap (up|down|left|right|esc|enter) ([1-9][0-9]*)", button)
@@ -409,21 +452,26 @@ class Desk:
         if button == b"back":
             self.hide_screen()
             self.revision += 1
-        elif self.view in ("watch", "keys"):
+        elif self.view in AUTOMATIC:
             if now_ms() >= self.watch_until or not self.watch_current():
                 self.hide_screen()
                 self.revision += 1
-            elif button == b"keys" and self.view == "watch":
-                self.view = "keys"
+            elif button in (b"keys", b"typing") and self.view == "watch":
+                self.view = button.decode("ascii")
                 self.change_key_controls()
                 self.keys_after = self.captures
                 self.key_notice = "-"
+            elif self.view == "typing" and button in (b"done", b"missed"):
+                self.stop_typing(failed=button == b"missed")
+            elif self.view == "typing" and button.startswith(b"press"):
+                self.type_press(button)
             elif button == b"done" and self.view == "keys":
                 self.change_key_controls()
                 self.view = "watch"
             elif button.startswith(b"tap ") and self.view == "keys":
                 self.tap(button)
             elif button == b"freeze" and self.view == "watch":
+                self.typing_stopped = False
                 self.watch_due = None
                 self.view = "preview"
                 self.revision += 1
@@ -435,7 +483,7 @@ class Desk:
                 # Only the current submitted image can schedule another.
                 if self.watch_due is None:
                     self.watch_due = now_ms() + WATCH_INTERVAL_MS
-                if self.view == "keys" and self.captures > self.keys_after:
+                if self.view in ("keys", "typing") and self.captures > self.keys_after:
                     # Keep the last displayed frame valid while the next
                     # travels to the window. Repaints never extend its life.
                     self.key_frame = (self.revision, self.captures, self.frame_started + KEY_FRAME_MS)
@@ -447,9 +495,12 @@ class Desk:
             self.revision += 1
 
     def input(self, line):
+        if not line and self.view == "typing":
+            self.stop_typing(failed=True)
+            return
         revision, _, button = line.partition(b" ")
         if revision != str(self.revision).encode("ascii"):
-            if (self.view in ("keys", "watch") and button in (b"back", b"done")
+            if (self.view in AUTOMATIC and button in (b"back", b"done", b"missed")
                     and self.exit_revision == self.revision - 1
                     and revision == str(self.exit_revision).encode("ascii")):
                 self.screen_input(button)
@@ -542,8 +593,10 @@ class Desk:
         if self.history_failed:
             channel = "off"
             notice = "History unavailable. Assistant disabled."
-        if self.view == "keys":
+        if self.view in ("keys", "typing"):
             notice = "pending" if self.captures <= self.keys_after else self.key_notice
+        elif self.view == "watch" and self.typing_stopped:
+            notice = "typing-stopped"
         fields = (self.revision, plan["profile"], plan["memory_mib"], plan["cpus"],
                   plan["accelerator"], self.state, review, seconds, notice, channel,
                   self.target, self.generation, "saved" if self.saved else "temporary", self.view,
@@ -669,6 +722,10 @@ def control(desk, display, path, plan):
                 raise RuntimeError("The Lambda display closed unexpectedly.")
             for line in lines:
                 desk.input(line)
+            # A burst can keep this descriptor readable for several frames.
+            # Process exits in the batch before servicing a due capture.
+            if desk.view == "typing":
+                desk.poll_watch()
             continue
         if caller and caller.fd in ready:
             lines = caller.read()

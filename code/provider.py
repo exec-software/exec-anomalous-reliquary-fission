@@ -21,6 +21,24 @@ from media import QCOW_METADATA_BYTES, check_source, qemu_args
 from monitor import CommandError, Monitor, MonitorError
 
 
+# NIL Display's nested provider reports SDL keycodes. The printable keys
+# use the unshifted US layout. Arrows are SDL scancodes with bit 30 set.
+_TYPING_KEYS = {
+    **{ord(c): c for c in "abcdefghijklmnopqrstuvwxyz0123456789"},
+    8: "backspace", 9: "tab", 13: "ret", 32: "spc",
+    ord("`"): "grave_accent", ord("-"): "minus", ord("="): "equal",
+    ord("["): "bracket_left", ord("]"): "bracket_right", ord("\\"): "backslash",
+    ord(";"): "semicolon", ord("'"): "apostrophe", ord(","): "comma",
+    ord("."): "dot", ord("/"): "slash",
+    (1 << 30) | 79: "right", (1 << 30) | 80: "left",
+    (1 << 30) | 81: "down", (1 << 30) | 82: "up",
+}
+
+
+def _key_event(code, down):
+    return {"type": "key", "data": {"key": {"type": "qcode", "data": code}, "down": down}}
+
+
 class Refused(ValueError):
     """The host, planner or monitor declined a request."""
 
@@ -108,24 +126,41 @@ class Session:
         except FileExistsError as exc:
             raise Refused("Capture already exists. Choose a new file.") from exc
 
+    def _check_key(self, operation, guard):
+        if not callable(guard) or self.state() != "running":
+            raise Refused("Guest keys need an attended running machine.")
+        expected = self.planner("transition", "running", operation)
+        if (expected != {"expected": "running"} or self.state() != "running"
+                or guard("running") is not True):
+            raise Refused("The displayed guest is no longer current.")
+
     def tap_key(self, key, *, guard):
         """Send one navigation key from the attended desk. QEMU handles release."""
         codes = {"up": "up", "down": "down", "left": "left", "right": "right",
                  "esc": "esc", "enter": "ret"}
-        if type(key) is not str or key not in codes or not callable(guard):
+        if type(key) is not str or key not in codes:
             raise Refused("Choose a guest key from the local display.")
         try:
-            if self.state() != "running":
-                raise Refused("Guest keys need a running machine.")
-            expected = self.planner("transition", "running", "guest-key")
-            if (expected != {"expected": "running"} or self.state() != "running"
-                    or guard("running") is not True):
-                raise Refused("The displayed guest is no longer current.")
+            self._check_key("guest-key", guard)
             self.monitor.execute("send-key", {
                 "keys": [{"type": "qcode", "data": codes[key]}], "hold-time": 50,
             })
         except CommandError as exc:
             raise Refused("QEMU declined the guest key.") from exc
+
+    def type_key(self, keycode, shift, *, guard):
+        """Pair one key and optional Shift with their releases in one QMP call."""
+        if type(keycode) is not int or keycode not in _TYPING_KEYS or type(shift) is not bool:
+            raise Refused("Unsupported guest typing key.")
+        code = _TYPING_KEYS[keycode]
+        events = [_key_event(code, True), _key_event(code, False)]
+        if shift:
+            events = [_key_event("shift", True), *events, _key_event("shift", False)]
+        try:
+            self._check_key("guest-type", guard)
+            self.monitor.execute("input-send-event", {"events": events})
+        except CommandError as exc:
+            raise Refused("QEMU declined the typed key.") from exc
 
     def powerdown(self, *, guard=None):
         """Signal the guest's ACPI power button. Only process exit confirms a stop."""

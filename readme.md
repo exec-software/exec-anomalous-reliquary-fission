@@ -399,10 +399,29 @@ key to the running guest. Check the menu before clicking. **Enter** can
 confirm changes to a saved disk. Wait for a fresh frame between taps.
 **Sent** means QEMU accepted the key. Check the guest's response on screen.
 
-Your physical keyboard stays with Fission. The on-screen **Esc** button
+In **Guest keys**, your keyboard stays with Fission. The on-screen **Esc** button
 sends Escape to the guest. Pressing **Esc** on your keyboard closes the
 viewer. Choose **Done** or press **K** to return to read-only watching.
-Use the separate GTK console for typing or pointer input.
+
+### Type in the guest
+
+Press **V**, then **A** and click **Type in guest**. Wait for
+**Keyboard connected to guest**. You can now type a command such as
+`help` and press **Enter**. Fission shortcuts like **P** and **Q**
+go to the guest as letters. The button appears only on a display that
+reports keyboard focus.
+
+Press **Esc** or click **Stop typing** to return to read-only watching.
+Switching windows releases the keyboard, even if you switch right back.
+If a key is refused or the screen falls behind, typing stops. Check
+what reached the guest before you click **Type in guest** again. After
+an interruption, a click or **Esc** restores Fission shortcuts.
+
+Fission sends single US-layout key presses with optional Shift, including
+punctuation, arrows, Tab, Backspace and Enter. The guest applies its own
+layout and lock settings. Held-key repeats, Ctrl, Alt, Meta and clipboard
+paste stay out of the guest. Use the separate GTK console for mouse input
+or other keyboard layouts. A guest can display or save what you type.
 
 ### Ask Fission with an offline model
 
