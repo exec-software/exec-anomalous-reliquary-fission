@@ -106,6 +106,10 @@
   a held click across a frame change and a complete Anomalous session
   launched through Lambda Reactor.
 
+- [Guest keys](adr/0022-guest-keys.md) will let the operator navigate
+  a guest menu with six on-screen buttons during Auto refresh. Physical
+  keyboard input stays local to the desk.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
