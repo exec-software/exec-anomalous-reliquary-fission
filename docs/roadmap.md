@@ -111,6 +111,10 @@
   per click. Two on-screen Enter clicks produced two fresh Anomalous
   shell prompts with no separate console. Physical keys stayed local.
 
+- [Focused guest typing](adr/0023-guest-typing.md) will use NIL Display
+  focus transitions and key events for explicit keyboard input. Older
+  providers keep the read-only viewer and six guest menu buttons.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
