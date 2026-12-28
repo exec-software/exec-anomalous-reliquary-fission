@@ -109,6 +109,9 @@ def parse_args():
         ("apply", "publish the exact reviewed change"),
         ("list", "verify the installation and search its Reactor commands"),
         ("open", "open the registered overview for setup"),
+        ("pin", "add this reviewed overview to the Linux applications menu"),
+        ("unpin", "remove this overview shortcut and keep its catalogue"),
+        ("launch", "open the exact overview pinned in the applications menu"),
     ):
         part = controls.add_parser(name, help=description, description=description, allow_abbrev=False)
         part.add_argument("store", type=Path, help="dedicated catalogue directory outside the package")
@@ -118,6 +121,9 @@ def parse_args():
             part.add_argument("--approve", required=True, metavar="DIGEST", help="exact proposal digest from plan")
         if name == "list":
             part.add_argument("--search", default="", metavar="QUERY", help="filter public placement commands")
+        if name == "launch":
+            part.add_argument("--binding", required=True, help="registration identifier from the pinned launcher")
+            part.set_defaults(image=None, assistant=None, requests=False, record=None)
         if name == "open":
             recording_option(part)
             part.add_argument("image", nargs="?", help="optional local image, machine or snapshot")
@@ -484,8 +490,22 @@ def main(args):
             raise Refused("Use bin/fission from a packaged Linux build to manage its cards.")
         from catalogue import catalogue, opening
         prefix = ROOT.parents[1]
-        if args.operation == "open":
-            registration = opening(prefix, args.store)
+        if args.operation in ("pin", "unpin"):
+            from launcher import shortcut
+            path = shortcut(prefix, args.store, remove=args.operation == "unpin")
+            if args.json:
+                emit("launcher", operation=args.operation, path=str(path))
+            elif args.operation == "pin":
+                print("Fission Guest Overview is pinned. Reopen Lambda to refresh Reactor.")
+                print(path)
+            else:
+                print("Removed Fission Guest Overview from the menu. The catalogue is unchanged.")
+        elif args.operation in ("open", "launch"):
+            if args.operation == "launch":
+                from launcher import pinned
+                registration = pinned(prefix, args.store, args.binding)
+            else:
+                registration = opening(prefix, args.store)
             args.mode = "open"
             with tempfile.TemporaryDirectory(prefix="fission-ny-") as scratch:
                 open_graphical(args, None, Path(scratch).resolve(), shutil.which("qemu-system-x86_64"),
@@ -632,10 +652,15 @@ if __name__ == "__main__":
         sys.exit(130)
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"Fission: {exc}", file=sys.stderr)
-        if args.mode == "open" and (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+        from_menu = args.mode == "cards" and args.operation == "launch"
+        if (from_menu or args.mode == "open") and (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
             from chooser import show_error
             try:
-                show_error(str(exc))
+                if from_menu:
+                    show_error(f"{exc}\n\nReview the catalogue and pin the overview again.",
+                               title="Overview unavailable")
+                else:
+                    show_error(str(exc))
             except (RuntimeError, OSError, subprocess.SubprocessError):
                 pass
         sys.exit(1)
