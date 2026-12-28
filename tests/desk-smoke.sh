@@ -96,7 +96,7 @@ if [[ ${FISSION_TEST_POINTER:-0} == 1 ]]; then
     cmp "$work/pointer-original.img" "$work/pointer.img"
 fi
 
-if [[ ${FISSION_TEST_WHEEL:-0} == 1 ]]; then
+if [[ ${FISSION_TEST_WHEEL:-0} == 1 || ${FISSION_TEST_WHEEL:-0} == buttons ]]; then
     as --32 "$root/tests/wheel_guest.s" -o "$work/wheel.o"
     ld -m elf_i386 -Ttext 0x7c00 --oformat binary -o "$work/wheel.img" "$work/wheel.o"
     truncate -s 1M "$work/wheel.img"

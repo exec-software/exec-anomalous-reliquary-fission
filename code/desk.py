@@ -423,7 +423,7 @@ class Desk:
             self.stop_typing(failed=True)
 
     def viewer_gesture(self, button):
-        """Consume one displayed revision for one menu tap, movement or click."""
+        """Consume one displayed revision for one menu tap or trackpad gesture."""
         if self.input_frame is None:
             return
         mode = self.view
@@ -454,7 +454,7 @@ class Desk:
             dispatch, args, notice = self.guest.move_pointer, (dx, dy), "Sent movement"
         else:
             return
-        # One click spends this revision before any potentially slow work.
+        # One gesture spends this revision before any potentially slow work.
         # Disable the row until a subsequent capture reaches the window.
         self.change_input_controls()
         self.input_after = self.captures

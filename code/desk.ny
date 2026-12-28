@@ -246,6 +246,7 @@ end fn
 # Only the local window sees the start point and the intermediate positions.
 struct trackpad
   available: bool
+  wheel: bool
   active: bool
   dragging: bool
   buttons: i32
@@ -384,7 +385,9 @@ fn show_screen(output: i64, p: panel, dark: bool, hover: text, image: i32, can_t
     sized_button(c, 468, 808, 57, if ready then "scroll down" else "" end if, "Down", "", false)
     button(c, 543, 808, "done", "Done", "ESC", true)
     label(c, 43, 945, "Guest " + p.target + "   /   " + caption, text_label, role_ink)
-    label(c, 543, 945, "Drag to move. Use the wheel over the screen to scroll.", text_label, role_ink)
+    let hint = if pad.wheel then "Drag to move. Use the wheel over the screen to scroll." else
+               "Drag to move. Use Up or Down to scroll." end if
+    label(c, 543, 945, hint, text_label, role_ink)
   else if p.view == "watch" and can_type and image > 0 then
     if not pad.available then button(c, 43, 808, "typing", "Type in guest", "", false) end if
     label(c, 43, 945, "Guest " + p.target + "   /   " + caption, text_label, role_ink)
@@ -571,6 +574,7 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
   let can_type = supported and dp_output_field(output, "keyboard_focus").unwrap_or(-1) >= 0
   let pad = trackpad {
     available: can_type and dp_output_field(output, "pointer_timing").unwrap_or(0) == 1,
+    wheel: dp_output_field(output, "pointer_modifiers").unwrap_or(0) == 1,
     active: false, dragging: false, buttons: 0, start_x: 0, start_y: 0, x: 0, y: 0
   }
   let mut armed = false
@@ -698,7 +702,7 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
             pressed = ""
             pad.dragging = false
             dirty = true
-          else if pad.active and pad.buttons == 0 then
+          else if pad.active and pad.wheel and pad.buttons == 0 then
             let x = dp_event_field(handle, "x_thousandths").unwrap_or(-1) as i32
             let y = dp_event_field(handle, "y_thousandths").unwrap_or(-1) as i32
             if hit(p, edge, x, y, can_view, image, can_type, pad) == "move" then
@@ -736,7 +740,7 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
               block_shortcuts = false
               pressed = target
               if pad_target(target) then
-                if not fresh_pointer(output, handle) then
+                if pad.buttons != 1 or not fresh_pointer(output, handle) then
                   pressed = ""
                 else if target == "move" then
                   pad.start_x = x

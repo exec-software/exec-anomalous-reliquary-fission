@@ -95,6 +95,17 @@ def exercise(launcher, base):
                 xdo("click", "4", "sleep", ".15")
             finally:
                 xdo("keyup", modifier)
+            # Also exercise quick releases without waiting between events.
+            xdo("keydown", "--delay", "0", modifier, "click", "--delay", "0", "5",
+                "keyup", "--delay", "0", modifier)
+        wait("trackpad", initial, "-")
+        xdo("mousedown", "3")
+        try:
+            button(431)
+            button(496)
+        finally:
+            xdo("mouseup", "3")
+        move()
         xdo("mousedown", "1")
         try:
             xdo("click", "4", "click", "5")
@@ -102,19 +113,21 @@ def exercise(launcher, base):
             xdo("mouseup", "1")
         wait("trackpad", initial, "-")
 
+        buttons_only = os.environ.get("FISSION_TEST_WHEEL") == "buttons"
+        turns = 0 if buttons_only else 1
         xdo("click", "4")
-        wait("trackpad", (1, 0, 15), "Sent scroll up")
+        wait("trackpad", (turns, 0, 16 - turns), "-" if buttons_only else "Sent scroll up")
         xdo("click", "5")
-        wait("trackpad", (1, 1, 16), "Sent scroll down")
+        wait("trackpad", (turns, turns, 16), "-" if buttons_only else "Sent scroll down")
         button(431)
-        wait("trackpad", (2, 1, 15), "Sent scroll up")
+        wait("trackpad", (turns + 1, turns, 15), "Sent scroll up")
         button(496)
-        wait("trackpad", (2, 2, 16), "Sent scroll down")
+        wait("trackpad", (turns + 1, turns + 1, 16), "Sent scroll down")
 
         # No queue across frames. A burst on a single revision sends once.
         move()
         xdo("click", "--repeat", "6", "--delay", "0", "5")
-        final = (2, 3, 17)
+        final = (1, 1, 16) if buttons_only else (2, 3, 17)
         wait("trackpad", final, "Sent scroll down")
         xdo("windowfocus", "0", "windowfocus", screen, "click", "4")
         wait("watch", final)
@@ -131,4 +144,7 @@ def exercise(launcher, base):
 
 if __name__ == "__main__":
     exercise(sys.argv[1], Path(sys.argv[2]))
-    print("Verified IntelliMouse wheel steps, visible selection, repeats, cancellation and focus loss.")
+    if os.environ.get("FISSION_TEST_WHEEL") == "buttons":
+        print("Verified scroll buttons and refusal of physical wheel input on the older display.")
+    else:
+        print("Verified IntelliMouse wheel steps, visible selection, repeats, cancellation and focus loss.")

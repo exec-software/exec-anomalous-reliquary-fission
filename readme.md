@@ -434,10 +434,21 @@ below the screen. Tapping the image itself has no effect. After each
 action, wait for a new frame. The guest controls acceleration and may
 ignore input while starting up.
 
+To scroll, place the guest cursor over a list or document. Turn the wheel
+over the preview or choose **Up** or **Down** beside **Scroll one step**.
+Each action sends one notch. Wait for the next frame before scrolling
+again. A fast burst can lose steps. A wheel turn during a drag or click
+cancels both actions. If the hint says **Use Up or Down to scroll**,
+your display supports only the on-screen controls for scrolling.
+
+**Sent scroll** means QEMU accepted the input. The guest needs a
+wheel-capable mouse driver and an application that responds to it.
+The tested Lambda desktop did not scroll its dashboard.
+
 Press **Esc** or choose **Done** to return to read-only watching.
 Switching windows also ends trackpad mode. Older display providers
 omit this control. Use the separate GTK console for continuous pointer
-movement, scrolling, drag and drop or other keyboard layouts.
+movement, drag and drop or other keyboard layouts.
 
 ### Ask Fission with an offline model
 
