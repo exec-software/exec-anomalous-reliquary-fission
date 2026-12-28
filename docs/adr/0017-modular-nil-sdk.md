@@ -19,6 +19,13 @@ explicit `NIL_SDK` without falling back to another version. Leave the
 source repositories and their commit selections under the control of
 the framework.
 
+The current project driver bundles the VM executable by default. Older
+drivers with the same version string emit loose bytecode and reject
+`--no-bundle`. Request that switch when the driver advertises it. Check
+the reported artifact before copying it under the build lock, so an old
+`fission.nil` beside a newly built executable can never supply guest rules.
+Keep the strict-bounds interpreter and private copy for each session.
+
 Use the same SDK for the planner, workers and desktop. An explicit
 `NIL_DISPLAY_RUNTIME` can still select a separate display build. Prefer
 the current `exec-nilf-display` sibling and accept the previous directory

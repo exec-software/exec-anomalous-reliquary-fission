@@ -46,19 +46,29 @@ def has_kvm():
 def build_planner(sdk, scratch):
     if not planner_sdk(sdk):
         raise Refused("Set NIL_SDK to the installed SDK directory with nilbuild, nilcompiler, nilinterpreter and nilstd.")
+    # Both generations report 1.0.0. Only newer drivers bundle by default
+    # and expose the switch to retain the separate, strict-bounds VM route.
+    driver = sdk / "nilbuild"
+    options = subprocess.run([driver, "--help"], cwd=ROOT, stdin=subprocess.DEVNULL,
+                             capture_output=True, check=True, timeout=10).stdout.split()
+    mode = ["--no-bundle"] if b"--no-bundle" in options else []
     # nilbuild refuses a concurrent writer. Serialize only the build, so
     # separate guest sessions in this checkout can still run in parallel.
     with (ROOT / "nil.project.nildata").open("rb") as manifest:
         fcntl.flock(manifest, fcntl.LOCK_EX)
         build = subprocess.run(
-            [sdk / "nilbuild", "build", "--project", "nil.project.nildata", "--sdk", sdk],
+            [driver, "build", *mode, "--project", "nil.project.nildata", "--sdk", sdk],
             stdin=subprocess.DEVNULL, capture_output=True, cwd=ROOT, timeout=90,
         )
         if build.returncode:
             raise RuntimeError((build.stderr or build.stdout).decode(errors="replace")[-2048:])
-        # The checked rules for a live session must survive a concurrent rebuild.
+        # A checkout may contain both an executable and bytecode from a
+        # previous SDK. Copy only the artifact reported by this invocation.
+        output = ROOT / ".execute/djinn-void/build/fission.nil"
+        if build.stdout.rstrip(b"\r\n") != os.fsencode(output) or not output.is_file():
+            raise Refused("nilbuild did not produce the requested Fission bytecode.")
         artifact = Path(scratch) / "fission.nil"
-        shutil.copyfile(ROOT / ".execute/djinn-void/build/fission.nil", artifact)
+        shutil.copyfile(output, artifact)
 
     return planner_command([sdk / "nilinterpreter", "--no-ai", "--strict-bounds", artifact, "--"])
 

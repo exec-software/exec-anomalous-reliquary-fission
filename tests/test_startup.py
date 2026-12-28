@@ -25,6 +25,41 @@ from provider import Refused
 from startup import Choice, desktop_commands, image_label, parse_setup, review_machine
 
 
+class PlannerTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        (self.root / "nil.project.nildata").touch()
+        self.bytecode = self.root / ".execute/djinn-void/build/fission.nil"
+        self.bytecode.parent.mkdir(parents=True)
+        self.bytecode.write_bytes(b"checked planner")
+        self.sdk = self.root / "sdk"
+        (self.sdk / "nilstd").mkdir(parents=True)
+        (self.sdk / "nilstd/prelude.ny").touch()
+        for tool in ("nilbuild", "nilcompiler", "nilinterpreter"):
+            (self.sdk / tool).touch(mode=0o700)
+
+    def build(self, advertised, output):
+        replies = [subprocess.CompletedProcess([], 0, data) for data in (advertised, os.fsencode(output) + b"\n")]
+        with patch.object(host, "ROOT", self.root), patch("subprocess.run", side_effect=replies) as run, \
+             patch.object(host, "planner_command") as planner:
+            host.build_planner(self.sdk, self.root)
+        planner.assert_called_once_with([self.sdk / "nilinterpreter", "--no-ai", "--strict-bounds",
+                                         self.root / "fission.nil", "--"])
+        self.assertEqual((self.root / "fission.nil").read_bytes(), self.bytecode.read_bytes())
+        return run.call_args.args[0]
+
+    def test_request_loose_bytecode_only_when_supported(self):
+        self.assertIn("--no-bundle", self.build(b"  --no-bundle   Emit loose NIL", self.bytecode))
+        self.assertNotIn("--no-bundle", self.build(b"  --target vm", self.bytecode))
+
+    def test_bundle_cannot_reuse_stale_bytecode(self):
+        with self.assertRaisesRegex(Refused, "requested Fission bytecode"):
+            self.build(b"--no-bundle", self.bytecode.with_suffix(""))
+        self.assertFalse((self.root / "fission.nil").exists())
+
+
 class SettingsTests(unittest.TestCase):
     def test_exact_single_response(self):
         self.assertEqual(parse_setup(b"start 64 1 tcg 0 1 temporary 8\n"),
