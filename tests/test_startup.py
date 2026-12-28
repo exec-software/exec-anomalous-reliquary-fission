@@ -22,7 +22,7 @@ loader.exec_module(host)
 from machine import Snapshot, create_machine, create_snapshot, open_machine, open_snapshot
 from media import open_media
 from provider import Refused
-from startup import Choice, desktop_commands, image_label, parse_setup, review_machine
+from startup import Choice, desktop_commands, display_command, image_label, parse_setup, review_machine
 
 
 class PlannerTests(unittest.TestCase):
@@ -150,6 +150,22 @@ class SettingsTests(unittest.TestCase):
                 run.return_value = subprocess.CompletedProcess([], 0, reply)
                 with self.subTest(reply=reply), self.assertRaisesRegex(Refused, "does not match"):
                     review_machine(["desk"], Path(base), "file", media, plan, False, False)
+
+    def test_desktop_keeps_the_selected_sdk_and_explicit_display_override(self):
+        with tempfile.TemporaryDirectory() as base, patch("startup.build_admission"), \
+             patch.dict(os.environ, NIL_SDK="/changed", NIL_DISPLAY_RUNTIME="/custom"), \
+             patch("startup.subprocess.run") as run:
+            desktop_commands(ROOT, Path("/selected"), Path(base), None)
+            env = run.call_args.kwargs["env"]
+            self.assertEqual(env["NIL_SDK"], "/selected")
+            self.assertEqual(env["NIL_DISPLAY_RUNTIME"], "/custom")
+
+    def test_history_window_discovers_the_sdk_without_a_planner(self):
+        with tempfile.TemporaryDirectory() as base, patch("startup.subprocess.run") as run, \
+             patch("startup.sdk_path", return_value=Path("/installed")) as discover:
+            display_command(ROOT, Path(base), None)
+            discover.assert_called_once_with(ROOT)
+            self.assertEqual(run.call_args.kwargs["env"]["NIL_SDK"], "/installed")
 
     def test_missing_prebuilt_worker_cannot_select_development_tools(self):
         with tempfile.TemporaryDirectory() as base, patch("startup.build_admission") as build:

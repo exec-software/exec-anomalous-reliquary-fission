@@ -14,6 +14,7 @@ from bundle import folder_path
 from machine import Snapshot
 from provider import Refused
 from storage import StorageError, enclosing_folder, folder_usage
+from toolchain import sdk_path
 
 
 def desktop_commands(root, sdk, scratch, runtime):
@@ -23,15 +24,21 @@ def desktop_commands(root, sdk, scratch, runtime):
         worker = [runtime / "approval.native", root / "code/fission.nildata"]
         if not worker[0].is_file() or not os.access(worker[0], os.X_OK):
             raise Refused("Incomplete Fission installation. Check approval.native.")
-    return display_command(root, scratch, runtime), worker
+    return display_command(root, scratch, runtime, sdk=sdk), worker
 
 
-def display_command(root, scratch, runtime):
+def display_command(root, scratch, runtime, *, sdk=None):
     declaration = root / "code/fission.nildata"
     if runtime is None:
         bundle = scratch / "display"
+        # A standalone history window has no planner to select the SDK.
+        # An active desk keeps the generation selected before building.
+        selected = sdk if sdk is not None else sdk_path(root)
+        env = os.environ.copy()
+        if selected is not None:
+            env["NIL_SDK"] = str(selected)
         subprocess.run(["bash", root / "code/desk-build.sh", bundle, "--launch"],
-                       check=True, timeout=120, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+                       env=env, check=True, timeout=120, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
         binary = bundle / "desk.native"
         command = [binary] if binary.is_file() else [bundle / "desk", "--memory-mode=safe", "--"]
     else:
