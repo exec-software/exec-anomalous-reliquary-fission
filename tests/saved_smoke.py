@@ -41,17 +41,21 @@ def graphical(launcher, image, base):
         process.stdout.close()
 
 
-def focus_save():
-    deadline = time.monotonic() + 12
+def focus_dialog(title):
+    # The previous dialog can disappear during XGetProperty. Repeat only
+    # discovery and focus, never a keypress that could confirm a choice.
+    deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         try:
-            dialog = xdo("search", "--onlyvisible", "--name", "Save a new machine")
-            time.sleep(0.45)
+            dialog = xdo("search", "--onlyvisible", "--name", title)
+            time.sleep(0.5)
+            if not dialog.isdigit() or xdo("search", "--onlyvisible", "--name", title) != dialog:
+                continue
             xdo("windowfocus", dialog)
             return
         except subprocess.CalledProcessError:
             time.sleep(0.1)
-    raise RuntimeError("Expected the Zenity save dialog.")
+    raise RuntimeError(f"Expected a visible Zenity dialog matching {title!r}.")
 
 
 def exercise(launcher, base):
@@ -64,7 +68,7 @@ def exercise(launcher, base):
         xdo("key", "k", "bracketleft", "v", "c", "d")
         before_boot(desk, base)
         click(screen, 810, 652)
-        focus_save()
+        focus_dialog("Save a new machine")
         xdo("key", "Escape")
         window(desk)
         snapshot, = base.glob("fission-ny-*/setup")
@@ -72,7 +76,7 @@ def exercise(launcher, base):
             raise RuntimeError("Cancelling the save lost settings or published a machine.")
         before_boot(desk, base)
         xdo("key", "s")
-        focus_save()
+        focus_dialog("Save a new machine")
         xdo("key", "ctrl+a")
         xdo("type", "--delay", "20", "Lab Guest")
         time.sleep(0.35)

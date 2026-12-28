@@ -9,7 +9,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from saved_smoke import graphical
+from saved_smoke import focus_dialog, graphical
 from startup_smoke import before_boot, window, xdo
 from test_saved_session import boot_sector
 
@@ -50,12 +50,8 @@ def exercise(launcher, base):
         xdo("key", "m", "c", "d")
         review(desk, base, machine, 512, 2, "Defaults saved")
         xdo("key", "m", "o")
-        dialog = subprocess.check_output(
-            ["xdotool", "search", "--sync", "--onlyvisible", "--name", "Choose an image for setup"],
-            text=True, timeout=20,
-        ).strip()
-        time.sleep(0.5)
-        xdo("windowfocus", dialog, "key", "Escape")
+        focus_dialog("Choose an image for setup")
+        xdo("key", "Escape")
         review(desk, base, machine, 1024, 2, "apply once")
         xdo("key", "Escape")
 

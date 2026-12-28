@@ -9,7 +9,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from saved_smoke import graphical
+from saved_smoke import focus_dialog, graphical
 from startup_smoke import before_boot, click, window, xdo
 from test_saved_session import boot_sector
 
@@ -27,11 +27,7 @@ def setup(desk, base, selected, storage, notice=None):
 
 
 def save_dialog(title, destination=None):
-    dialog = subprocess.check_output(
-        ["xdotool", "search", "--sync", "--onlyvisible", "--name", title], text=True, timeout=15,
-    ).strip()
-    time.sleep(0.5)
-    xdo("windowfocus", dialog)
+    focus_dialog(title)
     if destination is None:
         xdo("key", "Escape")
         return
