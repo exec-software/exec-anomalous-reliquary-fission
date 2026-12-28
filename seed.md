@@ -226,8 +226,10 @@ The tested development revisions are
 [Dimension 62e8453](https://github.com/exec-software/exec-anomalous-dimension/tree/62e8453fe9e7b731ad8f5d57ce3574ed3cc2a566)
 from `sdk/dimension-v1-rc.1`,
 [Lambda c6ee778](https://github.com/exec-software/exec-lambda/tree/c6ee7786690390bcf22a93077cc0bc7623dc1ece),
-and [NIL Display 7c5b0bc](https://github.com/exec-software/exec-nilf-display/tree/7c5b0bcae1891b5fab28e70c51dfe189b3c06f58)
-from `codex/display-keyboard-focus`. The earlier
+and [NIL Display 46c99cd](https://github.com/exec-software/exec-nilf-display/tree/46c99cdab3cb64302174c58bb437f0d875650fc3)
+from `codex/display-pointer-timing`. The focus-aware
+[7c5b0bc](https://github.com/exec-software/exec-nilf-display/tree/7c5b0bcae1891b5fab28e70c51dfe189b3c06f58)
+supports typing without the trackpad. The earlier
 [4e7f26a](https://github.com/exec-software/exec-nilf-display/tree/4e7f26a31a4de52af75fd027fc7328cadc02d2ec)
 provides **View screen** and **Guest keys** without typing. Older providers such as
 [1697ff2](https://github.com/exec-software/exec-nilf-display/tree/1697ff2e53ab53af219cad5fe81273b45546e3e0)
@@ -388,6 +390,7 @@ FISSION_TEST_SETUP=1 FISSION_TEST_SAVED=1 tests/desk-smoke.sh
 FISSION_TEST_MEDIA=1 tests/desk-smoke.sh
 FISSION_TEST_PREVIEW=1 tests/desk-smoke.sh
 FISSION_TEST_TYPING=1 tests/desk-smoke.sh
+FISSION_TEST_POINTER=1 tests/desk-smoke.sh
 # Or use a trusted offline image in place of the fixture.
 tests/desk-smoke.sh /path/to/an/offline.img
 ```
@@ -447,6 +450,22 @@ queue only. The host independently checks the last confirmed capture's
 one-second deadline at dispatch and the sequence within the active
 revision. No key data goes into the panel, assistant history or receipts.
 See [ADR 0023](docs/adr/0023-guest-typing.md).
+
+The [trackpad test](tests/pointer_smoke.py) uses the same Pillow setup.
+The [PS/2 guest](tests/pointer_guest.s) draws coordinates and button
+transitions into the VGA image. The test reads the rendered window,
+including a stroke across automatic frames, rapid movement, a resize
+and immediate loss and regain of focus. The nested provider reports
+`pointer_timing`. The window cancels gestures with a missing event age
+or an SDL queue age of at least 500 ms.
+
+With the emulated PS/2 mouse, a press and release in a single QEMU
+input command produced no edges. Send two commands without a delay.
+A 1,000-count relative move delivered only 635 counts in our fixture.
+The provider caps each axis at 500. The window scales both axes by
+the same factor, using 500 counts for the longest window dimension.
+This bounds any one stroke to 457 horizontally and 322 vertically.
+See [ADR 0024](docs/adr/0024-guest-trackpad.md).
 
 The host passes one 0700 directory descriptor to the running desk. The
 provider accepts only a private `preview.png` up to 16 MiB, 8192 pixels on

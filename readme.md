@@ -388,7 +388,7 @@ automatic refresh stops. Reopen the viewer to start again.
 
 The viewer starts read-only. Fission keeps the image in the private
 session directory while you view it. The assistant cannot open the viewer,
-read the image or send guest keys. The request pipe declines proposals
+read the image or send guest keys or mouse events. The request pipe declines proposals
 while the viewer is open. Finish or dismiss a pending review before viewing.
 
 ### Navigate a guest menu
@@ -420,8 +420,24 @@ an interruption, a click or **Esc** restores Fission shortcuts.
 Fission sends single US-layout key presses with optional Shift, including
 punctuation, arrows, Tab, Backspace and Enter. The guest applies its own
 layout and lock settings. Held-key repeats, Ctrl, Alt, Meta and clipboard
-paste stay out of the guest. Use the separate GTK console for mouse input
-or other keyboard layouts. A guest can display or save what you type.
+paste stay out of the guest. A guest can display or save what you type.
+
+### Use the guest mouse
+
+During **Auto refresh**, choose **Trackpad**. Wait for **Ready**. Drag
+anywhere inside the screen and release to move the guest cursor. The
+line shows the direction and length of your stroke. You can use several
+strokes to reach a distant control.
+
+Check the cursor in the guest, then choose **Left click** or **Right click**
+below the screen. Tapping the image itself has no effect. After each
+action, wait for a new frame. The guest controls acceleration and may
+ignore input while starting up.
+
+Press **Esc** or choose **Done** to return to read-only watching.
+Switching windows also ends trackpad mode. Older display providers
+omit this control. Use the separate GTK console for continuous pointer
+movement, scrolling, drag and drop or other keyboard layouts.
 
 ### Ask Fission with an offline model
 

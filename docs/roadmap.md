@@ -117,6 +117,12 @@
   The BIOS test confirmed that Esc and even a brief focus loss stop typing.
   The previous preview provider retains the six menu buttons.
 
+- [Guest trackpad](adr/0024-guest-trackpad.md) uses timing from
+  [NIL Display #12](https://github.com/exec-software/exec-nilf-display/pull/12)
+  to move the existing PS/2 mouse. A BIOS fixture counted individual
+  button transitions. Two strokes and a left click switched the Lambda
+  guest to its dark theme without a separate console.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
@@ -126,6 +132,6 @@
 2. **Install into the direct Lambda guest.** Add verified Fission
    registration to the installed host, which currently accepts Monitor
    and Signal. A general interactive console inside Fission still needs
-   a streaming display path, more keyboard layouts and pointer routing.
+   a streaming display path, more keyboard layouts and continuous pointer input.
 3. **Ship on Anomalous.** Replace the Linux development adapter with a native
    provider, sign a Reliquary and verify normal installation and execution.
