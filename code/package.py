@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "code"))
 from admission import build_native_admission
 from catalogue import COMMANDS, HOST_FILES, LINK, PACKAGE
 from resources import build_preferences
+from toolchain import has_tools, planner_sdk
 
 
 def copy(source, destination, mode=0o644):
@@ -71,8 +72,8 @@ def build(prefix, work, sdk):
     build_native_admission(ROOT, sdk, runtime / "approval.native")
     build_catalogue(source, work, sdk, runtime / "catalogue.native")
     display = work / "display"
-    subprocess.run(["bash", ROOT / "code/desk-build.sh", display, "--launch"],
-                   check=True, timeout=180, stdin=subprocess.DEVNULL)
+    subprocess.run(["bash", ROOT / "code/desk-build.sh", display, "--package"],
+                   env=dict(os.environ, NIL_SDK=str(sdk)), check=True, timeout=180, stdin=subprocess.DEVNULL)
     if not (display / "desk.native").is_file():
         raise RuntimeError("The display SDK needs native assembly and linking support.")
     for name in ("desk.native", "linux-nested.so"):
@@ -104,11 +105,11 @@ def build(prefix, work, sdk):
     for name, variable, sibling, file in (
         ("Dimension", "DIMENSION_ROOT", "exec-anomalous-dimension", "license"),
         ("Lambda", "LAMBDA_ROOT", "exec-lambda", "LICENSE"),
-        ("Display", "NIL_DISPLAY_ROOT", "exec-nil-framework-display", "LICENSE"),
-        ("Runtime", "NIL_DISPLAY_RUNTIME", "exec-nil-framework-display-runtime", "LICENSE"),
     ):
         checkout = Path(os.environ.get(variable) or ROOT.parent / sibling)
         copy(checkout / file, licenses / name)
+    for name in ("Display", "Runtime"):
+        copy(display / name, licenses / name)
 
 
 def check(prefix, work):
@@ -222,6 +223,8 @@ def main():
     if not os.getenv("NIL_SDK"):
         parser.error("Set NIL_SDK to the flat Linux SDK with native tools.")
     sdk = Path(os.environ["NIL_SDK"]).resolve()
+    if not planner_sdk(sdk) or not has_tools(sdk, "nilassembler", "nillinker"):
+        parser.error("Set NIL_SDK to an installed NIL SDK with native tools. A source checkout cannot be used directly.")
     destination = args.prefix.absolute()
     if os.path.lexists(destination):
         parser.error("Choose a new output directory.")

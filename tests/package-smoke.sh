@@ -19,6 +19,12 @@ grep -q 'Choose a new output directory' "$work/retry.log"
 desktop-file-validate "$prefix/share/applications/org.anomalous.fission.desktop"
 test -x "$prefix/Fission"
 test -s "$prefix/share/icons/hicolor/scalable/apps/org.anomalous.fission.svg"
+licenses="$prefix/share/licenses/fission"
+cmp "$NIL_SDK/LICENSE" "$licenses/NIL"
+cmp "${NIL_DISPLAY_RUNTIME:-$NIL_SDK}/LICENSE" "$licenses/Runtime"
+if [[ -n ${NIL_DISPLAY_ROOT:-} ]]; then
+    cmp "$NIL_DISPLAY_ROOT/LICENSE" "$licenses/Display"
+fi
 unset NIL_SDK NIL_STDLIB_PATH LAMBDA_ROOT DIMENSION_ROOT NIL_DISPLAY_ROOT NIL_DISPLAY_RUNTIME
 export FISSION_LAUNCHER="$prefix/bin/fission"
 export HOME="$work/home" XDG_CACHE_HOME="$work/cache" XDG_CONFIG_HOME="$work/config"

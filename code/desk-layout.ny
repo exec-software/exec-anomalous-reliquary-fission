@@ -26,8 +26,8 @@ end fn
 # Lambda searches card metadata. Dimension also searches the verbs and
 # headless modules, so its results are intentionally broader.
 fn catalogue_matches(pack: lambda_package) -> bool
-  let status = atom_named(pack.catalogue, pack.names, "org.anomalous.fission.status")
-  let controls = atom_named(pack.catalogue, pack.names, "org.anomalous.fission.lifecycle")
+  let status = lambda.host.catalogue::atom_named(pack.catalogue, pack.names, "org.anomalous.fission.status")
+  let controls = lambda.host.catalogue::atom_named(pack.catalogue, pack.names, "org.anomalous.fission.lifecycle")
   if status == not_found or controls == not_found then return false end if
   for query in ["", "Fission", "vm"]
     if vec_length(search(pack.catalogue, pack.names, query)) != 2 then return false end if
