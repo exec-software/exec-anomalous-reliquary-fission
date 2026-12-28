@@ -90,7 +90,7 @@ pub fn desk_frame(edge: i32, dark: bool, hover: text) -> canvas
   let c = canvas { page: new_scene(1000, 1000), words: vec_new<text>(), hover: hover }
   c.page = fill(c.page, depth_surface, role_field, 0, 0, 1000, 1000)
   stroke(c, 0, 100, 1000, 100, role_line)
-  stroke(c, edge, 100, edge, 914, role_line)
+  if edge > 0 then stroke(c, edge, 100, edge, 914, role_line) end if
   stroke(c, 0, 914, 1000, 914, role_line)
   c.page = fill(c.page, depth_surface, role_display, 43, 31, 5, 37)
   c.page = fill(c.page, depth_surface, role_display, 51, 31, 15, 7)

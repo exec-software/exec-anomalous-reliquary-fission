@@ -94,6 +94,12 @@
   QEMU unstarted. The application watcher refused the old menu token
   after removal, and reinstalling identical bytes required a fresh pin.
 
+- [Guest screen preview](adr/0020-guest-preview.md) uses NIL Display's
+  optional host image slot to show an operator-requested still. The
+  packaged Lambda window displayed the Anomalous bootstrap shell without
+  a GTK console. A ticking BIOS guest verified color, refresh and pause on
+  a private X server. The assistant has no screen operation.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
@@ -102,8 +108,7 @@
    before accepting requests from a connected assistant service.
 2. **Install into the direct Lambda guest.** Add verified Fission
    registration to the installed host, which currently accepts Monitor
-   and Signal. Host the
-   guest console inside the application once the display provider
-   supports foreign content.
+   and Signal. A live, interactive console inside Fission still needs
+   a streaming display path and explicit keyboard and pointer routing.
 3. **Ship on Anomalous.** Replace the Linux development adapter with a native
    provider, sign a Reliquary and verify normal installation and execution.

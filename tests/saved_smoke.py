@@ -15,6 +15,9 @@ from startup_smoke import before_boot, click, wait_panel, window, xdo
 from test_saved_session import boot_sector, installer
 
 
+STORAGE_FIELD = 12  # Preview state and caption follow the storage mode.
+
+
 @contextmanager
 def graphical(launcher, image, base):
     home = base / "private"
@@ -38,17 +41,21 @@ def graphical(launcher, image, base):
         process.stdout.close()
 
 
-def focus_save():
-    deadline = time.monotonic() + 12
+def focus_dialog(title):
+    # The previous dialog can disappear during XGetProperty. Repeat only
+    # discovery and focus, never a keypress that could confirm a choice.
+    deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         try:
-            dialog = xdo("search", "--onlyvisible", "--name", "Save a new machine")
-            time.sleep(0.45)
+            dialog = xdo("search", "--onlyvisible", "--name", title)
+            time.sleep(0.5)
+            if not dialog.isdigit() or xdo("search", "--onlyvisible", "--name", title) != dialog:
+                continue
             xdo("windowfocus", dialog)
             return
         except subprocess.CalledProcessError:
             time.sleep(0.1)
-    raise RuntimeError("Expected the Zenity save dialog.")
+    raise RuntimeError(f"Expected a visible Zenity dialog matching {title!r}.")
 
 
 def exercise(launcher, base):
@@ -61,7 +68,7 @@ def exercise(launcher, base):
         xdo("key", "k", "bracketleft", "v", "c", "d")
         before_boot(desk, base)
         click(screen, 810, 652)
-        focus_save()
+        focus_dialog("Save a new machine")
         xdo("key", "Escape")
         window(desk)
         snapshot, = base.glob("fission-ny-*/setup")
@@ -69,14 +76,14 @@ def exercise(launcher, base):
             raise RuntimeError("Cancelling the save lost settings or published a machine.")
         before_boot(desk, base)
         xdo("key", "s")
-        focus_save()
+        focus_dialog("Save a new machine")
         xdo("key", "ctrl+a")
         xdo("type", "--delay", "20", "Lab Guest")
         time.sleep(0.35)
         xdo("key", "Return")
         panel = wait_panel(desk, base, "running")
         disk = destination / "disk.img"
-        if panel[-1] != "saved" or disk.stat().st_size != 4 * 1024**3:
+        if panel[STORAGE_FIELD] != "saved" or disk.stat().st_size != 4 * 1024**3:
             raise RuntimeError("Wrong capacity or storage mode after confirmation.")
         screen = window(desk)
         with disk.open("rb") as stream:
@@ -105,7 +112,7 @@ def exercise(launcher, base):
         if fields[1:3] != ["512", "2"] or fields[8] != "1" or fields[12] != "-":
             raise RuntimeError("Reopening should retain resources and forget console visibility and installer.")
         xdo("key", "v", "s")
-        if wait_panel(desk, base, "running")[-1] != "saved":
+        if wait_panel(desk, base, "running")[STORAGE_FIELD] != "saved":
             raise RuntimeError("Reopen lost the saved disk.")
         screen = window(desk)
         xdo("key", "p")

@@ -364,11 +364,24 @@ above still work with the flat SDK alone.
 ```
 
 The Lambda window shows the guest profile, observed state, resources and
-session controls. `--window` adds a separate GTK guest console. Omit it
-to keep just the controls. Press **P** to pause or resume and **T** to
+session controls. `--window` adds a separate GTK guest console for
+interactive use. Press **P** to pause or resume and **T** to
 switch themes. **Q** or closing the control window opens the power dialog.
 **Esc** cancels it. Saved guests disable the GTK console's close action.
 Terminating the launcher or QEMU can still cause sudden power loss.
+
+### View the guest screen
+
+Select **View screen** or press **V** to see a still of a running or
+paused guest, even without `--window`. **R** captures another still.
+The number and local capture time show when it changed. Press **Esc**
+or choose **Back** to clear the image and return to the controls.
+Older NIL Display builds omit this feature.
+
+The preview sends no input to the guest. Fission keeps the image in the
+private session directory while you view it. The assistant cannot open
+the preview or read the image. The request pipe declines proposals while
+the preview is open. Finish or dismiss any pending review before viewing.
 
 ### Ask Fission with an offline model
 

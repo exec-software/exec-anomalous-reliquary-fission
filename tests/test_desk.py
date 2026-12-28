@@ -13,8 +13,9 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
-from desk import Desk, Lines, REVIEW_MS, channel_open, request_pipe
+from desk import Desk, Lines, REVIEW_MS, channel_open, control, request_pipe
 from history import recording, read_history
+from monitor import CommandError, MonitorError
 from provider import Session
 
 
@@ -45,7 +46,7 @@ class DeskTests(unittest.TestCase):
     def plan(self, verb, before, action):
         self.assertEqual((verb, before), ("transition", self.state))
         return {"expected": {"pause": "paused", "resume": "running",
-                             "status": before, "shutdown": "stopped"}[action]}
+                             "status": before, "screen": before, "shutdown": "stopped"}[action]}
 
     def execute(self, command):
         if command == "query-status":
@@ -55,6 +56,158 @@ class DeskTests(unittest.TestCase):
 
     def press(self, button):
         self.desk.input(f"{self.desk.revision} {button}".encode())
+
+    def install_screen(self, after=None):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name)
+        slot = base / "screen"
+        slot.mkdir(mode=0o700)
+        self.desk.preview = slot / "preview.png"
+        self.desk.guest.scratch = base
+
+        def execute(command, arguments=None):
+            if command != "screendump":
+                return self.execute(command)
+            self.sent.append(command)
+            self.assertEqual(arguments, {"format": "png", "filename": str(base / "frame.png")})
+            (base / "frame.png").write_bytes(b"\x89PNG\r\n\x1a\n" + bytes([len(self.sent)]))
+            if after:
+                after()
+
+        self.desk.guest.monitor.execute.side_effect = execute
+        return self.desk.preview
+
+    def test_private_stills_require_fresh_local_input_and_leave_no_history(self):
+        history = self.record_session()
+        frame = self.install_screen()
+        for request in (b"screen", b"preview", b"refresh", b"back"):
+            self.desk.request(request)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.emit.call_count, 4)
+        self.emit.reset_mock()
+        self.press("preview")
+        self.assertEqual(frame.stat().st_mode & 0o777, 0o600)
+        initial = frame.read_bytes()
+        self.assertFalse((self.desk.guest.scratch / "frame.png").exists())
+        for key in ("preview", "end", "pause", "allow", "ask status"):
+            self.press(key)
+        self.desk.input(b"1 refresh")
+        self.assertEqual(self.sent, ["screendump"])
+        self.press("refresh")
+        self.assertNotEqual(frame.read_bytes(), initial)
+        self.assertEqual(self.desk.generation, 1)
+        self.press("back")
+        self.press("refresh")
+        self.assertEqual(self.sent, ["screendump"] * 2)
+        self.emit.assert_not_called()
+        self.worker.assert_not_called()
+        self.assertFalse(list(frame.parent.iterdir()))
+        self.assertFalse(read_history(history).entries)
+
+    def test_preview_and_proposals_cannot_overlap(self):
+        frame = self.install_screen()
+        self.proposal(b"pause")
+        self.press("preview")
+        self.assertFalse(frame.exists())
+        self.press("deny")
+        self.press("preview")
+        self.proposal(b"shutdown")
+        self.assertIsNone(self.desk.review)
+        self.emit.assert_called_with("denied")
+        self.assertEqual(self.sent, ["screendump"])
+        self.state = "paused"
+        self.desk.observe()
+        self.assertEqual(self.desk.view, "desk")
+        self.assertFalse(frame.exists())
+
+    def test_back_cannot_promote_a_simultaneous_pipe_request_to_review(self):
+        frame = self.install_screen()
+        self.press("preview")
+        revision = self.desk.revision
+        plan = dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg")
+        ui, buttons = os.pipe()
+        caller, requests = os.pipe()
+        with os.fdopen(ui, "rb") as display, os.fdopen(buttons, "wb", buffering=0) as clicks, \
+             os.fdopen(caller, "rb") as source, os.fdopen(requests, "wb", buffering=0) as sink, \
+             tempfile.TemporaryFile() as output, patch("sys.stdin", source), patch("sys.stdout", output):
+            clicks.write(b"ready\n")
+
+            def start():
+                # Both descriptors must be readable on the very first poll.
+                sink.write(b"status\n")
+                clicks.write(f"{revision} back\n".encode())
+
+            self.desk.start = start
+            # Stop after the UI and request have each had a turn. A pending
+            # review would be cancelled on exit, also emitting a denial.
+            self.desk.guest.process.poll.side_effect = [None, None, 0]
+            self.desk.guest.process.returncode = 0
+            with patch.object(self.desk, "offer", wraps=self.desk.offer) as offer:
+                control(self.desk, Mock(stdout=display), frame.parent.parent / "panel", plan)
+                offer.assert_not_called()
+        self.assertEqual(self.desk.view, "desk")
+        self.assertFalse(frame.exists())
+        self.emit.assert_called_once_with("denied")
+        self.worker.assert_not_called()
+
+    def test_preview_is_not_a_model_operation(self):
+        model = self.local_assistant()
+        frame = self.install_screen()
+        model.poll.return_value = "preview"
+        self.press("ask Show guest screen")
+        self.press("preview")
+        self.desk.poll_model()
+        self.assertFalse(frame.exists())
+        self.assertIsNone(self.desk.review)
+        self.press("preview")
+        self.desk.ask(b"pause")
+        self.assertTrue(frame.exists())
+        model.start.assert_called_once_with(b"Show guest screen")
+        self.worker.assert_not_called()
+
+    def test_screen_rechecks_attendance_and_caller_binding_after_planning(self):
+        frame = self.install_screen()
+        for change in (lambda: setattr(self, "live", False),
+                       lambda: setattr(self.desk.guest, "incarnation", "different"),
+                       lambda: setattr(self.desk, "generation", 2),
+                       lambda: setattr(self, "clock", self.clock + REVIEW_MS)):
+            self.live = True
+            self.desk.guest.planner = lambda *args: change() or self.plan(*args)
+            self.press("preview")
+            self.assertEqual(self.desk.view, "unavailable")
+            self.press("back")
+        self.assertFalse(frame.exists())
+        self.assertEqual(self.sent, [])
+
+    def test_failed_refresh_clears_both_copies_and_allows_retry(self):
+        def fail():
+            if len(self.sent) == 2:
+                raise CommandError("failed")
+
+        frame = self.install_screen(fail)
+        self.press("preview")
+        self.assertTrue(frame.exists())
+        self.press("refresh")
+        self.assertEqual(self.desk.view, "unavailable")
+        self.assertFalse(list(frame.parent.iterdir()))
+        self.assertFalse((self.desk.guest.scratch / "frame.png").exists())
+        self.press("refresh")
+        self.assertEqual(self.desk.view, "preview")
+        self.assertTrue(frame.exists())
+
+    def test_attendance_lost_during_capture_suppresses_publication(self):
+        frame = self.install_screen(lambda: setattr(self, "live", False))
+        self.press("preview")
+        self.assertEqual(self.sent, ["screendump"])
+        self.assertEqual(self.desk.view, "unavailable")
+        self.assertFalse(list(frame.parent.iterdir()))
+
+    def test_broken_monitor_remains_fatal_during_preview(self):
+        frame = self.install_screen(Mock(side_effect=MonitorError("QMP timeout")))
+        with self.assertRaisesRegex(MonitorError, "QMP timeout"):
+            self.press("preview")
+        self.assertFalse(list(frame.parent.iterdir()))
 
     def proposal(self, command):
         self.desk.request(command)
@@ -406,6 +559,22 @@ class DeskTests(unittest.TestCase):
 
 
 class ChannelTests(unittest.TestCase):
+    def test_back_rejects_simultaneous_and_partial_requests_without_losing_new_ones(self):
+        read, write = os.pipe()
+        with os.fdopen(read, "rb") as source, os.fdopen(write, "wb", buffering=0) as sink:
+            lines = Lines(source)
+            sink.write(b"sta")
+            self.assertEqual(lines.read(), [])
+            lines.reject_pending()
+            sink.write(b"tus\n")
+            self.assertEqual(lines.read(), [b""])
+            sink.write(b"pause\n" * 60 + b"shut")
+            lines.reject_pending()
+            sink.write(b"down\nstatus\n")
+            self.assertEqual(lines.read(), [b""])
+            self.assertEqual(lines.read(), [b""])
+            self.assertEqual(lines.read(), [b"", b"status"])
+
     def test_only_an_anonymous_pipe_can_submit_requests(self):
         read, write = os.pipe()
         with os.fdopen(read, "rb") as source, os.fdopen(write, "wb"), patch("sys.stdin", source):
