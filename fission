@@ -32,6 +32,7 @@ from monitor import MonitorError
 from provider import Refused, launch
 from resources import Defaults, Resources
 from storage import MAX_GIB, StorageError, storage
+from toolchain import planner_sdk, sdk_path
 
 
 def has_kvm():
@@ -42,19 +43,9 @@ def has_kvm():
         return False
 
 
-def sdk_path():
-    if os.getenv("NIL_SDK"):
-        return Path(os.environ["NIL_SDK"]).resolve()
-    local = ROOT / ".execute/djinn-runtime/nil-sdk/bin"
-    if (local / "nilbuild").is_file():
-        return local
-    found = shutil.which("nilbuild")
-    return Path(found).resolve().parent if found else None
-
-
 def build_planner(sdk, scratch):
-    if not sdk or not all((sdk / tool).is_file() for tool in ("nilbuild", "nilinterpreter")):
-        raise Refused("Set NIL_SDK to the directory containing nilbuild and nilinterpreter.")
+    if not planner_sdk(sdk):
+        raise Refused("Set NIL_SDK to the installed SDK directory with nilbuild, nilcompiler, nilinterpreter and nilstd.")
     # nilbuild refuses a concurrent writer. Serialize only the build, so
     # separate guest sessions in this checkout can still run in parallel.
     with (ROOT / "nil.project.nildata").open("rb") as manifest:
@@ -503,7 +494,7 @@ def main(args):
         return 0
 
     executable = shutil.which("qemu-system-x86_64")
-    sdk = sdk_path() if RUNTIME is None else None
+    sdk = sdk_path(ROOT) if RUNTIME is None else None
     kvm = has_kvm()
     if args.mode == "status":
         if RUNTIME is not None:
@@ -513,8 +504,7 @@ def main(args):
                 ready = session_planner(None, None)("transition", "running", "pause") == {"expected": "paused"}
             emit("host", qemu=bool(executable), nil_sdk=False, native_planner=ready, kvm=kvm)
             return 0 if executable and ready else 1
-        ready = bool(sdk and all(os.access(sdk / item, os.X_OK) for item in
-                                 ("nilcompiler", "nilbuild", "nilinterpreter", "nilstd")))
+        ready = planner_sdk(sdk)
         emit("host", qemu=bool(executable), nil_sdk=ready, kvm=kvm)
         return 0 if executable and ready else 1
 

@@ -10,6 +10,7 @@ import re
 import subprocess
 
 from machine import Machine, preferences_directory
+from toolchain import has_tools
 
 
 @dataclass(frozen=True)
@@ -38,7 +39,7 @@ def build_preferences(root, sdk, output):
     source = kit / "code/anomalous.settings/open.ny"
     if not source.is_file() or "pub fn open_portable_settings(" not in source.read_text():
         raise RuntimeError("Set DIMENSION_ROOT to a Dimension SDK with open_portable_settings.")
-    if not sdk or not os.access(sdk / "nilcompiler", os.X_OK):
+    if not has_tools(sdk, "nilcompiler"):
         raise RuntimeError("Set NIL_SDK to the directory containing nilcompiler.")
     result = subprocess.run(
         [sdk / "nilcompiler", "--quiet", "--no-bundle", "-I", root / "code", "-o", output,

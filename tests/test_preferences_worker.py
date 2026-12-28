@@ -12,6 +12,7 @@ import tempfile
 import unittest
 
 from test_admission import ROOT, find_sdk
+from toolchain import has_tools
 
 
 class PreferencesWorkerTests(unittest.TestCase):
@@ -29,7 +30,7 @@ class PreferencesWorkerTests(unittest.TestCase):
         work = Path(temp.name)
         source = ROOT / "code/preferences.ny"
         program = work / "preferences.nil"
-        if not all(os.access(sdk / tool, os.X_OK) for tool in ("nilassembler", "nillinker")):
+        if not has_tools(sdk, "nilassembler", "nillinker"):
             raise unittest.SkipTest("Native settings checks need nilassembler and nillinker")
         obj = work / "preferences.o"
         native = work / "preferences.native"

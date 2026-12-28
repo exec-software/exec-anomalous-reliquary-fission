@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
 from admission import authorize, build_admission
+from toolchain import has_tools
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,9 +38,7 @@ def find_sdk(kit):
     if os.getenv("NIL_SDK"):
         candidates = [Path(os.environ["NIL_SDK"]).resolve()]
     for sdk in candidates:
-        if (sdk / "nilstd").is_dir() and all(
-            os.access(sdk / tool, os.X_OK) for tool in ("nilcompiler", "nilinterpreter")
-        ):
+        if (sdk / "nilstd/prelude.ny").is_file() and has_tools(sdk, "nilcompiler", "nilinterpreter"):
             return sdk.resolve()
     raise unittest.SkipTest("Set NIL_SDK to a flat NIL SDK for the admission tests")
 

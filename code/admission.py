@@ -13,6 +13,8 @@ import subprocess
 import tempfile
 import time
 
+from toolchain import has_tools
+
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 _MAX_INT = (1 << 63) - 1
@@ -70,7 +72,7 @@ def _tools(sdk, *, native):
     tools = ["nilcompiler", "nilinterpreter"]
     if native:
         tools.extend(("nilassembler", "nillinker"))
-    if not sdk or not all(os.access(Path(sdk) / name, os.X_OK) for name in tools):
+    if not sdk or not has_tools(Path(sdk), *tools):
         raise RuntimeError("Set NIL_SDK to a directory containing " + ", ".join(tools) + ".")
     return Path(sdk).resolve()
 
