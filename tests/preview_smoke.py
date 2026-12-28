@@ -7,14 +7,16 @@ import json
 import os
 from pathlib import Path
 import select
+import subprocess
 import sys
+import tempfile
 import time
 
 from PIL import Image, ImageGrab
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from history_smoke import graphical
-from startup_smoke import click, wait_panel, xdo
+from startup_smoke import click, wait_panel, window, xdo
 
 
 RGB = ((255, 0, 0), (0, 255, 0), (0, 0, 255))
@@ -29,6 +31,61 @@ def bands(image):
         colors = image.crop((x - 4, y - 4, x + 5, y + 5)).getcolors(1)
         result.append(colors[0][1] if colors else None)
     return tuple(result)
+
+
+def check_redraw(launcher, base, sample):
+    # Keep the panel fixed while the slot disappears. A running QEMU
+    # session could publish another frame before the theme key arrives.
+    lib = Path(launcher).resolve().parent
+    binary = lib / "runtime/desk.native"
+    if not binary.is_file():
+        print("Standalone redraw check requires the packaged controller.")
+        return
+    with tempfile.TemporaryDirectory(dir=base) as directory:
+        root = Path(directory)
+        slot = root / "screen"
+        slot.mkdir(mode=0o700)
+        image = slot / "preview.png"
+        image.write_bytes(sample)
+        image.chmod(0o600)
+        panel = root / "panel"
+        guest = "anomalous|256|1|tcg|running|none|0|-|off|0123456789|1|temporary"
+        panel.write_text(f"1|{guest}|preview|10:00:00|1")
+        fd = os.open(slot, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            command = [binary, lib / "runtime/linux-nested.so", lib / "code/fission.nildata", panel]
+            desk = subprocess.Popen(command, env=dict(os.environ, ND_PREVIEW_DIR_FD=str(fd)),
+                                    pass_fds=(fd,), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, bufsize=0)
+        finally:
+            os.close(fd)
+
+        def reply(expected):
+            if not select.select([desk.stdout], [], [], 5)[0] or desk.stdout.readline() != expected:
+                raise RuntimeError(f"Expected display reply {expected!r}.")
+
+        def repaint():
+            xdo("key", "t")
+            if select.select([desk.stdout], [], [], 0.25)[0]:
+                raise RuntimeError("Redrawing the same image repeated a display reply.")
+
+        try:
+            reply(b"ready\n")
+            window(desk)
+            update = root / "new"
+            update.write_text(f"2|{guest}|watch|10:00:00|1")
+            update.replace(panel)
+            reply(b"2 shown 1\n")
+            repaint()
+            image.unlink()
+            xdo("key", "t")
+            reply(b"2 missing 1\n")
+            repaint()
+        finally:
+            # This isolated renderer has no host to handle a close request.
+            desk.kill()
+            desk.wait(timeout=5)
+            desk.stdout.close()
+    print("A redraw reported withdrawal once without repeating a frame acknowledgement.")
 
 
 def exercise(launcher, base):
@@ -142,6 +199,7 @@ def exercise(launcher, base):
         if frame.exists():
             raise RuntimeError("A pipe request captured the guest.")
         original = change_view("running", "v")
+        sample = frame.read_bytes()
         before = fields()
         xdo("key", "p", "q")
         for action in ("status", "pause", "resume", "shutdown", "screen", "preview", "refresh", "watch"):
@@ -182,6 +240,7 @@ def exercise(launcher, base):
         receipt("resume", True, "paused")
         wait_panel(desk, base, "running")
         receipt("shutdown", True, "running")
+    check_redraw(launcher, base, sample)
 
 
 if __name__ == "__main__":

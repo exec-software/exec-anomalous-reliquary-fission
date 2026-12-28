@@ -405,6 +405,12 @@ Paused guests accept manual refresh only. Wait for the capture number
 to change in the rendered window before sending another key. The host
 panel can advance before the Ny event loop has drawn it.
 
+When run against a packaged launcher, the same test opens the renderer
+alone with a copy of the fixture. It withdraws the image after a successful
+submission and changes the theme. A redraw can discover a missing image
+even if the panel has not changed. Report the loss once so the host can
+cancel a scheduled capture.
+
 During [automatic refresh](docs/adr/0021-guest-watch.md), the control
 revision is stable across frames. The panel ends with the view, local
 capture time and a separate frame number. After a successful submission,

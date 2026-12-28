@@ -246,7 +246,10 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(self.desk.view, "watch")
         self.assertEqual(self.desk.revision, revision)
         self.assertEqual(self.sent, ["screendump"] * 2)
+        self.press("shown 2")
         self.press("missing 2")
+        self.advance_watch(250)
+        self.assertEqual(self.sent, ["screendump"] * 2)
         self.assertEqual(self.desk.view, "unavailable")
         self.assertFalse(frame.exists())
 

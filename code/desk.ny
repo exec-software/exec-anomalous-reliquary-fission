@@ -359,6 +359,7 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
   let supported = dp_output_field(output, "preview_available").unwrap_or(0) == 1
   let mut image: i32 = 0
   let mut loaded = ""
+  let mut reported = ""
   while true
     let read = read_text(path)
     if read.is_error() then return read.unwrap_error() end if
@@ -418,10 +419,16 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
       if last == "" then
         writeln("ready")
         flush()
-      else if p.view == "watch" and raw != last then
+      else if p.view == "watch" then
+        # A hover, resize or theme change can discover a revoked slot
+        # after this frame was shown. Report that change exactly once.
         let result = if image > 0 then " shown " else " missing " end if
-        writeln(revision + result + p.frame_number)
-        flush()
+        let reply = revision + result + p.frame_number
+        if reply != reported then
+          writeln(reply)
+          flush()
+          reported = reply
+        end if
       end if
       dirty = false
       last = raw
