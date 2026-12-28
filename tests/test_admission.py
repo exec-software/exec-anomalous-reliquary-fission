@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
 from admission import authorize, build_admission
+from toolchain import has_tools
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,9 +38,7 @@ def find_sdk(kit):
     if os.getenv("NIL_SDK"):
         candidates = [Path(os.environ["NIL_SDK"]).resolve()]
     for sdk in candidates:
-        if (sdk / "nilstd").is_dir() and all(
-            os.access(sdk / tool, os.X_OK) for tool in ("nilcompiler", "nilinterpreter")
-        ):
+        if (sdk / "nilstd/prelude.ny").is_file() and has_tools(sdk, "nilcompiler", "nilinterpreter"):
             return sdk.resolve()
     raise unittest.SkipTest("Set NIL_SDK to a flat NIL SDK for the admission tests")
 
@@ -79,11 +78,11 @@ class AdmissionTests(unittest.TestCase):
     def setUpClass(cls):
         sibling = ROOT.parent / "exec-anomalous-dimension"
         kit = Path(os.getenv("DIMENSION_ROOT") or sibling).resolve()
-        module = kit / "code/anomalous.admission/open.ny"
+        module = kit / "code/anomalous.inventory/open.ny"
         if not module.is_file() or not os.access(kit / "dimension", os.X_OK):
-            raise unittest.SkipTest("Set DIMENSION_ROOT to a kit with anomalous.admission")
-        if "pub fn check_admission_receipt(" not in module.read_text(encoding="utf-8"):
-            raise unittest.SkipTest("Dimension needs hosted admission sessions and receipts")
+            raise unittest.SkipTest("Set DIMENSION_ROOT to a kit with anomalous.inventory")
+        if "pub fn check_inventory_receipt(" not in module.read_text(encoding="utf-8"):
+            raise unittest.SkipTest("Dimension needs inventory admission sessions and receipts")
         for tool in ("bash", "jq"):
             if not shutil.which(tool):
                 raise unittest.SkipTest(f"Dimension builds need {tool}")

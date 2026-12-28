@@ -17,6 +17,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "code"))
 
 from admission import build_native_admission
+from catalogue import COMMANDS, HOST_FILES, LINK, PACKAGE
+from resources import build_preferences
+from toolchain import has_tools, planner_sdk
 
 
 def copy(source, destination, mode=0o644):
@@ -25,28 +28,52 @@ def copy(source, destination, mode=0o644):
     destination.chmod(mode)
 
 
-def build_planner(sdk, work, destination):
-    source = ROOT / "code"
-    program = work / "planner.nil"
-    obj = work / "planner.o"
+def link_native(sdk, program, destination):
+    obj = program.with_suffix(".o")
     for command in (
-        [sdk / "nilcompiler", "--quiet", "--no-bundle", "-I", source, "-o", program, source / "main.ny"],
         [sdk / "nilassembler", "-o", obj, program],
         [sdk / "nillinker", "-o", destination, obj],
     ):
-        subprocess.run(command, cwd=work, env=dict(os.environ, NIL_STDLIB_PATH=str(sdk / "nilstd")),
-                       check=True, stdin=subprocess.DEVNULL, timeout=120)
+        subprocess.run(command, cwd=program.parent, check=True, stdin=subprocess.DEVNULL, timeout=120)
+
+
+def build_catalogue(source, work, sdk, target):
+    siblings = ROOT.parent
+    dimension = Path(os.getenv("DIMENSION_ROOT") or siblings / "exec-anomalous-dimension").resolve() / "code"
+    lattice = Path(os.getenv("LAMBDA_ROOT") or siblings / "exec-lambda").resolve() / "src"
+    modules = ("inventory", "admission", "warrant", "reactor", "application", "desk")
+    program = work / "catalogue.nil"
+    sources = [
+        source / "catalogue.ny", source / "desk-layout.ny",
+        dimension / "bridges/placement.ny", dimension / "bridges/lambda.ny",
+        *(dimension / f"anomalous.{name}/open.ny" for name in modules),
+        lattice / "lattice/document.ny", lattice / "lattice/operation.ny",
+        lattice / "host/manifest.ny", lattice / "host/catalogue.ny", lattice / "surface/layout.ny",
+    ]
+    subprocess.run([sdk / "nilcompiler", "--quiet", "--no-bundle", "-I", source, "-o", program, *sources],
+                   cwd=work, env=dict(os.environ, NIL_STDLIB_PATH=str(sdk / "nilstd")),
+                   check=True, stdin=subprocess.DEVNULL, timeout=120)
+    link_native(sdk, program, target)
 
 
 def build(prefix, work, sdk):
     lib = prefix / "lib/fission"
     runtime = lib / "runtime"
     runtime.mkdir(parents=True)
-    build_planner(sdk, work, runtime / "planner.native")
+    source = ROOT / "code"
+    planner = work / "planner.nil"
+    subprocess.run([sdk / "nilcompiler", "--quiet", "--no-bundle", "-I", source, "-o", planner, source / "main.ny"],
+                   cwd=work, env=dict(os.environ, NIL_STDLIB_PATH=str(sdk / "nilstd")),
+                   check=True, stdin=subprocess.DEVNULL, timeout=120)
+    link_native(sdk, planner, runtime / "planner.native")
+    preferences = work / "preferences.nil"
+    build_preferences(ROOT, sdk, preferences)
+    link_native(sdk, preferences, runtime / "preferences.native")
     build_native_admission(ROOT, sdk, runtime / "approval.native")
+    build_catalogue(source, work, sdk, runtime / "catalogue.native")
     display = work / "display"
-    subprocess.run(["bash", ROOT / "code/desk-build.sh", display, "--launch"],
-                   check=True, timeout=180, stdin=subprocess.DEVNULL)
+    subprocess.run(["bash", ROOT / "code/desk-build.sh", display, "--package"],
+                   env=dict(os.environ, NIL_SDK=str(sdk)), check=True, timeout=180, stdin=subprocess.DEVNULL)
     if not (display / "desk.native").is_file():
         raise RuntimeError("The display SDK needs native assembly and linking support.")
     for name in ("desk.native", "linux-nested.so"):
@@ -58,12 +85,11 @@ def build(prefix, work, sdk):
         binary.chmod(0o755)
 
     # Include only the runtime host modules and the checked declaration.
-    for name in ("admission.py", "chooser.py", "desk.py", "local_model.py", "media.py",
-                 "machine.py", "monitor.py", "provider.py", "startup.py", "fission.nildata"):
+    for name in HOST_FILES:
         copy(ROOT / "code" / name, lib / "code" / name)
     copy(ROOT / "fission", lib / "fission", 0o755)
     (prefix / "bin").mkdir()
-    (prefix / "bin/fission").symlink_to("../lib/fission/fission")
+    (prefix / "bin/fission").symlink_to(LINK)
     copy(ROOT / "code/desktop/Fission", prefix / "Fission", 0o755)
     app = "org.anomalous.fission"
     share = prefix / "share"
@@ -79,15 +105,15 @@ def build(prefix, work, sdk):
     for name, variable, sibling, file in (
         ("Dimension", "DIMENSION_ROOT", "exec-anomalous-dimension", "license"),
         ("Lambda", "LAMBDA_ROOT", "exec-lambda", "LICENSE"),
-        ("Display", "NIL_DISPLAY_ROOT", "exec-nil-framework-display", "LICENSE"),
-        ("Runtime", "NIL_DISPLAY_RUNTIME", "exec-nil-framework-display-runtime", "LICENSE"),
     ):
         checkout = Path(os.environ.get(variable) or ROOT.parent / sibling)
         copy(checkout / file, licenses / name)
+    for name in ("Display", "Runtime"):
+        copy(display / name, licenses / name)
 
 
 def check(prefix, work):
-    # No developer tools are needed to execute any of these three Ny artifacts.
+    # No developer tools are needed to execute any of these five Ny artifacts.
     runtime = prefix / "lib/fission/runtime"
     declaration = prefix / "lib/fission/code/fission.nildata"
     env = {"PATH": os.defpath, "HOME": str(work), "SDL_VIDEODRIVER": "dummy"}
@@ -111,9 +137,83 @@ def check(prefix, work):
         reply = run("approval.native", declaration, data=(issue + consume + consume).encode("ascii"))
         if reply != b"issued\nallowed review-tag 1\ndenied\n":
             raise RuntimeError(f"The packaged declaration failed the {action} approval check.")
+    # Exercise the packaged launcher and both display paths without an
+    # SDK, a host display or a running guest.
+    def offline(action, *args):
+        result = subprocess.run([prefix / "bin/fission", "--json", action, *args], cwd=work, env=env,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=20, check=True)
+        return json.loads(result.stdout)
+
+    source = work / "test.img"
+    source.write_bytes(bytes(510) + b"\x55\xaa")
+    offline("storage", ".", "--limit", "1")
+    offline("create", source, "Test.fission")
+    offline("configure", "Test.fission", "--memory", "384", "--cpus", "2", "--accel", "tcg")
+    configured = offline("inspect", "Test.fission")
+    if (configured["memory_mib"], configured["cpus"], configured["accelerator"]) != (384, 2, "tcg"):
+        raise RuntimeError("Packaged machine defaults did not survive reopening.")
+    digest = offline("snapshot", "Test.fission", "Copy.fission-snapshot")["sha256"]
+    checked = offline("check-snapshot", "Copy.fission-snapshot")
+    restored = offline("restore", "Copy.fission-snapshot", "Recovered.fission")
+    if (checked["sha256"] != digest or restored["sha256"] != digest
+            or (work / "Recovered.fission/disk.img").read_bytes() != source.read_bytes()):
+        raise RuntimeError("The packaged disk recovery check failed.")
+    if (offline("configure", "Recovered.fission")["customized"]
+            or offline("configure", "Test.fission", "--reset")["customized"]
+            or offline("configure", "Test.fission")["customized"]):
+        raise RuntimeError("Packaged machine defaults leaked through recovery or reset.")
+    usage = offline("storage", ".")
+    if (usage["machines"], usage["snapshots"], usage["remaining_bytes"]) != (2, 1, 1024 ** 3 - 1536):
+        raise RuntimeError("The packaged storage check did not account for the recovered disks.")
     setup = work / "setup"
-    setup.write_text("anomalous|256|1|tcg|test.img|1.0 MiB|0|0|1|0|temporary|8|-", encoding="ascii")
+    for name, details in (("test.img", "temporary|8|-|-|-|-"),
+                          ("Copy.fission-snapshot", f"snapshot|8|-|-|{digest[:32]}|{digest[32:]}"),
+                          ("Recovered.fission", "saved|8|-|Machine restored.|-|-")):
+        setup.write_text(f"anomalous|256|1|tcg|{name}|0.5 KiB|0|0|1|0|{details}|0", encoding="ascii")
+        run("desk.native", runtime / "linux-nested.so", declaration, setup, "--setup-once")
+    with setup.open("a", encoding="ascii") as record:
+        record.write(f"|Test folder|2|1|1024|512|1|{usage['available_bytes']}")
     run("desk.native", runtime / "linux-nested.so", declaration, setup, "--setup-once")
+
+    store = "Test catalogue"
+    offline("cards", "init", store)
+    proposed = offline("cards", "plan", store)
+    offline("cards", "apply", store, "--approve", proposed["digest"])
+    menu = offline("cards", "list", store)
+    if (menu["revision"] != 1 or menu["artifact_sha256"] != proposed["artifact_sha256"]
+            or menu["digest"] != proposed["digest"] or menu["divider"] != 500
+            or menu["commands"] != list(COMMANDS)):
+        raise RuntimeError("The packaged catalogue did not restore the reviewed overview.")
+    # Exercise the catalogue path in the actual product, including builds
+    # made without a model or a graphical session. Never fall back to direct
+    # admission when the reviewed revision does not match.
+    for action in ("status", "pause", "resume", "shutdown"):
+        scope = f"{action} local.test agent test-session guest 1"
+        wire = (f"issue {scope} 100 200 provider-binding review-tag\n"
+                f"consume {scope} 110 1 provider-binding review-tag\n").encode("ascii")
+        reply = run("approval.native", declaration, work / store, "1", menu["digest"],
+                    menu["artifact_sha256"], data=wire)
+        if reply != b"issued\nallowed review-tag 1\n":
+            raise RuntimeError(f"Catalogue admission failed for {action}.")
+    for action, revision in (("status", "2"), ("start", "1")):
+        issue = f"issue {action} local.test agent test-session guest 1 100 200 provider-binding review-tag\n"
+        if run("approval.native", declaration, work / store, revision, menu["digest"],
+               menu["artifact_sha256"], data=issue.encode("ascii")) != b"denied\n":
+            raise RuntimeError(f"Unexpected catalogue admission for {action} at revision {revision}.")
+    panel = work / "catalogue"
+    panel.write_text(f"1|{menu['artifact_sha256']}|500|{PACKAGE}.status|{PACKAGE}.lifecycle", encoding="ascii")
+    run("desk.native", runtime / "linux-nested.so", declaration, panel, "--catalogue-once")
+
+    history = work / "reviews"
+    history.write_text("fission.history.v1 AABBCCDDEE local\nreview 2026-12-27 16:20:00 1 pause\ndenied\n",
+                       encoding="ascii")
+    history.chmod(0o600)
+    report = offline("history", history)
+    row, = report["entries"]
+    if (row["decision"], row["outcome"], row["tag"]) != ("denied", "none", None):
+        raise RuntimeError("Unexpected assistant history result.")
+    panel.write_text("AABBCCDDEE|local\n2026-12-27 16:20:00|1|pause|denied|none", encoding="ascii")
+    run("desk.native", runtime / "linux-nested.so", declaration, panel, "--history-once")
 
 
 def main():
@@ -123,6 +223,8 @@ def main():
     if not os.getenv("NIL_SDK"):
         parser.error("Set NIL_SDK to the flat Linux SDK with native tools.")
     sdk = Path(os.environ["NIL_SDK"]).resolve()
+    if not planner_sdk(sdk) or not has_tools(sdk, "nilassembler", "nillinker"):
+        parser.error("Set NIL_SDK to an installed NIL SDK with native tools. A source checkout cannot be used directly.")
     destination = args.prefix.absolute()
     if os.path.lexists(destination):
         parser.error("Choose a new output directory.")

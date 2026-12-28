@@ -10,27 +10,45 @@ import subprocess
 from typing import NamedTuple
 
 from admission import build_admission
+from bundle import folder_path
+from machine import Snapshot
 from provider import Refused
+from storage import StorageError, enclosing_folder, folder_usage
+from toolchain import sdk_path
 
 
 def desktop_commands(root, sdk, scratch, runtime):
+    if runtime is None:
+        worker = build_admission(root, sdk, scratch)
+    else:
+        worker = [runtime / "approval.native", root / "code/fission.nildata"]
+        if not worker[0].is_file() or not os.access(worker[0], os.X_OK):
+            raise Refused("Incomplete Fission installation. Check approval.native.")
+    return display_command(root, scratch, runtime, sdk=sdk), worker
+
+
+def display_command(root, scratch, runtime, *, sdk=None):
     declaration = root / "code/fission.nildata"
     if runtime is None:
         bundle = scratch / "display"
-        worker = build_admission(root, sdk, scratch)
+        # A standalone history window has no planner to select the SDK.
+        # An active desk keeps the generation selected before building.
+        selected = sdk if sdk is not None else sdk_path(root)
+        env = os.environ.copy()
+        if selected is not None:
+            env["NIL_SDK"] = str(selected)
         subprocess.run(["bash", root / "code/desk-build.sh", bundle, "--launch"],
-                       check=True, timeout=120, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+                       env=env, check=True, timeout=120, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
         binary = bundle / "desk.native"
         command = [binary] if binary.is_file() else [bundle / "desk", "--memory-mode=safe", "--"]
     else:
         bundle = runtime
         command = [bundle / "desk.native"]
-        worker = [bundle / "approval.native", declaration]
-        for path in (command[0], worker[0], bundle / "linux-nested.so", declaration):
-            access = os.X_OK if path in (command[0], worker[0]) else os.R_OK
+        for path in (command[0], bundle / "linux-nested.so", declaration):
+            access = os.X_OK if path == command[0] else os.R_OK
             if not path.is_file() or not os.access(path, access):
                 raise Refused(f"Incomplete Fission installation. Check {path.name}.")
-    return command + [bundle / "linux-nested.so", declaration], worker
+    return command + [bundle / "linux-nested.so", declaration]
 
 
 def image_label(image):
@@ -49,21 +67,23 @@ class Choice(NamedTuple):
     dark: bool
     storage: str = "temporary"
     capacity: str = "8"
+    remember: bool = False
 
 
 def parse_setup(reply):
     if reply == b"cancel\n":
         return None
-    match = re.fullmatch(rb"(start|choose|cdrom) (64|128|256|512|1024|2048|4096) ([1-4]) (kvm|tcg) ([01]) ([01]) "
-                         rb"(temporary|create|saved) (1|2|4|8|16|32)\n",
+    match = re.fullmatch(rb"(start|choose|cdrom|snapshot|check|restore|save|reset|usage) ([1-9][0-9]{1,3}) "
+                         rb"([1-4]) (kvm|tcg) ([01]) ([01]) (temporary|create|saved|snapshot) (1|2|4|8|16|32)( remember)?\n",
                          reply)
-    if match is None:
+    if (not match or not 64 <= int(match[2]) <= 4096
+            or (match[9] and match[7] != b"create")):
         raise Refused("The setup window did not confirm a valid machine.")
-    action, memory, cores, engine, console, dark, storage, capacity = (v.decode("ascii") for v in match.groups())
-    return Choice(action, memory, cores, engine, console == "1", dark == "1", storage, capacity)
+    action, memory, cores, engine, console, dark, storage, capacity = (v.decode("ascii") for v in match.groups()[:8])
+    return Choice(action, memory, cores, engine, console == "1", dark == "1", storage, capacity, bool(match[9]))
 
 
-def review_machine(command, scratch, image, media, plan, kvm, assistant, previous=None, *, cdrom=None):
+def _settings(image, media, plan, kvm, assistant, previous, *, cdrom=None, notice=""):
     size = media.size
     if size >= 1024 ** 3:
         amount = f"{size / 1024 ** 3:.1f} GiB"
@@ -72,28 +92,91 @@ def review_machine(command, scratch, image, media, plan, kvm, assistant, previou
     else:
         amount = f"{size / 1024:.1f} KiB"
     label = Path(image)
-    storage = "saved" if getattr(media, "persistent", False) else "temporary"
-    if storage == "saved" and label.name == "machine.fission" and label.parent.suffix == ".fission":
+    snapshot = isinstance(media, Snapshot)
+    storage = "snapshot" if snapshot else "saved" if getattr(media, "persistent", False) else "temporary"
+    digest = media.digest if snapshot else ""
+    if ((storage == "saved" and label.name == "machine.fission" and label.parent.suffix == ".fission")
+            or (snapshot and label.name == "snapshot.fission" and label.parent.suffix == ".fission-snapshot")):
         label = label.parent
+    # A dismissed picker retains the edits returned by the previous
+    # window. Its original "saved" notice may no longer describe them.
+    if storage == "saved" and previous and notice != "Snapshot saved." and not notice.startswith("Folder limit"):
+        baseline = (str(plan["memory_mib"]), str(plan["cpus"]), plan["accelerator"])
+        if (previous.memory, previous.cores, previous.engine) != baseline:
+            notice = "Changes apply once unless you save defaults."
     fields = (plan["profile"], previous.memory if previous else plan["memory_mib"],
               previous.cores if previous else plan["cpus"], previous.engine if previous else plan["accelerator"],
               image_label(label), amount, int(kvm), int(assistant),
               int(previous.console if previous else True), int(previous.dark if previous else False),
               previous.storage if previous else storage, previous.capacity if previous else "8",
-              image_label(cdrom) if cdrom is not None else "-")
-    path = scratch / "setup"
+              image_label(cdrom) if cdrom is not None else "-", notice or "-",
+              digest[:32] or "-", digest[32:] or "-", int(bool(previous and previous.remember)))
+    return storage, fields
+
+
+def _display(command, scratch, fields, mode="setup"):
+    path = scratch / mode
     path.write_text("|".join(map(str, fields)), encoding="ascii")
     try:
         # The setup window has no request pipe, model or inherited media.
         # No user decision has a timeout. Accept exactly one clean final reply.
-        display = subprocess.run([*command, path, "--setup"], stdin=subprocess.DEVNULL,
+        display = subprocess.run([*command, path, "--" + mode], stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, env=dict(os.environ, SDL_APP_NAME="Fission"))
         if display.returncode:
-            raise Refused("Fission could not open the machine settings.")
-        choice = parse_setup(display.stdout)
-        if choice and ((choice.storage == "saved") != (storage == "saved")
-                       or (choice.action == "cdrom" and (storage != "saved" or media.kind != "raw"))):
-            raise Refused("The settings response does not match the selected storage.")
-        return choice
+            label = "the catalogue" if mode == "catalogue" else "the machine settings"
+            raise Refused(f"Fission could not open {label}.")
+        return display.stdout
     finally:
         path.unlink(missing_ok=True)
+
+
+def review_catalogue(command, scratch, selection):
+    """Only the two placed cards reach the preflight window. No store or image path does."""
+    fields = (selection.revision, selection.artifact_sha256, selection.divider,
+              *(name.removeprefix("place.") for name in selection.commands if name.startswith("place.")))
+    reply = _display(command, scratch, fields, "catalogue")
+    if reply not in (b"open\n", b"cancel\n"):
+        raise Refused("The catalogue did not confirm a valid selection.")
+    return reply == b"open\n"
+
+
+def review_machine(command, scratch, image, media, plan, kvm, assistant, previous=None, *, cdrom=None, notice=""):
+    storage, fields = _settings(image, media, plan, kvm, assistant, previous, cdrom=cdrom, notice=notice)
+    choice = parse_setup(_display(command, scratch, fields))
+    actions = {
+        "temporary": {"choose", "start"},
+        "saved": {"choose", "start", "snapshot", "save", "reset", "usage"},
+        "snapshot": {"choose", "check", "restore", "usage"},
+    }[storage]
+    if storage == "saved" and media.kind == "raw":
+        actions.add("cdrom")
+    modes = ("temporary", "create") if storage == "temporary" else (storage,)
+    if choice and (choice.storage not in modes or choice.action not in actions):
+        raise Refused("The settings response does not match the selected storage.")
+    return choice
+
+
+def review_folder(command, scratch, image, media, plan, kvm, assistant, choice):
+    """A separate review can only edit the selected bundle's containing folder."""
+    storage, fields = _settings(image, media, plan, kvm, assistant, choice)
+    if storage not in ("saved", "snapshot") or storage != choice.storage or choice.action != "usage":
+        raise Refused("Choose a saved machine or snapshot to review its folder.")
+    with enclosing_folder(media.directory) as parent:
+        location = folder_path(parent)
+        usage = folder_usage(parent)
+        extra = (image_label(location) or "/", usage.machines, usage.snapshots, usage.machine_bytes,
+                 usage.snapshot_bytes, usage.limit_gib, usage.available_bytes)
+        reply = _display(command, scratch, fields + extra)
+        if reply == b"cancel\n":
+            return None
+        if reply == b"back\n":
+            return ""
+        match = re.fullmatch(rb"limit (0|[1-9][0-9]{0,4})\n", reply)
+        if not match:
+            raise Refused("The storage window did not confirm a valid limit.")
+        limit = int(match[1])
+        if (folder_path(parent) != location or
+                not os.path.samestat(os.stat("..", dir_fd=media.directory), os.fstat(parent))):
+            raise StorageError("The selected folder moved. Reopen the machine or snapshot.")
+        folder_usage(parent, limit_gib=limit, reviewed=usage)
+        return f"Folder limit set to {limit} GiB." if limit else "Folder limit off."

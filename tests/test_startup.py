@@ -19,8 +19,45 @@ loader = importlib.machinery.SourceFileLoader("launcher", str(ROOT / "fission"))
 host = importlib.util.module_from_spec(importlib.util.spec_from_loader("launcher", loader))
 loader.exec_module(host)
 
+from machine import Snapshot, create_machine, create_snapshot, open_machine, open_snapshot
+from media import open_media
 from provider import Refused
-from startup import Choice, desktop_commands, image_label, parse_setup, review_machine
+from startup import Choice, desktop_commands, display_command, image_label, parse_setup, review_machine
+
+
+class PlannerTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        (self.root / "nil.project.nildata").touch()
+        self.bytecode = self.root / ".execute/djinn-void/build/fission.nil"
+        self.bytecode.parent.mkdir(parents=True)
+        self.bytecode.write_bytes(b"checked planner")
+        self.sdk = self.root / "sdk"
+        (self.sdk / "nilstd").mkdir(parents=True)
+        (self.sdk / "nilstd/prelude.ny").touch()
+        for tool in ("nilbuild", "nilcompiler", "nilinterpreter"):
+            (self.sdk / tool).touch(mode=0o700)
+
+    def build(self, advertised, output):
+        replies = [subprocess.CompletedProcess([], 0, data) for data in (advertised, os.fsencode(output) + b"\n")]
+        with patch.object(host, "ROOT", self.root), patch("subprocess.run", side_effect=replies) as run, \
+             patch.object(host, "planner_command") as planner:
+            host.build_planner(self.sdk, self.root)
+        planner.assert_called_once_with([self.sdk / "nilinterpreter", "--no-ai", "--strict-bounds",
+                                         self.root / "fission.nil", "--"])
+        self.assertEqual((self.root / "fission.nil").read_bytes(), self.bytecode.read_bytes())
+        return run.call_args.args[0]
+
+    def test_request_loose_bytecode_only_when_supported(self):
+        self.assertIn("--no-bundle", self.build(b"  --no-bundle   Emit loose NIL", self.bytecode))
+        self.assertNotIn("--no-bundle", self.build(b"  --target vm", self.bytecode))
+
+    def test_bundle_cannot_reuse_stale_bytecode(self):
+        with self.assertRaisesRegex(Refused, "requested Fission bytecode"):
+            self.build(b"--no-bundle", self.bytecode.with_suffix(""))
+        self.assertFalse((self.root / "fission.nil").exists())
 
 
 class SettingsTests(unittest.TestCase):
@@ -39,12 +76,41 @@ class SettingsTests(unittest.TestCase):
             with self.subTest(reply=reply), self.assertRaises(Refused):
                 parse_setup(reply)
 
+    def test_remember_requires_new_machine_and_exact_resource_bounds(self):
+        self.assertTrue(parse_setup(b"start 320 3 tcg 1 0 create 8 remember\n").remember)
+        self.assertEqual(parse_setup(b"save 365 1 tcg 0 1 saved 8\n").memory, "365")
+        for mode in (b"saved", b"temporary", b"snapshot"):
+            with self.assertRaises(Refused):
+                parse_setup(b"start 256 1 tcg 1 0 " + mode + b" 8 remember\n")
+        for size in (b"63", b"4097", b"0128", b"+128", b"99999"):
+            with self.assertRaises(Refused):
+                parse_setup(b"save " + size + b" 1 tcg 1 0 saved 8\n")
+
     def test_label_does_not_leak_directories_or_extend_the_record(self):
         name = image_label("/hidden/location/" + "x" * 90 + "\u202e|\n.iso")
         self.assertLessEqual(len(name), 42)
         self.assertTrue(name.endswith(".iso") and name.isascii())
         for char in ("/", "|", "\n", "\r"):
             self.assertNotIn(char, name)
+
+    def test_return_from_picker_does_not_report_unsaved_values_as_saved(self):
+        plan = dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg")
+        media = Namespace(kind="raw", persistent=True, size=512)
+        choice = Choice("choose", "256", "1", "tcg", True, False, "saved")
+        captured = []
+
+        def show(command, **kwargs):
+            captured.append(command[-2].read_text().split("|")[13])
+            return subprocess.CompletedProcess(command, 0, b"cancel\n")
+
+        with tempfile.TemporaryDirectory() as base, patch("startup.subprocess.run", side_effect=show):
+            for review in (choice, choice._replace(memory="384"), choice._replace(cores="2"),
+                           choice._replace(engine="kvm"), choice._replace(console=False)):
+                review_machine(["desk"], Path(base), "Lab.fission", media, plan, True, False,
+                               review, notice="Defaults saved.")
+        self.assertEqual(captured[0], "Defaults saved.")
+        self.assertEqual(captured[-1], "Defaults saved.")
+        self.assertTrue(all("apply once" in hint for hint in captured[1:-1]))
 
     def test_failed_display_cannot_return_a_start(self):
         plan = dict(profile="iso", memory_mib=512, cpus=1, accelerator="tcg")
@@ -65,6 +131,41 @@ class SettingsTests(unittest.TestCase):
                 media = Namespace(size=1024, persistent=saved, kind="raw")
                 with self.assertRaisesRegex(Refused, "does not match"):
                     review_machine(["desk"], Path(base), "file", media, plan, False, False)
+
+    def test_snapshot_actions_are_specific_to_the_reviewed_disk(self):
+        snapshot = Snapshot(-1, "raw", 512, "a" * 64)
+        saved = Namespace(kind="qcow2", size=512, persistent=True)
+        plain = Namespace(kind="raw", size=512, persistent=False)
+        plan = dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg")
+        with tempfile.TemporaryDirectory() as base, patch("startup.subprocess.run") as run:
+            for media, mode, action in (
+                (snapshot, "snapshot", "start"), (snapshot, "saved", "start"),
+                (snapshot, "snapshot", "cdrom"), (snapshot, "snapshot", "snapshot"),
+                (saved, "saved", "restore"), (saved, "saved", "check"), (saved, "saved", "cdrom"),
+                (plain, "create", "snapshot"), (plain, "temporary", "check"),
+                (snapshot, "snapshot", "save"), (snapshot, "snapshot", "reset"),
+                (plain, "create", "reset"), (plain, "temporary", "save"),
+            ):
+                reply = f"{action} 256 1 tcg 1 0 {mode} 8\n".encode("ascii")
+                run.return_value = subprocess.CompletedProcess([], 0, reply)
+                with self.subTest(reply=reply), self.assertRaisesRegex(Refused, "does not match"):
+                    review_machine(["desk"], Path(base), "file", media, plan, False, False)
+
+    def test_desktop_keeps_the_selected_sdk_and_explicit_display_override(self):
+        with tempfile.TemporaryDirectory() as base, patch("startup.build_admission"), \
+             patch.dict(os.environ, NIL_SDK="/changed", NIL_DISPLAY_RUNTIME="/custom"), \
+             patch("startup.subprocess.run") as run:
+            desktop_commands(ROOT, Path("/selected"), Path(base), None)
+            env = run.call_args.kwargs["env"]
+            self.assertEqual(env["NIL_SDK"], "/selected")
+            self.assertEqual(env["NIL_DISPLAY_RUNTIME"], "/custom")
+
+    def test_history_window_discovers_the_sdk_without_a_planner(self):
+        with tempfile.TemporaryDirectory() as base, patch("startup.subprocess.run") as run, \
+             patch("startup.sdk_path", return_value=Path("/installed")) as discover:
+            display_command(ROOT, Path(base), None)
+            discover.assert_called_once_with(ROOT)
+            self.assertEqual(run.call_args.kwargs["env"]["NIL_SDK"], "/installed")
 
     def test_missing_prebuilt_worker_cannot_select_development_tools(self):
         with tempfile.TemporaryDirectory() as base, patch("startup.build_admission") as build:
@@ -177,6 +278,61 @@ class SelectionTests(unittest.TestCase):
         self.planner.assert_called_with("storage", "raw", "512", "auto")
         self.run_desk.assert_called_once()
         self.assertEqual(self.disk.read_bytes(), (dest / "disk.img").read_bytes())
+
+    def test_failed_initial_defaults_do_not_publish_or_boot_a_machine(self):
+        dest = self.base / "New.fission"
+        create = Choice("start", "512", "2", "tcg", False, True, "create", "8", True)
+        self.planner.side_effect = [self.planner.return_value, self.planner.return_value, {"capacity": 512}]
+        with patch("chooser.choose_machine", return_value=dest), patch("startup.review_machine", return_value=create), \
+                patch("resources.Resources.save", side_effect=ValueError("write failed")), \
+                self.assertRaisesRegex(ValueError, "write failed"):
+            self.launch()
+        self.assertEqual(list(self.base.iterdir()), [self.disk])
+        self.run_desk.assert_not_called()
+
+    def make_snapshot(self):
+        machine = self.base / "Source.fission"
+        backup = self.base / "Before.fission-snapshot"
+        with open_media(self.disk) as image, create_machine(machine, image, image.size) as disk:
+            create_snapshot(backup, disk)
+        self.args.image = backup / "snapshot.fission"
+        return backup
+
+    def test_restore_holds_the_new_machine_for_a_fresh_preboot_review(self):
+        backup = self.make_snapshot()
+        copy = self.base / "Copy.fission"
+        choice = Choice("restore", "256", "1", "tcg", True, True, "snapshot")
+
+        def review(commands, scratch, path, media, *args, **options):
+            if isinstance(media, Snapshot):
+                return choice
+            self.assertEqual(path, copy)
+            self.assertIn("restored", options["notice"])
+            with open_snapshot(backup):
+                pass
+            with self.assertRaisesRegex(ValueError, "already in use"), open_machine(copy):
+                self.fail("Released the restored disk before settings review")
+            return None
+
+        with patch("startup.review_machine", side_effect=review), patch("chooser.choose_copy", return_value=copy), \
+                patch("chooser.disk_progress"):
+            host.open_graphical(self.args, None, self.base, None, Mock())
+        self.run_desk.assert_not_called()
+        self.assertEqual((copy / "disk.img").read_bytes(), self.disk.read_bytes())
+
+    def test_failed_restore_returns_to_review_without_starting_a_guest(self):
+        backup = self.make_snapshot()
+        (backup / "disk.img").write_bytes(bytes(512))
+        copy = self.base / "Copy.fission"
+        request = Choice("restore", "256", "1", "tcg", True, False, "snapshot")
+        with patch("startup.review_machine", side_effect=[request, None]) as review, \
+                patch("chooser.choose_copy", return_value=copy), patch("chooser.disk_progress"), \
+                patch("chooser.show_error") as error:
+            self.launch()
+        self.assertIn("checksum", error.call_args.args[0])
+        self.assertIs(review.call_args_list[0].args[3], review.call_args_list[1].args[3])
+        self.assertFalse(copy.exists())
+        self.run_desk.assert_not_called()
 
     def test_recheck_acceleration_at_start(self):
         self.has_kvm.side_effect = [True, False]

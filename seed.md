@@ -18,6 +18,42 @@ it under TCG. Its serial marker follows a successful BIOS disk write.
 The tests compare the complete base disk before and after, check state
 transitions and verify cleanup on timeout and input closure.
 
+## Build the NIL SDK
+
+Fission consumes one installed SDK. The [framework](https://github.com/exec-software/exec-nilf)
+owns its 21 source units and their revisions. Starting in the parent of
+the Fission checkout, use the [framework prerequisites](https://github.com/exec-software/exec-nilf/blob/76668871ca2a4da85434397f6640cb777ea52cdb/docs/getting-started/index.md)
+including LLVM for a native build.
+
+```sh
+git clone https://github.com/exec-software/exec-nilf.git
+cd exec-nilf
+git checkout --detach 76668871ca2a4da85434397f6640cb777ea52cdb
+git submodule update --init --recursive --jobs 6
+git submodule status --recursive
+CMAKE_GENERATOR=Ninja CMAKE_BUILD_PARALLEL_LEVEL=6 NIL_RUN_TESTS=OFF ./scripts/build-sdk.sh
+export NIL_SDK="$PWD/sdk"
+cd ../exec-anomalous-reliquary-fission
+./fission --json status
+```
+
+This builds a development SDK with the framework's packaging and
+validation checks. Omit `NIL_RUN_TESTS=OFF` to run the framework's full
+CTest suite too. Run Fission's tests above separately. Each submodule
+status line should start with a space. A minus sign marks missing source,
+a plus sign marks a different commit, and `U` marks a conflict. Keep the
+pinned revisions when updating an existing checkout.
+
+The planner runs as loose bytecode with strict bounds. Newer `nilbuild`
+versions default to a bundled executable. Fission requests `--no-bundle`
+when available and verifies the reported path before copying the planner
+into a private session directory. Old bytecode may still exist after an
+SDK upgrade, so finding a file alone does not establish which build ran.
+
+The framework root contains directories named after the tools. A source
+root or the intermediate CMake binaries alone cannot supply the installed
+standard library. See [ADR 0017](docs/adr/0017-modular-nil-sdk.md).
+
 ## Prove a saved disk survives restart
 
 Use `python3 -I -B -m unittest discover -s tests -p 'test*session.py'`.
@@ -42,6 +78,94 @@ and disk locked and checks the disk again at dispatch. Raw capacity is
 bounded at 32 GiB. The per-file limit allows up to 1 GiB of additional
 qcow2 metadata. Ordinary overlays still have a 2 GiB file limit.
 See [the disk contract](docs/adr/0010-saved-machines.md).
+
+### Prove offline recovery
+
+The [snapshot tests](tests/test_snapshot.py) cover sparse disks, damaged
+data, private files, concurrent access and failed publication. Compare the
+staged copy with the **source** when taking a snapshot. Recording a digest
+of the destination alone can accept a faulty write. On restore, compare
+the staged disk against the recorded SHA-256 before publication. Hash the
+entire file, including holes. A qcow2 file length can differ from the
+guest-visible capacity. See [the snapshot format](docs/adr/0011-offline-snapshots.md).
+
+The [recovery guest tests](tests/test_snapshot_session.py) use the same
+sector fixture on raw and qcow2. The guest first writes its own boot sector,
+then recognizes it on the next boot. Restore the pre-write snapshot after
+removing the original. A fresh write followed by recognition after deleting
+the snapshot proves both rollback and independence. The [desktop test](tests/snapshot_smoke.py)
+checks cancellation, checksum review and recovery without a guest. Run it
+with `FISSION_TEST_SNAPSHOT=1 tests/desk-smoke.sh` or as part of the package test.
+
+### Verify folder storage
+
+```sh
+python3 -I -B -m unittest discover -s tests -p 'test_storage*.py'
+FISSION_TEST_STORAGE=1 tests/desk-smoke.sh
+```
+
+[Folder storage](code/storage.py) reads descriptor capacities and checks
+them against raw file lengths or qcow2 virtual sizes. A running guest
+already holds its disk lock, so a second exclusive open would prevent
+the operator from measuring the folder. Reading just the fixed geometry
+also avoids interpreting a live qcow2 dirty flag as a change in capacity.
+This is accounting only. The provider still validates a disk before use.
+
+Lock the destination directory through publication. A replaceable
+`.fission-quota` inode cannot serialize updates across its own replacement.
+Unmetered copies hold a shared lock so enabling the first limit cannot
+race them. Metered copies re-read the limit after taking the exclusive
+lock. Release it before yielding a machine. The [boundary tests](tests/test_storage.py)
+exercise a second request during publication and a concurrent change
+while the operator reviews the totals.
+
+Keep both displays from rounding capacity up to the next disk size.
+An Anomalous disk of 16 MiB plus 14 GiB of other disks under a 16 GiB
+limit leaves 1 GiB 1008 MiB. A rounded display once said 2 GiB even
+though a new 2 GiB disk was correctly refused. Check both the Ny review
+page and the CLI at that boundary.
+
+[CLI tests](tests/test_storage_session.py) check a locked qcow2 sibling,
+an exact fill, independent recovery and externally moved disks. The
+[desktop test](tests/storage_smoke.py) fills 1 GiB with a machine and a
+snapshot. It checks cancellation and refusal of another snapshot before
+clearing the limit from snapshot setup. See [ADR 0013](docs/adr/0013-folder-storage.md).
+
+### Verify the machine defaults
+
+Use a Dimension checkout with `anomalous.settings`. Set the SDK variables
+below and run the following tests from the repository root.
+
+```sh
+python3 -I -B -m unittest discover -s tests -p test_preferences_worker.py
+python3 -I -B -m unittest discover -s tests -p test_resources.py
+python3 -I -B -m unittest discover -s tests -p test_settings_session.py
+FISSION_TEST_SETTINGS=1 tests/desk-smoke.sh
+```
+
+The [Ny worker](code/preferences.ny) opens a single property in the
+machine's own Dimension store. The [Linux host](code/resources.py)
+passes only the directory descriptor to that worker. `/proc/self/fd/N/.`
+denotes the pinned directory even if its original path is renamed. The
+directory and its contents stay private to the operator. The disk, model,
+approval worker and guest never receive a settings binding.
+
+The first write publishes a complete directory. Later edits carry the
+last observed Dimension version. Reset writes the value `defaults` and
+retains the lock file and advances the current record version. A missing
+folder means an unconfigured machine. A damaged folder stops setup.
+Never replace an invalid store with an empty one. To recover just the
+disk, use the offline snapshot and restore commands. See
+[the resources decision](docs/adr/0012-machine-defaults.md).
+
+The packaged settings worker runs natively. The source launcher uses the
+strict NIL interpreter. Both call `open_portable_settings`. With Dimension
+`c938294` and NIL `0153d1e`, converting binary settings framing to native
+text failed on a NUL. Dimension `6266824` reads the fields separately.
+The portable reader rejects a NUL inside a value before constructing
+native text. The worker tests alternate native and interpreted updates
+on the same store and verify that a malformed record remains untouched.
+Fission resource values are ASCII, so earlier stores need no migration.
 
 ## Check the application kit
 
@@ -69,30 +193,52 @@ FISSION_ROOT="$PWD" bash "$kit/code/tests/fission.sh"
 These checks use a simulated caller and guest. They grant no access to
 a live VM. The host must authenticate callers and authorize each action.
 
+To check the Studio menu and placement with the SDK revision below,
+set `LAMBDA_ROOT` to the absolute path to the Lambda checkout. Use a
+writable development copy of Dimension for its temporary build files.
+
+```sh
+"$kit/dimension" palette "$PWD/code/fission.nildata"
+FISSION_ROOT="$PWD" DIMENSION_REACTOR_NATIVE=1 make -C "$kit" fission-placement
+```
+
+The menu offers a new profile, the overview layout and each of the two
+guest cards. The headless host stays out. The SDK test places both cards
+in a compatible Studio tile and rejects stale and partial placements.
+It checks native and interpreted results without registering a running
+desktop or granting a guest operation.
+
 ## Build the Lambda window
 
 The optional desktop uses Linux, Bash, jq and a graphical session with
-Wayland or X11. Start with the same flat SDK as the CLI. The build reads
-four trusted development trees. Their default locations are siblings of
-this repository. Set the overrides to absolute checkout directories when
-using another layout.
+Wayland or X11. The flat SDK above builds all five executables. Check out
+the three projects below as siblings of Fission or set the overrides to
+absolute directories. Building the desktop requires access to the Lambda
+and NIL Display repositories. The CLI and its Ny tests use the public SDK.
 
 | Override | Sibling directory | Required contents |
 | --- | --- | --- |
-| `DIMENSION_ROOT` | `exec-anomalous-dimension` | `dimension`, `anomalous.admission`, `anomalous.application` and the Lambda bridge |
+| `DIMENSION_ROOT` | `exec-anomalous-dimension` | `dimension`, `anomalous.admission`, `anomalous.application`, `anomalous.inventory`, `anomalous.settings` and the Lambda bridge |
 | `LAMBDA_ROOT` | `exec-lambda` | Lattice, surface, host and Linux display sources |
-| `NIL_DISPLAY_ROOT` | `exec-nil-framework-display` | Matrix sources and `build/linux-nested.so` from `make` |
-| `NIL_DISPLAY_RUNTIME` | `exec-nil-framework-display-runtime` | Built NIL Framework with `display.v1`, `build/bin` tools and `nilstd/src` |
+| `NIL_DISPLAY_ROOT` | `exec-nilf-display` | Matrix sources and `build/linux-nested.so` from `make` |
 
 The tested development revisions are
-[Dimension 86a07cd](https://github.com/exec-software/exec-anomalous-dimension/tree/86a07cda8624e04c077ce4fc91eaa06529493a61)
+[Dimension 62e8453](https://github.com/exec-software/exec-anomalous-dimension/tree/62e8453fe9e7b731ad8f5d57ce3574ed3cc2a566)
 from `sdk/dimension-v1-rc.1`,
 [Lambda c6ee778](https://github.com/exec-software/exec-lambda/tree/c6ee7786690390bcf22a93077cc0bc7623dc1ece),
-[NIL Display 1697ff2](https://github.com/exec-software/exec-nil-framework-display/tree/1697ff2e53ab53af219cad5fe81273b45546e3e0)
-and [the display runtime b13a6bd](https://github.com/exec-software/exec-nil-framework/tree/b13a6bd4abaa921a555e7d716bbb973cbb5fec9b).
-Use the display runtime's `build/bin` tools for the window. The flat SDK
-builds the planner and private worker. Dimension `4ca4c77` predates the
-session and receipt API. The desk refuses to boot with that older kit.
+and [NIL Display 1697ff2](https://github.com/exec-software/exec-nilf-display/tree/1697ff2e53ab53af219cad5fe81273b45546e3e0).
+Build the nested provider with `make -C ../exec-nilf-display`. Both Matrix
+files declare the same book. The compiler also needs the provider's
+`src` directory on its import path to resolve `nildisplay.types`. The
+Lambda lattice and catalogue both export `atom_named`. Fission and the
+Dimension bridge qualify catalogue calls explicitly.
+
+The worker imports `anomalous.inventory` even for direct sessions. Use
+a kit with the inventory, session and receipt APIs. For an older SDK
+without display support, set `NIL_DISPLAY_RUNTIME` to the
+[separate build of b13a6bd](https://github.com/exec-software/exec-nilf/tree/b13a6bd4abaa921a555e7d716bbb973cbb5fec9b)
+with tools in `build/bin` and library sources in `nilstd/src`. The old
+`exec-nil-framework-display` directory name also remains supported.
 
 ```sh
 ./fission desk /path/to/an/offline.img
@@ -115,19 +261,28 @@ inside `Option<admission_result>` failed validation on three newer NIL VMs.
 The direct version passed issue, consume and replay across all 16 pairings
 of compilers and interpreters from `167ae3a`, `d4441ae`, `dfd0800` and
 `ac6f1bf`. Native lowering of `text.from_bytes` failed on `d4441ae`.
-[NIL 0153d1e](https://github.com/exec-software/exec-nil-framework/tree/0153d1e4824ec63dc4d815d664af9007b5bd308c)
+[NIL 0153d1e](https://github.com/exec-software/exec-nilf/tree/0153d1e4824ec63dc4d815d664af9007b5bd308c)
 can assemble and link the bounded reader and the admission worker. Set
 `FISSION_APPROVAL_RUNTIME=native` for that source build. The compatibility
 default is `vm`. A failed native build stops the launch.
 
 ## Stage the Linux application
 
-Use the four display and Dimension trees above and a flat native SDK
-with `nilstd`, `LICENSE`, the compiler, assembler, linker and interpreter.
+Use the three development trees above and a flat native SDK with
+`nilstd`, `LICENSE`, `nilbuild`, the compiler, assembler, linker and interpreter.
 Add GNU binutils for `strip`. Give the builder a new directory under an
-existing parent. It creates a temporary sibling, compiles the three Ny
+existing parent. It creates a temporary sibling, compiles the five Ny
 programs, copies the local display provider and Linux adapter, then runs
-the planner, setup display and five issue, consume and replay checks.
+the planner and five issue, consume and replay checks. It also creates a
+tiny saved disk, persists a custom configuration, checks it on reopen,
+takes a snapshot and compares the recovered bytes with the original.
+It verifies that reset and recovery both return to profile defaults.
+It registers the staged prefix in a temporary Dimension inventory and
+verifies the four Reactor commands and the two-card Lambda placement.
+The same inventory must admit a reviewed status read, pause, resume
+and shutdown, refuse a stale revision and reject assistant startup.
+SDL's dummy backend renders the catalogue, ordinary setup, snapshot
+review, restored setup and folder usage.
 Only a complete build moves into place.
 
 ```sh
@@ -150,7 +305,25 @@ picker and still requires setup confirmation.
 Run `tests/package-smoke.sh` with Zenity, `desktop-file-validate` and the display
 test tools below. It stages and moves the prefix to a path containing a
 space, clears the SDK overrides, restricts `PATH` to system tools and runs
-the real session tests. Set `FISSION_TEST_MODEL` and `FISSION_LLAMA` as
+the real session tests. [Catalogue checks](tests/catalogue_smoke.py) use
+a private copy with only Python on PATH. They move the package, change
+a worker, add an unexpected view and try stale and damaged inventories.
+The [admission test](tests/catalogue_admission_smoke.py) uses the real
+packaged worker with a simulated QMP monitor. It changes the build or
+registration after planning starts and checks lock contention in both
+directions against Dimension.
+With `FISSION_TEST_CATALOGUE=1`, the display test also withdraws the
+registration during setup, verifies no provider invocation and boots
+through the replacement registration. Use a packaged `FISSION_LAUNCHER`
+for this check. With the offline model enabled, the
+[live test](tests/catalogue_assistant_smoke.py) withdraws during review
+and replaces a registration during text entry. Check that pending work
+is cancelled, typing cannot issue commands and manual control survives.
+With `FISSION_TEST_HISTORY=1`, the [history test](tests/history_smoke.py)
+compares seven live proposals with the file, including pending rows,
+denials, approved status reads and distinct receipt tags. It opens the
+Ny viewer after shutdown and verifies the file is unchanged.
+Set `FISSION_TEST_MODEL` and `FISSION_LLAMA` as
 below to include offline inference. The setup test checks for the absence
 of QEMU before confirmation and verifies the selected resources after
 startup. The startup display can replace its first X window. Resolve the
@@ -181,7 +354,9 @@ tests/desk-smoke.sh /path/to/an/offline.img
 The saved-machine test exercises the GTK save dialog in a temporary home,
 cancels once, installs the small generated ISO, checks the disk lock and
 requires separate ACPI and force decisions. It reopens from the marker
-after removing the installer. This test needs Zenity 4 and X11.
+after removing the installer. It checks that the chosen memory and CPU
+count persist while the console and installer choices do not. This test
+needs Zenity 4 and X11.
 
 The [boundary tests](tests/test_desk.py) check stale frames, disconnects
 and changes while the planner is running. The
@@ -230,13 +405,29 @@ without requiring a model or GUI.
   [The provider](code/provider.py) owns the child and its private
   [QMP connection](code/monitor.py).
 - [Desktop packaging](code/package.py) stages the private runtime.
+- The [catalogue host](code/catalogue.py) measures the packaged tree.
+  Keep the file list and execution flags in sync with packaging. Even
+  generated files such as Python bytecode invalidate a registration.
+  The [Ny worker](code/catalogue.ny) restores the reviewed build and
+  places the overview through Dimension. See [ADR 0014](docs/adr/0014-card-catalogue.md).
   [The Linux picker](code/chooser.py) selects a file for the
   [Ny setup window](code/desk-setup.ny). [Startup](code/startup.py)
   checks the exact settings response.
 - [The Lambda entry](code/desk.ny) paints the [checked layout](code/desk-layout.ny).
   [The Linux controller](code/desk.py) separates proposals from decisions.
   [Admission transport](code/admission.py) keeps the
-  [Ny worker](code/approval.ny) private.
+  [Ny worker](code/approval.ny) private. For catalogue assistants, pass
+  only the reviewed directory descriptor and edition to the worker. It
+  verifies the inventory receipt and closes the session before replying.
+  After planning, hold Dimension’s inventory lock through the final
+  checks and provider operation. Never hold it during inference or review.
+  See [ADR 0016](docs/adr/0016-catalogue-admission.md).
+- [Private history](code/history.py) records an opt-in sequence of reviewed
+  proposals, decisions, verified public tags and provider outcomes. A live
+  reader copies only the observed prefix. Never hold a reader lock across
+  a review or feed a record back into dispatch. The [Ny viewer](code/desk-history.ny)
+  receives a separate validated snapshot without tags. See
+  [ADR 0015](docs/adr/0015-assistant-history.md).
 - [Local inference](code/local_model.py) pins the model and runs one
   isolated classifier. It receives no guest handle or admission object.
 - [NIL project](nil.project.nildata) names the compiler entry point.

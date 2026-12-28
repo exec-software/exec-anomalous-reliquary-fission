@@ -26,8 +26,8 @@ end fn
 # Lambda searches card metadata. Dimension also searches the verbs and
 # headless modules, so its results are intentionally broader.
 fn catalogue_matches(pack: lambda_package) -> bool
-  let status = atom_named(pack.catalogue, pack.names, "org.anomalous.fission.status")
-  let controls = atom_named(pack.catalogue, pack.names, "org.anomalous.fission.lifecycle")
+  let status = lambda.host.catalogue::atom_named(pack.catalogue, pack.names, "org.anomalous.fission.status")
+  let controls = lambda.host.catalogue::atom_named(pack.catalogue, pack.names, "org.anomalous.fission.lifecycle")
   if status == not_found or controls == not_found then return false end if
   for query in ["", "Fission", "vm"]
     if vec_length(search(pack.catalogue, pack.names, query)) != 2 then return false end if
@@ -62,7 +62,12 @@ pub fn divider(source: text) -> i32
 
   let result = lambda_view(source, "")
   if result.is_error() then return -1 end if
-  let view = result.unwrap()
+  return placed_divider(result.unwrap())
+end fn
+
+# A fresh Reactor placement must satisfy the same geometry and card order
+# as the regular desk before the host can advertise its commands.
+pub fn placed_divider(view: lambda_layout) -> i32
   let page = view.page
   if not check(page) or cell_count(page) != 1 or card_count(page) != 2 or
      value_at(page.cell_kind, 0) != kind_tile or value_at(page.cell_arrangement, 0) != arrange_columns then

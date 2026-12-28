@@ -39,19 +39,57 @@
   Verified a guest acknowledgment, an ignored request and a separate
   operator-only force decision. Rebooted copies of Anomalous and Lambda
   on KVM. Lambda shut down in response to ACPI and passed a qcow2 check.
+- The CLI and Ny setup window capture offline disk snapshots, check
+  SHA-256 and restore into a new machine. Verified raw and qcow2 rollback
+  inside independent TCG guests and restored an Anomalous disk graphically.
+- Dimension's Studio palette lists the profile, layout and both guest
+  cards. Its native and interpreted tests place the two cards together
+  in a compatible tile and reject stale and partial placements.
+- Ny setup and the CLI can remember memory, processor count and
+  acceleration in a separate Dimension settings store for each machine.
+  Verified QEMU resource arguments, one-boot overrides, recovery isolation
+  and reset. No settings operation starts a guest. The native worker and
+  interpreted source build share Dimension's portable settings format.
+
+- The Ny desktop and offline CLI report virtual disk capacity and free
+  filesystem space. An optional [folder limit](adr/0013-folder-storage.md)
+  covers new machines, snapshots and restores. Verified exact fits,
+  concurrent requests, over-limit moves and a refused desktop snapshot
+  without starting a guest.
+
+- The [personal catalogue](adr/0014-card-catalogue.md) records a reviewed
+  Linux build, searches four public commands and opens both Lambda cards.
+  Verified relocation and cancellation. Withdrawing the registration
+  during setup stopped launch before QEMU. A fresh registration booted
+  a disposable guest under TCG.
+
+- A private [assistant history](adr/0015-assistant-history.md) records
+  operator decisions, verified Dimension tags and guest outcomes on
+  request. Compared seven live reviews with their pipe responses and
+  reopened the Ny viewer without a guest. Simulated a write failure on
+  each side of dispatch. Manual controls remained available.
+
+- [Catalogue admission](adr/0016-catalogue-admission.md) keeps an active
+  local assistant tied to the reviewed build. Withdrew a pending pause
+  on a running guest and reinstalled the same build. Manual controls
+  still worked and the assistant stayed disconnected. Verified that a
+  change after approval blocked the simulated monitor command.
+
+- [Modular NIL Framework](adr/0017-modular-nil-sdk.md) supplies one SDK
+  for the planner, workers and Lambda window. Verified all 21 source
+  units at their pinned commits. Rendered the window in native and
+  interpreted builds and booted a test guest with both generations
+  of the project driver.
 
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
    Anomalous person and assistant sessions, revocable guest and media
-   handles and durable, access-controlled evidence. Use that boundary
+   handles and independently verifiable evidence. Use that boundary
    before accepting requests from a connected assistant service.
-2. **Install into Lambda.** Package the two cards for the desktop catalogue.
-   Host the guest console inside the application once the display provider
-   supports foreign content. The installed host accepts Monitor and
-   Signal today. Fission still needs a verified host registration.
-3. **Extend disk management.** Add offline recovery, snapshots and aggregate
-   storage quotas. Persist optional resource settings separately from the
-   disk. Keep the current one-use consent model.
-4. **Ship on Anomalous.** Replace the Linux development adapter with a native
+2. **Install into Lambda.** Add verified Fission registration to the
+   installed host, which currently accepts Monitor and Signal. Host the
+   guest console inside the application once the display provider
+   supports foreign content.
+3. **Ship on Anomalous.** Replace the Linux development adapter with a native
    provider, sign a Reliquary and verify normal installation and execution.

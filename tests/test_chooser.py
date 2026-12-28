@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
-from chooser import choose_image, choose_installer, choose_machine, show_error
+from chooser import choose_copy, choose_image, choose_installer, choose_machine, show_error
 
 
 class ChooserTests(unittest.TestCase):
@@ -56,6 +56,21 @@ class ChooserTests(unittest.TestCase):
         self.reply(0, b"/tmp/Copy one.fission/machine.fission\n")
         self.assertEqual(choose_image(), "/tmp/Copy one.fission/machine.fission")
         self.assertIn("machine.fission", " ".join(self.run.call_args.args[0]))
+
+    def test_snapshot_and_restore_default_to_siblings_of_the_opened_bundle(self):
+        source = Path("/tmp/Guest.fission/machine.fission")
+        backup = Path("/tmp/Guest backup.fission-snapshot")
+        self.reply(output=b"/tmp/Before upgrade\n")
+        self.assertEqual(choose_copy(source, restoring=False), "/tmp/Before upgrade.fission-snapshot")
+        self.assertIn("--filename=" + str(backup), self.run.call_args.args[0])
+        self.reply(output=b"/tmp/Recovered.fission\n")
+        self.assertEqual(choose_copy(backup / "snapshot.fission", restoring=True), "/tmp/Recovered.fission")
+        self.assertIn("--filename=/tmp/Guest backup recovered.fission", self.run.call_args.args[0])
+        self.reply(1)
+        self.assertIsNone(choose_copy(backup, restoring=True))
+        self.assertIsNone(choose_copy(source, restoring=False))
+        self.assertIsNone(choose_image())
+        self.assertIn("snapshot.fission", " ".join(self.run.call_args.args[0]))
 
     def test_cancel_even_with_harmless_gtk_warnings(self):
         self.reply(1, errors=b"Gtk-Message: GtkDialog mapped without a transient parent.\n")

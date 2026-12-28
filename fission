@@ -6,7 +6,9 @@
 
 import argparse
 from contextlib import ExitStack
+from dataclasses import asdict
 import fcntl
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -23,10 +25,14 @@ sys.path.insert(0, str(ROOT / "code"))
 # A staged prefix has an explicit runtime and contains no source project.
 RUNTIME = None if (ROOT / "nil.project.nildata").is_file() else ROOT / "runtime"
 
-from machine import capacity_bytes, create_machine, open_machine
+from machine import (Snapshot, capacity_bytes, create_machine, create_snapshot, open_machine,
+                     open_snapshot, restore_snapshot, verify_snapshot)
 from media import open_media
 from monitor import MonitorError
 from provider import Refused, launch
+from resources import Defaults, Resources
+from storage import MAX_GIB, StorageError, storage
+from toolchain import planner_sdk, sdk_path
 
 
 def has_kvm():
@@ -37,32 +43,32 @@ def has_kvm():
         return False
 
 
-def sdk_path():
-    if os.getenv("NIL_SDK"):
-        return Path(os.environ["NIL_SDK"]).resolve()
-    local = ROOT / ".execute/djinn-runtime/nil-sdk/bin"
-    if (local / "nilbuild").is_file():
-        return local
-    found = shutil.which("nilbuild")
-    return Path(found).resolve().parent if found else None
-
-
 def build_planner(sdk, scratch):
-    if not sdk or not all((sdk / tool).is_file() for tool in ("nilbuild", "nilinterpreter")):
-        raise Refused("Set NIL_SDK to the directory containing nilbuild and nilinterpreter.")
+    if not planner_sdk(sdk):
+        raise Refused("Set NIL_SDK to the installed SDK directory with nilbuild, nilcompiler, nilinterpreter and nilstd.")
+    # Both generations report 1.0.0. Only newer drivers bundle by default
+    # and expose the switch to retain the separate, strict-bounds VM route.
+    driver = sdk / "nilbuild"
+    options = subprocess.run([driver, "--help"], cwd=ROOT, stdin=subprocess.DEVNULL,
+                             capture_output=True, check=True, timeout=10).stdout.split()
+    mode = ["--no-bundle"] if b"--no-bundle" in options else []
     # nilbuild refuses a concurrent writer. Serialize only the build, so
     # separate guest sessions in this checkout can still run in parallel.
     with (ROOT / "nil.project.nildata").open("rb") as manifest:
         fcntl.flock(manifest, fcntl.LOCK_EX)
         build = subprocess.run(
-            [sdk / "nilbuild", "build", "--project", "nil.project.nildata", "--sdk", sdk],
+            [driver, "build", *mode, "--project", "nil.project.nildata", "--sdk", sdk],
             stdin=subprocess.DEVNULL, capture_output=True, cwd=ROOT, timeout=90,
         )
         if build.returncode:
             raise RuntimeError((build.stderr or build.stdout).decode(errors="replace")[-2048:])
-        # The checked rules for a live session must survive a concurrent rebuild.
+        # A checkout may contain both an executable and bytecode from a
+        # previous SDK. Copy only the artifact reported by this invocation.
+        output = ROOT / ".execute/djinn-void/build/fission.nil"
+        if build.stdout.rstrip(b"\r\n") != os.fsencode(output) or not output.is_file():
+            raise Refused("nilbuild did not produce the requested Fission bytecode.")
         artifact = Path(scratch) / "fission.nil"
-        shutil.copyfile(ROOT / ".execute/djinn-void/build/fission.nil", artifact)
+        shutil.copyfile(output, artifact)
 
     return planner_command([sdk / "nilinterpreter", "--no-ai", "--strict-bounds", artifact, "--"])
 
@@ -87,30 +93,80 @@ def parse_args():
     parser.add_argument("--json", action="store_true", help="write one JSON object per observation")
     commands = parser.add_subparsers(dest="mode", required=True)
     commands.add_parser("status", help="check host prerequisites without opening any disk")
+    history = commands.add_parser("history", help="read a private file of assistant reviews without a guest")
+    history.add_argument("file", type=Path)
+    history.add_argument("--window", action="store_true", help="show the read-only Lambda viewer")
+
+    def recording_option(part):
+        part.add_argument("--record", type=Path, metavar="FILE",
+                          help="record assistant reviews in a new file under a private 0700 folder")
+
+    cards = commands.add_parser("cards", help="manage the packaged overview in a local Dimension catalogue")
+    controls = cards.add_subparsers(dest="operation", required=True)
+    for name, description in (
+        ("init", "create a new empty, private catalogue"),
+        ("plan", "review a registration, replacement or withdrawal"),
+        ("apply", "publish the exact reviewed change"),
+        ("list", "verify the installation and search its Reactor commands"),
+        ("open", "open the registered overview for setup"),
+    ):
+        part = controls.add_parser(name, help=description, description=description, allow_abbrev=False)
+        part.add_argument("store", type=Path, help="dedicated catalogue directory outside the package")
+        if name in ("plan", "apply"):
+            part.add_argument("--withdraw", action="store_true", help="remove this catalogue registration")
+        if name == "apply":
+            part.add_argument("--approve", required=True, metavar="DIGEST", help="exact proposal digest from plan")
+        if name == "list":
+            part.add_argument("--search", default="", metavar="QUERY", help="filter public placement commands")
+        if name == "open":
+            recording_option(part)
+            part.add_argument("image", nargs="?", help="optional local image, machine or snapshot")
+            part.add_argument("--assistant", type=Path, metavar="MODEL.gguf", help="enable offline suggestions")
+            part.set_defaults(requests=False)
+    usage = commands.add_parser("storage", help="inspect or limit the virtual disk capacity in one folder")
+    usage.add_argument("directory", type=Path, help="parent of saved machines and snapshots")
+    policy = usage.add_mutually_exclusive_group()
+    policy.add_argument("--limit", metavar="GiB", help="set the folder limit in whole GiB (1–65536)")
+    policy.add_argument("--clear", action="store_true", help="remove the limit without touching any disks")
     create = commands.add_parser("create", help="create an independent writable machine without booting it")
     create.add_argument("image", help="offline raw disk, standalone qcow2 or installer ISO")
     create.add_argument("destination", type=Path, help="new NAME.fission directory")
     create.add_argument("--capacity", metavar="GiB", default="auto", help="blank disk for an ISO, 1–32 GiB (default 8)")
-    setup = commands.add_parser("open", help="choose a local image and review settings before boot")
+    snapshot = commands.add_parser("snapshot", help="copy a powered-off saved machine to a new disk snapshot")
+    snapshot.add_argument("machine", type=Path, help="saved .fission machine or its machine.fission file")
+    snapshot.add_argument("destination", type=Path, help="new NAME.fission-snapshot directory")
+    check = commands.add_parser("check-snapshot", help="verify a snapshot's disk format, size and SHA-256")
+    restore = commands.add_parser("restore", help="verify and restore a disk snapshot into a new machine")
+    for command in (check, restore):
+        command.add_argument("snapshot", type=Path, help=".fission-snapshot directory or its snapshot.fission file")
+    restore.add_argument("destination", type=Path, help="new NAME.fission directory")
+    setup = commands.add_parser("open", help="review a local image, saved machine or disk snapshot")
     setup.add_argument("image", nargs="?", help="skip the file picker with a local image")
     setup.add_argument("--assistant", type=Path, metavar="MODEL.gguf",
                        help="enable offline suggestions in the guest controls")
+    recording_option(setup)
     setup.set_defaults(requests=False)
     for command, description in (
+        ("configure", "show, save or reset a powered-off machine's resource defaults"),
         ("inspect", "identify media and plan resources without starting QEMU"),
         ("desk", "open a Lambda control window for one guest"),
         ("run", "start a foreground session, accepting commands on standard input"),
         ("verify", "start, pause, resume and power off a guest"),
     ):
         part = commands.add_parser(command, help=description, description=description)
-        part.add_argument("image", help="offline BIOS image or saved .fission machine")
-        part.add_argument("--memory", default="auto", metavar="MiB", help="64–4096 MiB")
-        part.add_argument("--cpus", default="auto", metavar="N", help="1–4 virtual CPUs")
-        part.add_argument("--accel", choices=("auto", "kvm", "tcg"), default="auto")
+        configuring = command == "configure"
+        part.add_argument("image", help="saved .fission machine" if configuring else "offline BIOS image or saved machine")
+        part.add_argument("--memory", metavar="MiB", help="64–4096 MiB or auto")
+        part.add_argument("--cpus", metavar="N", help="1–4 virtual CPUs or auto")
+        part.add_argument("--accel", choices=("auto", "tcg") if configuring else ("auto", "kvm", "tcg"))
+        if configuring:
+            part.add_argument("--reset", action="store_true", help="restore automatic profile defaults")
+            continue
         if command == "inspect":
             continue
         part.add_argument("--cdrom", metavar="ISO", help="boot a saved raw machine from this read-only installer")
         if command == "desk":
+            recording_option(part)
             part.add_argument("--window", action="store_true", help="also show the guest console")
             source = part.add_mutually_exclusive_group()
             source.add_argument("--requests", action="store_true",
@@ -126,10 +182,21 @@ def parse_args():
         else:
             part.add_argument("--window", action="store_true", help="show the guest in a GTK window")
     args = parser.parse_args()
+    if getattr(args, "record", None) is not None and not (args.requests or args.assistant):
+        parser.error("--record requires --assistant or --requests.")
+    if args.mode == "history" and args.json and args.window:
+        parser.error("Choose either --json or --window for history.")
+    if args.mode == "storage" and args.limit is not None:
+        if not re.fullmatch(r"[1-9][0-9]{0,4}", args.limit) or int(args.limit) > MAX_GIB:
+            parser.error("Choose a storage limit of 1 to 65536 whole GiB.")
+        args.limit = int(args.limit)
     if args.mode == "create" and len(args.capacity) > 12:
         parser.error("Invalid disk capacity.")
-    if args.mode not in ("status", "open", "create") and any(len(n) > 16 for n in (args.memory, args.cpus)):
-        parser.error("Invalid memory or CPU count.")
+    if args.mode in ("configure", "inspect", "desk", "run", "verify"):
+        if any(n is not None and len(n) > 16 for n in (args.memory, args.cpus)):
+            parser.error("Invalid memory or CPU count.")
+        if args.mode == "configure" and args.reset and any(n is not None for n in (args.memory, args.cpus, args.accel)):
+            parser.error("Use --reset on its own, without resource options.")
     if args.mode in ("run", "verify"):
         if not 0 < args.timeout <= 300 or not 0 <= getattr(args, "settle", 0) <= 300:
             parser.error("Use a timeout above zero and a delay from 0 to 300 seconds (maximum 300).")
@@ -180,15 +247,21 @@ def interactive(session, act, emit):
     emit("exit", state="stopped")
 
 
-def selected_media(path):
-    if Path(path).suffix == ".fission":
+def selected_media(path, *, setup=False):
+    target = Path(path)
+    if target.suffix == ".fission-snapshot" or (
+            target.name == "snapshot.fission" and target.parent.suffix == ".fission-snapshot"):
+        if not setup:
+            raise Refused("Restore this disk snapshot to a new machine before booting it.")
+        return open_snapshot(path)
+    if target.suffix == ".fission":
         return open_machine(path)
     return open_media(path)
 
 
-def new_machine(planner, source, destination, requested):
+def new_machine(planner, source, destination, requested, *, initialize=None):
     capacity = planner("storage", source.kind, str(capacity_bytes(source)), requested)["capacity"]
-    return create_machine(destination, source, capacity)
+    return create_machine(destination, source, capacity, initialize=initialize)
 
 
 def installer(stack, media, path):
@@ -200,29 +273,42 @@ def installer(stack, media, path):
     return cd
 
 
-def open_graphical(args, sdk, scratch, executable, emit):
-    from chooser import choose_image, choose_installer, choose_machine
+def open_graphical(args, sdk, scratch, executable, emit, *, registration=None):
+    from chooser import choose_copy, choose_image, choose_installer, choose_machine, disk_progress, show_error
     from desk import run_desk
-    from startup import desktop_commands, review_machine
+    from startup import desktop_commands, review_folder, review_machine
 
     if not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
         raise Refused("Select a graphical session to open Fission.")
-    if not executable:
-        raise Refused("Install qemu-system-x86_64 to run a guest.")
-    image = args.image or choose_image()
     commands = planner = None
+    if registration:
+        from startup import review_catalogue
+        recheck = registration.recheck
+        commands = desktop_commands(ROOT, sdk, scratch, RUNTIME)
+        if not review_catalogue(commands[0], scratch, registration.edition):
+            return
+    image = args.image or choose_image()
+    resources = Resources(ROOT, sdk, scratch, RUNTIME)
     while image is not None:
-        with selected_media(image) as media, ExitStack() as disks, ExitStack() as optical:
+        with ExitStack() as selected, ExitStack() as disks, ExitStack() as optical:
+            if registration:
+                recheck()
+            media = selected.enter_context(selected_media(image, setup=True))
             cdrom = cd_path = None
+            notice = ""
             if planner is None:
                 planner = session_planner(sdk, scratch)
-                commands = desktop_commands(ROOT, sdk, scratch, RUNTIME)
+                commands = commands or desktop_commands(ROOT, sdk, scratch, RUNTIME)
             kvm = has_kvm()
-            suggested = planner("plan", media.kind, "auto", "auto", "auto",
-                                "available" if kvm else "unavailable")
+            defaults = resources.read(media)
+            suggested = defaults.plan(planner, media.kind, kvm)
+            if defaults.customized:
+                notice = "Using saved defaults."
             choice = None
             while True:
                 options = {"cdrom": cd_path} if cd_path else {}
+                if notice:
+                    options["notice"] = notice
                 choice = review_machine(commands[0], scratch, image, media, suggested, kvm,
                                         args.assistant is not None, choice, **options)
                 if choice is None:
@@ -234,6 +320,61 @@ def open_graphical(args, sdk, scratch, executable, emit):
                         continue
                     image = replacement
                     break
+                # Selecting KVM saves an automatic preference so a different
+                # host can fall back to TCG. An unavailable toggle retains
+                # the existing preference, even on a software-only host.
+                preference = ("auto" if choice.engine == "kvm" else "tcg") if kvm else defaults.preference
+                if choice.action == "usage":
+                    try:
+                        result = review_folder(commands[0], scratch, image, media, suggested, kvm,
+                                               args.assistant is not None, choice)
+                        if result is None:
+                            return
+                        if result:
+                            notice = result
+                    except (OSError, ValueError) as exc:
+                        show_error(str(exc), title="Folder storage unavailable")
+                    continue
+                if choice.action in ("save", "reset"):
+                    if choice.action == "reset":
+                        suggested = Defaults().plan(planner, media.kind, kvm)
+                        defaults = resources.save(media, defaults)
+                        notice = "Defaults reset."
+                    else:
+                        suggested = defaults.plan(planner, media.kind, kvm, choice.memory, choice.cores, preference)
+                        defaults = resources.save(media, defaults, suggested, preference)
+                        notice = "Defaults saved."
+                    choice = choice._replace(memory=str(suggested["memory_mib"]), cores=str(suggested["cpus"]),
+                                             engine=suggested["accelerator"])
+                    continue
+                if choice.action in ("snapshot", "check", "restore"):
+                    notice = ""
+                    try:
+                        if choice.action == "check":
+                            with disk_progress("Checking the snapshot against its recorded SHA-256…"):
+                                verify_snapshot(media)
+                            notice = "Snapshot checksum matched."
+                            continue
+                        restoring = choice.action == "restore"
+                        destination = choose_copy(image, restoring=restoring)
+                        if destination is None:
+                            continue
+                        if restoring:
+                            with disk_progress("Copying and checking the recovered machine…"):
+                                restored = disks.enter_context(restore_snapshot(destination, media))
+                            selected.close()
+                            # Keep the new disk pinned. Require another setup
+                            # decision before any provider or assistant starts.
+                            media, image = restored, destination
+                            choice = choice._replace(storage="saved")
+                            notice = "Machine restored. Check settings before starting."
+                        else:
+                            with disk_progress("Saving the disk snapshot and computing SHA-256…"):
+                                create_snapshot(destination, media)
+                            notice = "Snapshot saved."
+                    except (OSError, ValueError) as exc:
+                        show_error(str(exc), title="Disk operation failed")
+                    continue
                 if choice.action == "cdrom":
                     if cdrom is not None:
                         optical.close()
@@ -244,6 +385,10 @@ def open_graphical(args, sdk, scratch, executable, emit):
                             cdrom = installer(optical, media, cd_path)
                     continue
 
+                if choice.action != "start" or isinstance(media, Snapshot):
+                    raise Refused("Choose a machine before starting a guest.")
+                if not executable:
+                    raise Refused("Install qemu-system-x86_64 to run a guest.")
                 creating = choice.storage == "create"
                 if creating:
                     destination = choose_machine()
@@ -256,11 +401,23 @@ def open_graphical(args, sdk, scratch, executable, emit):
                 disk = media
                 if creating:
                     capacity = choice.capacity if installing else "auto"
-                    disk = disks.enter_context(new_machine(planner, media, destination, capacity))
+                    initialize = None
+                    if choice.remember:
+                        initialize = partial(resources.save, current=Defaults(), plan=plan, preference=preference)
+                    if registration:
+                        recheck()
+                    try:
+                        disk = disks.enter_context(new_machine(planner, media, destination, capacity, initialize=initialize))
+                    except StorageError as exc:
+                        show_error(str(exc), title="Disk operation failed")
+                        continue
                     if installing:
                         cdrom = media
+                if registration:
+                    recheck()
                 args.window = choice.console
-                run_desk(commands, scratch, args, executable, disk, plan, planner, emit, choice.dark, cdrom)
+                run_desk(commands, scratch, args, executable, disk, plan, planner, emit, choice.dark, cdrom,
+                         registration)
                 return
 
 
@@ -281,8 +438,73 @@ def main(args):
         else:
             print(line, flush=True)
 
+    if args.mode == "history":
+        from history import read_history
+        report = read_history(args.file)
+        if args.window:
+            from startup import display_command
+            if not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+                raise Refused("Select a graphical session to view the history window.")
+            with tempfile.TemporaryDirectory(prefix="fission-ny-") as work:
+                scratch = Path(work).resolve()
+                panel = scratch / "reviews"
+                panel.write_text(report.panel(), encoding="ascii")
+                command = display_command(ROOT, scratch, RUNTIME)
+                subprocess.run([*command, panel, "--history"], check=True, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, env=dict(os.environ, SDL_APP_NAME="Fission"))
+        elif args.json:
+            emit("history", **asdict(report))
+        else:
+            report.describe()
+        return 0
+
+    if args.mode == "cards":
+        if RUNTIME is None:
+            raise Refused("Use bin/fission from a packaged Linux build to manage its cards.")
+        from catalogue import catalogue, opening
+        prefix = ROOT.parents[1]
+        if args.operation == "open":
+            registration = opening(prefix, args.store)
+            args.mode = "open"
+            with tempfile.TemporaryDirectory(prefix="fission-ny-") as scratch:
+                open_graphical(args, None, Path(scratch).resolve(), shutil.which("qemu-system-x86_64"),
+                               emit, registration=registration)
+        else:
+            result = catalogue(prefix, args.store, args.operation, approve=getattr(args, "approve", "-"),
+                               withdraw=getattr(args, "withdraw", False), search=getattr(args, "search", ""))
+            if args.json:
+                emit("catalogue", operation=args.operation, **asdict(result))
+            else:
+                result.describe(args.operation)
+        return 0
+
+    # Offline recovery needs only the disk adapter. It never initializes
+    # a session, builds the SDK or starts the provider.
+    if args.mode == "storage":
+        usage = storage(args.directory, 0 if args.clear else args.limit)
+        if args.json:
+            emit("storage", **usage.details())
+        else:
+            print(usage.summary())
+        return 0
+    if args.mode == "snapshot":
+        with open_machine(args.machine) as disk:
+            digest = create_snapshot(args.destination, disk)
+        emit("snapshot", media=disk.kind, capacity=disk.size, sha256=digest)
+        return 0
+    if args.mode in ("check-snapshot", "restore"):
+        with open_snapshot(args.snapshot) as snapshot:
+            if args.mode == "restore":
+                with restore_snapshot(args.destination, snapshot):
+                    pass
+            else:
+                verify_snapshot(snapshot)
+        emit("restored" if args.mode == "restore" else "checked",
+             media=snapshot.kind, capacity=snapshot.size, sha256=snapshot.digest)
+        return 0
+
     executable = shutil.which("qemu-system-x86_64")
-    sdk = sdk_path() if RUNTIME is None else None
+    sdk = sdk_path(ROOT) if RUNTIME is None else None
     kvm = has_kvm()
     if args.mode == "status":
         if RUNTIME is not None:
@@ -292,8 +514,7 @@ def main(args):
                 ready = session_planner(None, None)("transition", "running", "pause") == {"expected": "paused"}
             emit("host", qemu=bool(executable), nil_sdk=False, native_planner=ready, kvm=kvm)
             return 0 if executable and ready else 1
-        ready = bool(sdk and all(os.access(sdk / item, os.X_OK) for item in
-                                 ("nilcompiler", "nilbuild", "nilinterpreter", "nilstd")))
+        ready = planner_sdk(sdk)
         emit("host", qemu=bool(executable), nil_sdk=ready, kvm=kvm)
         return 0 if executable and ready else 1
 
@@ -310,11 +531,22 @@ def main(args):
             with new_machine(planner, source, args.destination, args.capacity) as disk:
                 emit("created", media=disk.kind, capacity=disk.size, installer=source.kind == "iso")
             return 0
-        media = stack.enter_context(selected_media(args.image))
+        source = open_machine(args.image) if args.mode == "configure" else selected_media(args.image)
+        media = stack.enter_context(source)
         cdrom = installer(stack, media, args.cdrom) if getattr(args, "cdrom", None) is not None else None
+        resources = Resources(ROOT, sdk, scratch, RUNTIME)
+        defaults = resources.read(media)
         planner = session_planner(sdk, scratch)
-        plan = planner("plan", media.kind, args.memory, args.cpus, args.accel,
-                       "available" if kvm else "unavailable")
+        if args.mode == "configure" and args.reset:
+            plan = Defaults().plan(planner, media.kind, kvm)
+            defaults = resources.save(media, defaults)
+        else:
+            plan = defaults.plan(planner, media.kind, kvm, args.memory, args.cpus, args.accel)
+            if args.mode == "configure" and any(n is not None for n in (args.memory, args.cpus, args.accel)):
+                defaults = resources.save(media, defaults, plan, args.accel or defaults.preference)
+        if args.mode == "configure":
+            emit("settings", customized=defaults.customized, preference=defaults.preference, **plan)
+            return 0
         if args.mode == "desk":
             from desk import run_desk
             from startup import desktop_commands

@@ -33,10 +33,10 @@ assert consume[8:] == ["1", "private-incarnation", tag]
 
 
 class ReceiptTests(unittest.TestCase):
-    def check_reply(self, response, resolve=lambda: SUBJECT):
+    def check_reply(self, response, resolve=lambda: SUBJECT, on_receipt=None):
         deadline = time.monotonic_ns() // 1_000_000 + 5000
         return authorize([sys.executable, "-I", "-B", "-c", WORKER + response],
-                         "pause", SUBJECT, resolve, deadline)
+                         "pause", SUBJECT, resolve, deadline, on_receipt=on_receipt)
 
     def test_exact_tag_and_sequence_required(self):
         self.assertTrue(self.check_reply('print("allowed", tag, 1)'))
@@ -47,6 +47,21 @@ class ReceiptTests(unittest.TestCase):
                          'print("allowed", tag, 1); sys.exit(2)'):
             with self.subTest(response=response), self.assertRaises(RuntimeError):
                 self.check_reply(response)
+
+    def test_only_a_clean_worker_can_report_a_tag_and_a_failed_write_blocks_use(self):
+        recorded = []
+
+        def save(tag):
+            recorded.append(tag)
+            return False
+
+        self.assertFalse(self.check_reply('print("denied")', on_receipt=save))
+        with self.assertRaises(RuntimeError):
+            self.check_reply('print("allowed", tag, 1); sys.exit(1)', on_receipt=save)
+        self.assertEqual(recorded, [])
+        self.assertFalse(self.check_reply('print("allowed", tag, 1)', on_receipt=save))
+        self.assertEqual(len(recorded), 1)
+        self.assertRegex(recorded[0], "^[0-9a-f]{32}$")
 
     def test_disappearing_or_replaced_caller_is_revoked(self):
         for changed in (None, (*SUBJECT[:-1], "new-incarnation")):

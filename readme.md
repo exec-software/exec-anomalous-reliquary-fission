@@ -4,12 +4,17 @@ Fission runs x86-64 virtual machines for
 [Anomalous](https://github.com/exec-software/exec-anomalous) development.
 **Ordinary boots are disposable.** Choose **Save machine** to keep disk
 changes in an independent copy or install an OS from a BIOS ISO.
+Before making a change you may want to undo, take an
+[offline disk snapshot](#take-and-restore-a-snapshot). Use
+[Folder usage](#manage-folder-storage) to see how much virtual disk
+capacity the machines and snapshots share.
 
 This pre-alpha runs on Linux. Ny chooses the machine profile and checks
 each state transition. A Python host adapter drives QEMU with KVM or
 software emulation. The optional Ny desktop uses the
 [Dimension application](code/fission.nildata) to lay out Lambda controls
-and check one-use approvals for a single guest.
+and check one-use approvals for a single guest. A packaged build can also
+[open both cards through a personal catalogue](#use-a-personal-catalogue).
 
 [Support Execute Software on Ko-fi](https://ko-fi.com/execsoftware)
 
@@ -45,9 +50,10 @@ Select **Save and start** and choose a new name. Fission appends
 machine. Cancelling the save dialog takes you back to setup.
 
 To reopen, choose **machine.fission** inside that folder. You can also
-pass the whole folder on the command line. Reopening boots the disk with
-fresh settings and permissions. RAM and the assistant conversation are
-never saved. Keep the folder intact. Use **Attach ISO** or **I** in the
+pass the whole folder on the command line. Reopening uses any resource
+defaults you saved. Every session starts with fresh permissions. RAM
+contents and assistant conversations are never saved. Keep the folder
+intact. Use **Attach ISO** or **I** in the
 setup of a saved raw machine to boot an installer again. The installer
 is read-only and is detached when the session ends. An installer can
 overwrite the saved disk, so back it up first.
@@ -67,8 +73,47 @@ overwrite the saved disk, so back it up first.
 Copied disks retain their original capacity up to 32 GiB. A sparse disk
 grows as the guest writes. Leave enough free space on the host. Only one
 Fission process may hold a machine for setup or use. Back up the folder
-while powered off. The private folder and both files must remain owned
-by your account with modes 0700 and 0600 respectively.
+while powered off. Keep the folders and files owned by your account with
+modes 0700 and 0600 respectively.
+
+### Remember machine settings
+
+In a saved machine's setup, adjust memory, processors and acceleration.
+Choose **Save defaults** or press **D** to keep these values for future
+boots. Choose **Reset defaults** or press **R** to return to the media
+profile. Both actions take effect immediately without starting a guest.
+Other edits apply to the next boot only. **Esc** drops unsaved edits.
+
+When creating a machine, turn on **Save defaults** before **Save and start**
+to keep the resources you chose for installation. The switch starts off.
+This is useful when the installed guest needs more memory than the default
+raw disk profile.
+
+```sh
+# Review, change and check the saved resources without booting.
+./fission configure Lab.fission
+./fission configure Lab.fission --memory 1024 --cpus 2 --accel auto
+./fission inspect Lab.fission
+
+# Use one processor for just this boot, then reset the saved defaults.
+./fission run Lab.fission --cpus 1
+./fission configure Lab.fission --reset
+```
+
+`configure` updates only the specified fields. It saves a concrete memory
+size and CPU count together with the acceleration preference. **KVM**
+in setup saves `auto`, which prefers KVM and uses TCG when KVM is unavailable.
+Selecting **TCG** saves software emulation. On a software-only host the
+disabled switch preserves your existing preference.
+
+`inspect`, `run`, `desk` and `verify` inherit saved values. Explicit flags
+override only that invocation. For example, `--memory auto` uses the media
+profile's memory while preserving your CPU and acceleration choices.
+
+Fission keeps these defaults in a private `preferences` folder inside each
+machine. Keep it with the disk when moving the machine. A disk snapshot
+omits the folder, so a restored machine starts with profile defaults.
+Console visibility, theme, attached ISOs and approvals stay session-only.
 
 ### Power off a saved guest
 
@@ -80,20 +125,145 @@ Only a person can confirm **Force off**. A paused guest needs to resume to
 handle a power request, so its power dialog offers only the forced option.
 **Forced shutdown risks unsaved work and disk corruption.**
 
+## Take and restore a snapshot
+
+1. Shut down normally inside the guest. Reopen the saved machine in
+   Fission and stay in setup. Choose **Snapshot** or press **B**.
+2. Save the copy outside the machine folder. Fission adds
+   `.fission-snapshot` to its name. Wait for **Snapshot saved** before
+   moving the folder. The machine remains powered off.
+3. To recover, open **snapshot.fission** inside the snapshot folder.
+   Choose **Check disk** or press **C** to compare the entire disk file
+   with its recorded SHA-256. This step can take time on large disks.
+4. Choose **Restore** or press **R** and give the recovered machine a
+   new name. Fission verifies the copy again before saving it. Review
+   the settings and choose **Start guest** when ready.
+
+You can also do each disk operation from the Linux command line with
+Python alone. These three commands never start QEMU.
+
+```sh
+./fission snapshot Lab.fission Before-upgrade.fission-snapshot
+./fission check-snapshot Before-upgrade.fission-snapshot
+./fission restore Before-upgrade.fission-snapshot Recovered.fission
+```
+
+The original, snapshot and restored machine are independent. Keep each
+folder intact, with owner-only permissions. Allow enough free space for
+each copy. A snapshot contains the disk alone. It preserves any filesystem
+damage already present when the guest powered off. The checksum can detect
+accidental changes, but anyone able to replace both files can change it.
+Only restore snapshots from trusted sources.
+
+## Manage folder storage
+
+Open a saved machine or a snapshot and choose **Folder usage** (**U**).
+The page shows how much virtual disk capacity the machines and snapshots
+use in that folder. It also shows how much physical space the filesystem
+has left. These numbers can differ substantially for sparse disks.
+A trailing `+` means smaller units remain. Use `--json` for exact bytes.
+
+Limits start **Off**. Use **−** or **+** (or **[** and **]**) to step
+through common sizes. Press **0** to turn the limit off. Choose **Apply**
+(**A**) to save the change or **Back** (**Esc**) to leave it unchanged.
+Neither action starts the guest. Only the operator can change the limit.
+
+Use the CLI for any whole number from 1 to 65,536 GiB. These commands
+work offline with Python alone. Choose an existing folder you own.
+
+```sh
+./fission storage ./Machines
+./fission storage ./Machines --limit 24
+./fission --json storage ./Machines
+./fission storage ./Machines --clear
+```
+
+For example, an 8 GiB sparse machine and a snapshot of it count as
+16 GiB. Under a 24 GiB limit you can restore one more 8 GiB copy there.
+The limit covers direct children only. Each subfolder is independent.
+Fission checks the destination before it creates a machine, takes a
+snapshot or restores a copy. If another copy is in progress, retry after
+it finishes.
+
+The limit controls what Fission adds. It reserves no physical space.
+Moving disks into the folder yourself can put it over the limit.
+Existing machines still run. Move a powered-off bundle elsewhere,
+increase the limit or choose another destination for the next copy.
+Clearing the limit leaves all machines and snapshots intact.
+
+## Use a personal catalogue
+
+The [Linux desktop build](seed.md#stage-the-linux-application) can remember
+the exact build you reviewed and show its two Lambda cards before setup.
+This is optional. The ordinary **Fission** launcher still opens setup
+directly. Start with an unpacked build you already trust.
+
+From inside the unpacked `Fission` folder, choose a new directory outside
+the package. Initialize it once and review the proposed registration.
+
+```sh
+store="$HOME/Fission cards"
+bin/fission cards init "$store"
+bin/fission cards plan "$store"
+```
+
+Check the proposed revision and package fingerprint. Copy the separate
+**Review digest** into the next command in place of `REVIEW_DIGEST`.
+
+```sh
+bin/fission cards apply "$store" --approve REVIEW_DIGEST
+bin/fission cards list "$store"
+bin/fission cards list "$store" --search pause
+bin/fission cards open "$store"
+```
+
+The list shows the profile, overview and both guest cards. Searching for
+`pause` finds Guest lifecycle. **Open overview** (**O**) opens Guest
+status and Guest lifecycle together. Choose an image and confirm setup
+to start a guest. **Esc** cancels. You can also pass an image after
+`"$store"` or use `cards open --assistant MODEL.gguf "$store" IMAGE`.
+
+Moving the whole package preserves its fingerprint. For a changed build,
+review a fresh plan from that build before applying it. To remove the
+registration, use `cards plan "$store" --withdraw` and
+`cards apply "$store" --withdraw --approve REVIEW_DIGEST` with the new
+digest. Withdrawal blocks future catalogue launches. A guest that is
+already running stays under your control.
+
+If you opened the guest with `cards open --assistant`, withdrawing or
+replacing the registration disconnects that window’s assistant. Fission
+also checks the installed files before acting. A pending suggestion is
+cancelled. If you already clicked **Allow once** and the final check fails,
+history shows **Blocked**. Reinstalling the same build cannot revive the
+old request. Open a fresh session to use the assistant again.
+
+If disconnection interrupts a draft, Fission clears the text. Press **Esc**
+before using keyboard shortcuts again. The on-screen controls still work.
+Direct launches outside the catalogue are unaffected.
+
+The catalogue belongs to your Linux account. It records a build fingerprint
+and revision. It cannot verify who published the software, install cards
+into the system desktop or grant any guest permissions.
+
 ## Host requirements
 
 Use an x86-64 Linux host with Python 3.10+ and QEMU system x86-64 with
 seccomp. The packaged desktop targets Ubuntu 24.04-class hosts with Bash,
 GTK support for QEMU, Zenity, SDL 2.26+, Pango, Cairo, GLib, libstdc++
 and a Wayland or X11 session. The package includes native Ny executables
-for the planner, approvals and display. No compiler or NIL interpreter
-is required to run it. It includes no guest images or model weights.
+for the planner, settings, approvals, catalogue and display. No SDK installation
+is required. The archive includes no guest images or model weights.
 
 For a source checkout, add a
-[NIL Framework](https://github.com/exec-software/exec-nil-framework)
-SDK. Set `NIL_SDK` to the directory containing `nilbuild`, `nilcompiler`,
-`nilinterpreter`, `niltest` and `nilstd`. The launcher also recognizes a
-local SDK under `.execute/djinn-runtime/nil-sdk/bin` or on `PATH`.
+[NIL Framework](https://github.com/exec-software/exec-nilf)
+SDK. [Build it with the pinned source units](seed.md#build-the-nil-sdk)
+or use an installed SDK. Set `NIL_SDK` to the directory containing the
+`nilbuild`, `nilcompiler`, `nilinterpreter` and `niltest` executables
+alongside `nilstd/prelude.ny`. For a framework checkout named `exec-nilf`,
+this is normally `exec-nilf/sdk`. The launcher also recognizes an installed
+SDK under `.execute/djinn-runtime/nil-sdk/bin` or on `PATH`.
+Reading or saving customized defaults from a source checkout also requires
+[Dimension with portable settings](seed.md#build-the-lambda-window).
 
 ## Check the host
 
@@ -105,8 +275,6 @@ guest image or hypervisor.
 ```sh
 git clone https://github.com/exec-software/exec-anomalous-reliquary-fission.git
 cd exec-anomalous-reliquary-fission
-# For the saved-machine development branch
-git switch feature/saved-machines
 ./setup.sh
 "$NIL_SDK/nilbuild" run --project nil.project.nildata --sdk "$NIL_SDK"
 ```
@@ -192,6 +360,49 @@ only in your window. The classifier receives your words and fixed examples.
 It has no access to the console, guest disk, status or controls. **Esc**
 also cancels a pending model run. The text field currently supports up to
 96 characters using Latin letters, digits, spaces and basic punctuation.
+
+### Keep a private assistant history
+
+Recording is optional and off by default. To keep a record for one session,
+choose a new file in a private directory you own. The following example
+uses the packaged launcher from inside the unpacked Fission folder.
+
+```sh
+mkdir -m 700 "$HOME/Fission reviews"
+record="$HOME/Fission reviews/first-session"
+bin/fission open --assistant /path/to/model.gguf --record "$record"
+bin/fission history "$record" --window
+```
+
+Use a different filename for each session. You can also add `--record FILE`
+to `cards open` with a local model or to `desk` with a model or request
+pipe. Existing files are never replaced. The history window takes a snapshot
+when opened, including during a live review. **O** shows older rows, **N**
+shows newer ones, **T** changes theme and **Esc** closes the window.
+
+Each row records one assistant proposal. The left side identifies its UTC
+time, action and guest generation. The right side separates the person’s
+decision from the guest result.
+
+| Guest result | Meaning |
+| --- | --- |
+| No action | The review is pending or ended without approval. |
+| Blocked | The operator approved, but admission or a final check refused the action. |
+| Unconfirmed | An approval was recorded without a final result. Check the guest before retrying. |
+| Completed | The provider confirmed the action. A status read omits the returned state. |
+| Power request sent | The saved guest received an ACPI request. It may still be running. |
+
+Use `bin/fission history "$record"` for a terminal table or
+`bin/fission --json history "$record"` for structured rows in review order.
+These include the public Dimension tag when the worker verified a receipt.
+The tag cannot authorize another action.
+
+The file contains a guest alias and request source. It omits prompts, media
+paths, model names, private session identifiers and the guest's response.
+Manual controls and text that never reaches review are outside its scope.
+At 256 reviews or if a write fails, Fission blocks additional assistant
+actions and keeps manual control available. The file belongs to the local
+operator, who can edit or remove it. It provides no proof of identity.
 
 ### Review requests from another local program
 

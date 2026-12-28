@@ -14,6 +14,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
 from desk import Desk, Lines, REVIEW_MS, channel_open, request_pipe
+from history import recording, read_history
 from provider import Session
 
 
@@ -64,6 +65,94 @@ class DeskTests(unittest.TestCase):
         self.desk.guest.monitor.execute.side_effect = lambda op: (
             {"status": self.state} if op == "query-status" else self.sent.append(op)
         )
+
+    def record_session(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        path = Path(temp.name) / "Reviews"
+        context = recording(path, "pipe")
+        self.desk.recorder = context.__enter__()
+        self.addCleanup(context.__exit__, None, None, None)
+        self.desk.target = self.desk.recorder.history.guest
+
+        def authorize(*args, on_receipt=None):
+            return on_receipt is None or on_receipt("a" * 32)
+
+        self.worker.side_effect = authorize
+        return path
+
+    def test_history_records_expiry_disconnect_and_cancellation_without_admission(self):
+        path = self.record_session()
+        self.proposal(b"pause")
+        self.clock += REVIEW_MS
+        self.press("allow")
+        self.proposal(b"pause")
+        self.press("end")
+        self.press("deny")
+        self.proposal(b"status")
+        self.desk.pipe = "closed"
+        self.desk.cancel("Request cancelled. Input closed.")
+        self.assertEqual([r.decision for r in read_history(path).entries], ["expired", "cancelled", "cancelled"])
+        self.worker.assert_not_called()
+        self.assertEqual(self.sent, [])
+
+    def test_history_distinguishes_admission_from_provider_refusal(self):
+        path = self.record_session()
+        self.proposal(b"pause")
+        self.live = False
+        self.press("allow")
+        entry, = read_history(path).entries
+        self.assertEqual((entry.decision, entry.tag, entry.outcome), ("allowed", "a" * 32, "blocked"))
+        self.assertEqual(self.sent, [])
+
+    def test_failed_receipt_write_prevents_dispatch_and_keeps_manual_controls(self):
+        path = self.record_session()
+        self.proposal(b"pause")
+        original = self.desk.recorder._append
+
+        def write(line):
+            if line.startswith("receipt "):
+                raise OSError("full")
+            original(line)
+
+        with patch.object(self.desk.recorder, "_append", write), redirect_stderr(StringIO()):
+            self.press("allow")
+        self.assertTrue(self.desk.history_failed)
+        self.assertEqual(self.sent, [])
+        self.assertIsNone(read_history(path).entries[0].tag)
+        self.proposal(b"pause")
+        self.assertIsNone(self.desk.review)
+        self.press("pause")
+        self.assertEqual(self.sent, ["stop"])
+
+    def test_failed_result_write_cannot_claim_success_in_history_or_replay_the_action(self):
+        path = self.record_session()
+        self.proposal(b"pause")
+        original = self.desk.recorder._append
+
+        def write(line):
+            if line == "completed":
+                raise OSError("full")
+            original(line)
+
+        with patch.object(self.desk.recorder, "_append", write), redirect_stderr(StringIO()):
+            self.press("allow")
+        self.emit.assert_called_once_with("completed", action="pause")
+        self.assertEqual(read_history(path).entries[0].outcome, "unconfirmed")
+        self.assertTrue(self.desk.history_failed)
+        self.proposal(b"resume")
+        self.press("allow")
+        self.assertEqual(self.sent, ["stop"])
+        self.press("resume")
+        self.assertEqual(self.sent, ["stop", "cont"])
+
+    def test_power_request_does_not_mean_the_saved_guest_stopped(self):
+        self.saved_guest()
+        path = self.record_session()
+        self.proposal(b"shutdown")
+        self.press("allow")
+        self.assertEqual(read_history(path).entries[0].outcome, "requested")
+        self.assertEqual(self.desk.state, "running")
 
     def test_saved_shutdown_requests_power_without_reporting_a_stop(self):
         self.saved_guest()
@@ -211,6 +300,45 @@ class DeskTests(unittest.TestCase):
                          lambda: False, model)
         self.desk.state = self.state
         return model
+
+    def test_withdrawal_stops_inference_and_reinstall_cannot_restart_it(self):
+        model = self.local_assistant()
+        self.desk.registration = Mock()
+        self.desk.registration.current.return_value = True
+        self.press("ask Please pause")
+        self.desk.registration.current.return_value = False
+        self.desk.observe()
+        model.cancel.assert_called_once_with()
+        self.assertTrue(self.desk.withdrawn)
+        self.desk.registration.current.return_value = True
+        self.press("ask Resume")
+        self.desk.poll_model()
+        self.desk.offer("pause")
+        self.assertIsNone(self.desk.review)
+        model.start.assert_called_once_with(b"Please pause")
+        model.poll.assert_not_called()
+        self.worker.assert_not_called()
+        self.assertEqual(self.sent, [])
+        self.press("pause")
+        self.assertEqual(self.sent, ["stop"])
+        self.assertEqual(self.desk.notice, "Guest paused.")
+
+    def test_withdrawal_preserves_operator_review_but_invalidates_old_click(self):
+        self.local_assistant()
+        self.saved_guest()
+        self.press("end")
+        review = self.desk.review
+        old = self.desk.revision
+        self.desk.registration = Mock()
+        self.desk.registration.current.return_value = False
+        self.desk.observe()
+        self.assertIs(self.desk.review, review)
+        self.clock += 500
+        self.desk.input(f"{old} allow".encode())
+        self.worker.assert_not_called()
+        self.press("allow")
+        self.assertEqual(self.sent, ["system_powerdown"])
+        self.assertIn("Power request sent", self.desk.notice)
 
     def test_local_text_can_only_propose_and_its_result_stays_in_the_window(self):
         model = self.local_assistant()

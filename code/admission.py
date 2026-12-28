@@ -13,6 +13,8 @@ import subprocess
 import tempfile
 import time
 
+from toolchain import has_tools
+
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 _MAX_INT = (1 << 63) - 1
@@ -57,12 +59,12 @@ def _build_step(command, sdk, artifact):
 
 def _compile(root, sdk, directory):
     kit = Path(os.getenv("DIMENSION_ROOT") or root.parent / "exec-anomalous-dimension").resolve()
-    source = kit / "code/anomalous.admission/open.ny"
-    if not source.is_file() or "pub fn check_admission_receipt(" not in source.read_text():
-        raise RuntimeError("Set DIMENSION_ROOT to a Dimension SDK with admission receipts.")
+    source = kit / "code/anomalous.inventory/open.ny"
+    if not source.is_file() or "pub fn check_inventory_receipt(" not in source.read_text():
+        raise RuntimeError("Set DIMENSION_ROOT to a Dimension SDK with inventory admission receipts.")
     artifact = directory / "approval.nil"
     _build_step([kit / "dimension", "build", root / "code/approval.ny", artifact,
-                 "anomalous.admission"], sdk, artifact)
+                 "anomalous.inventory"], sdk, artifact)
     return artifact
 
 
@@ -70,7 +72,7 @@ def _tools(sdk, *, native):
     tools = ["nilcompiler", "nilinterpreter"]
     if native:
         tools.extend(("nilassembler", "nillinker"))
-    if not sdk or not all(os.access(Path(sdk) / name, os.X_OK) for name in tools):
+    if not sdk or not has_tools(Path(sdk), *tools):
         raise RuntimeError("Set NIL_SDK to a directory containing " + ", ".join(tools) + ".")
     return Path(sdk).resolve()
 
@@ -143,7 +145,7 @@ def _exchange(worker, line, expected, deadline):
     return True
 
 
-def authorize(command, action, subject, resolve, expires) -> bool:
+def authorize(command, action, subject, resolve, expires, *, on_receipt=None, pass_fds=()) -> bool:
     """Consume an explicit approval under the caller's serialized session lock.
 
     resolve() returns the live attended subject, or None if approval is stale.
@@ -163,7 +165,7 @@ def authorize(command, action, subject, resolve, expires) -> bool:
     deadline = _now() + _WORKER_MS
     worker = subprocess.Popen(
         command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        bufsize=0, start_new_session=True,
+        bufsize=0, start_new_session=True, pass_fds=pass_fds,
     )
     try:
         os.set_blocking(worker.stdin.fileno(), False)
@@ -184,7 +186,13 @@ def authorize(command, action, subject, resolve, expires) -> bool:
         worker.stdin.close()
         if worker.wait(timeout=max(0, deadline - _now()) / 1000) or os.read(worker.stdout.fileno(), 1):
             raise RuntimeError("Admission worker did not finish cleanly.")
-        return allowed and _now() < expires
+        if not allowed or _now() >= expires:
+            return False
+        # Expose the public tag only after the exact terminal reply, clean
+        # exit and EOF. Recording may take time. Never extend the deadline.
+        if on_receipt is not None and not on_receipt(tag):
+            return False
+        return _now() < expires
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError("Admission worker did not exit on EOF.") from exc
     finally:

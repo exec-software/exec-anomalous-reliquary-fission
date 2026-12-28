@@ -59,6 +59,18 @@ number=$(cat "$work/display")
 export DISPLAY=":$number"
 xauth add "$DISPLAY" . "$cookie"
 
+if [[ ${FISSION_TEST_HISTORY:-0} == 1 ]]; then
+    python3 -I -B "$root/tests/history_smoke.py" "$launcher" "$image" "$work"
+fi
+
+if [[ ${FISSION_TEST_CATALOGUE:-0} == 1 ]]; then
+    command -v zenity >/dev/null || { echo 'Missing zenity' >&2; exit 1; }
+    python3 -I -B "$root/tests/catalogue_desk_smoke.py" "$launcher" "$image" "$work"
+    if [[ -n ${FISSION_TEST_MODEL:-} ]]; then
+        python3 -I -B "$root/tests/catalogue_assistant_smoke.py" "$launcher" "$image" "$work"
+    fi
+fi
+
 if [[ ${FISSION_TEST_SETUP:-0} == 1 ]]; then
     python3 -I -B "$root/tests/startup_smoke.py" "$launcher" "$image" "$work"
 fi
@@ -66,6 +78,21 @@ fi
 if [[ ${FISSION_TEST_SAVED:-0} == 1 ]]; then
     command -v zenity >/dev/null || { echo 'Missing zenity' >&2; exit 1; }
     python3 -I -B "$root/tests/saved_smoke.py" "$launcher" "$work"
+fi
+
+if [[ ${FISSION_TEST_SETTINGS:-0} == 1 ]]; then
+    command -v zenity >/dev/null || { echo 'Missing zenity' >&2; exit 1; }
+    python3 -I -B "$root/tests/settings_smoke.py" "$launcher" "$work"
+fi
+
+if [[ ${FISSION_TEST_SNAPSHOT:-0} == 1 ]]; then
+    command -v zenity >/dev/null || { echo 'Missing zenity' >&2; exit 1; }
+    python3 -I -B "$root/tests/snapshot_smoke.py" "$launcher" "$work"
+fi
+
+if [[ ${FISSION_TEST_STORAGE:-0} == 1 ]]; then
+    command -v zenity >/dev/null || { echo 'Missing zenity' >&2; exit 1; }
+    python3 -I -B "$root/tests/storage_smoke.py" "$launcher" "$work"
 fi
 
 python3 -I -B - "$launcher" "$image" <<'PY'
