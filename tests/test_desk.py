@@ -49,7 +49,8 @@ class DeskTests(unittest.TestCase):
         return {"expected": {"pause": "paused", "resume": "running",
                              "status": before, "screen": before, "guest-key": "running",
                              "guest-type": "running", "guest-move": "running",
-                             "guest-click": "running", "shutdown": "stopped"}[action]}
+                             "guest-click": "running", "guest-scroll": "running",
+                             "shutdown": "stopped"}[action]}
 
     def execute(self, command):
         if command == "query-status":
@@ -77,8 +78,7 @@ class DeskTests(unittest.TestCase):
                 if events[0]["type"] == "rel":
                     self.sent.append(("move", *(event["data"]["value"] for event in events)))
                 elif events[0]["type"] == "btn":
-                    button, = events
-                    self.sent.append((button["data"]["button"], button["data"]["down"]))
+                    self.sent.extend((event["data"]["button"], event["data"]["down"]) for event in events)
                 else:
                     self.sent.append(tuple(event["data"]["key"]["data"] for event in events
                                            if event["data"]["down"]))
@@ -448,6 +448,53 @@ class DeskTests(unittest.TestCase):
         self.worker.assert_not_called()
         self.emit.assert_not_called()
 
+    def test_scroll_spends_one_revision_and_never_accumulates_a_burst(self):
+        history = self.record_session()
+        self.begin_watch()
+        self.press("trackpad")
+        self.press("shown 1")
+        self.press("scroll down 1")
+        self.advance_watch(250)
+        self.press("scroll up 2")
+        self.assertEqual(self.sent, ["screendump"] * 2)
+        self.press("shown 2")
+        revision = self.desk.revision
+        for action in ("scroll down", "scroll down", "scroll up", "click left", "move 5 5"):
+            self.desk.input(f"{revision} {action} 2".encode())
+        self.assertEqual(self.desk.revision, revision + 1)
+        self.assertEqual(self.sent, ["screendump"] * 2 + [("wheel-down", True), ("wheel-down", False)])
+        self.press("shown 2")
+        self.press("scroll up 2")
+        self.advance_watch(250)
+        self.press("shown 3")
+        self.desk.input(f"{revision} scroll down 3".encode())
+        self.assertEqual(self.desk.input_notice, "Sent scroll down")
+        self.press("scroll up 3")
+        self.assertEqual(self.desk.input_notice, "Sent scroll up")
+        self.assertEqual(self.sent[4:], ["screendump", ("wheel-up", True), ("wheel-up", False)])
+        self.assertFalse(read_history(history).entries)
+        self.worker.assert_not_called()
+        self.emit.assert_not_called()
+
+    def test_expired_refused_and_interrupted_scroll_cannot_reach_a_new_frame(self):
+        self.begin_watch()
+        frame = self.arm_input("trackpad")
+        self.clock += INPUT_FRAME_MS
+        self.press(f"scroll up {frame}")
+        self.assertEqual(self.desk.input_notice, "Mouse input refused")
+        self.advance_watch(250)
+        self.press("shown 3")
+        with patch.object(self.desk.guest, "planner", side_effect=subprocess.TimeoutExpired("planner", 5)):
+            self.press("scroll down 3")
+        self.press("scroll down 3")
+        self.advance_watch(250)
+        self.press("shown 4")
+        old = self.desk.revision
+        self.press("done")
+        self.arm_input("trackpad")
+        self.desk.input(f"{old} scroll up 5".encode())
+        self.assertEqual(self.sent, ["screendump"] * 5)
+
     def test_trackpad_rejects_other_views_and_noncanonical_gestures(self):
         self.begin_watch()
         for view in ("watch", "keys", "typing"):
@@ -455,6 +502,7 @@ class DeskTests(unittest.TestCase):
                 self.arm_input(view)
             self.press(f"move 4 -3 {self.desk.captures}")
             self.press(f"click left {self.desk.captures}")
+            self.press(f"scroll down {self.desk.captures}")
             self.assertEqual(self.desk.view, view)
             self.press("done")
         frame = self.arm_input("trackpad")
@@ -462,9 +510,10 @@ class DeskTests(unittest.TestCase):
         for gesture in ("move 0 0", "move -0 1", "move +3 1", "move 2 04", "move -458 0",
                         "move 1 323", "move 1 1 ", "move 9", "move 1.5 2", "click middle",
                         "click DOWN", "click left 2", "tap enter", "press 1", "freeze",
-                        "typing", "keys", "pause", "end"):
+                        "scroll", "scroll left", "scroll down 1", "scroll Up", "scroll  up",
+                        "wheel-up", "scroll up ", "click wheel-up", "typing", "keys", "pause", "end"):
             self.press(f"{gesture} {frame}")
-        for gesture in ("click left", "move 1 -1"):
+        for gesture in ("click left", "move 1 -1", "scroll up"):
             for suffix in ("", " 1", f" 0{frame}", f" {frame + 1}", f" {frame} "):
                 self.press(gesture + suffix)
         for action in ("keys", "typing", "tap up", "freeze", "end", f"press 1 {frame} 97 0"):
@@ -517,12 +566,13 @@ class DeskTests(unittest.TestCase):
                 self.press(f"shown {self.desk.captures}")
 
     def test_trackpad_does_not_expose_pointer_operations_to_a_pipe_or_model(self):
-        for request in (b"trackpad", b"guest-move", b"guest-click", b"move 2 3 4", b"click left 2"):
+        for request in (b"trackpad", b"guest-move", b"guest-click", b"move 2 3 4", b"click left 2",
+                        b"guest-scroll", b"scroll up 2", b"wheel-down"):
             self.desk.request(request)
             self.emit.assert_called_once_with("denied")
             self.emit.reset_mock()
         model = self.local_assistant()
-        for operation in ("guest-move", "guest-click"):
+        for operation in ("guest-move", "guest-click", "guest-scroll", "scroll down"):
             model.poll.return_value = operation
             self.press("ask Use the mouse")
             self.desk.poll_model()

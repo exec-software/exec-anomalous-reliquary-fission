@@ -440,6 +440,9 @@ class Desk:
         elif mode == "trackpad" and gesture in (b"click left", b"click right"):
             side = gesture[6:].decode("ascii")
             dispatch, args, notice = self.guest.click_pointer, (side,), "Sent " + side + " click"
+        elif mode == "trackpad" and gesture in (b"scroll up", b"scroll down"):
+            direction = gesture[7:].decode("ascii")
+            dispatch, args, notice = self.guest.scroll_pointer, (direction,), "Sent scroll " + direction
         elif mode == "trackpad":
             match = re.fullmatch(rb"move (0|-?[1-9][0-9]{0,2}) (0|-?[1-9][0-9]{0,2})", gesture)
             if not match:
@@ -493,7 +496,7 @@ class Desk:
             elif button == b"done" and self.view in ("keys", "trackpad"):
                 self.change_input_controls()
                 self.view = "watch"
-            elif button.startswith((b"tap ", b"click ", b"move ")) and self.view in ("keys", "trackpad"):
+            elif self.view in ("keys", "trackpad") and button.startswith((b"tap ", b"click ", b"move ", b"scroll ")):
                 self.viewer_gesture(button)
             elif button == b"freeze" and self.view == "watch":
                 self.typing_stopped = False
