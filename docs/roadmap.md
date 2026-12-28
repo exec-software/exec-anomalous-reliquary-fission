@@ -140,8 +140,10 @@
   adds it for Ny and Matrix. Fission still uses the host clock for input
   deadlines and builds with the existing NIL pin at `7666887`.
 
-- [Drag once](adr/0027-guest-drag.md) will let an operator move a guest
-  object from the current cursor position with one completed stroke.
+- [Drag once](adr/0027-guest-drag.md) sends a complete left-button
+  gesture on release. The Lambda Memory card moved up 80 pixels. The
+  next ordinary stroke moved the cursor 90 pixels and left the card
+  in place. Long drags stay within two PS/2 movement packets.
 
 ## Remaining release work
 
@@ -152,6 +154,7 @@
 2. **Install into the direct Lambda guest.** Add verified Fission
    registration to the installed host, which currently accepts Monitor
    and Signal. A general interactive console inside Fission still needs
-   a streaming display path, more keyboard layouts and guest drag and drop.
+   a streaming display path, more keyboard layouts and the ability to
+   adjust a drag while the guest button is held.
 3. **Ship on Anomalous.** Replace the Linux development adapter with a native
    provider, sign a Reliquary and verify normal installation and execution.

@@ -25,6 +25,11 @@ press on a usable monitor. If release cannot be confirmed, end the
 session. Return to the ordinary trackpad after a dispatch attempt.
 Expose no drag operation to the assistant, history or command pipe.
 
+Use one quarter of the normalized stroke for a drag. The longest axis
+fits in 229 counts. The provider allows at most 254 per axis. This leaves
+two of the four observed IntelliMouse packet slots for press and release.
+Require separate confirmed frames to select the mode and commit a drag.
+
 ## Tradeoffs
 
 The guest sees a single displacement after the operator releases.
@@ -32,7 +37,9 @@ Acceleration and clipping can affect its destination. This works for
 moving objects and selections that accept immediate drags. Use the GTK
 console for timed holds, drawing along a path or adjusting a drop while
 the guest button is down. A committed gesture can finish after focus
-changes. It cannot be recalled.
+changes. It cannot be recalled. A rejected movement after a successful
+press may look like a click. The host can confirm QEMU's replies but
+cannot guarantee that a stalled guest drained its input queue.
 
 ## Verification
 

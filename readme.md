@@ -452,14 +452,26 @@ Watch the guest cursor as you adjust your stroke. The line shows your
 local movement. Keep holding until the cursor reaches the target.
 Releasing drops any movement still waiting for the next frame.
 
-Live move sends motion only. Leaving the preview, pressing a second
-button or turning the wheel cancels the stroke. Choose **Switch to
-trackpad** to click or scroll again.
+Live move sends motion only. Choose **Switch to trackpad** to click,
+scroll or drag an object.
+
+To move an object, first position the **guest cursor** over it. Choose
+**Drag once** and wait for **Ready**. Hold the left button anywhere in
+the preview and draw a stroke in the direction you want to move. The
+line is local. When you release, Fission sends a left press, a single
+relative move and a release, then returns to **Trackpad**. A drag moves
+half as far as an ordinary trackpad stroke. A tap sends nothing.
+
+Leaving the preview, turning the wheel or pressing a second button
+cancels an unfinished stroke. **Cancel drag** returns to **Trackpad**.
+After a drop, check the guest before trying again. **Sent drag** means
+QEMU accepted the gesture. A busy guest can miss input. If the movement
+failed after the press, the guest may have received a click.
 
 Press **Esc** or choose **Done** to return to read-only watching.
-Switching windows also ends either mouse mode. Older display providers
-omit the trackpad. Use the separate GTK console for drag and drop,
-holding guest mouse buttons or other keyboard layouts.
+Switching windows also ends mouse input. Older display providers omit
+the trackpad. Use the separate GTK console for drawing along a path,
+timed button holds or other keyboard layouts.
 
 ### Ask Fission with an offline model
 
