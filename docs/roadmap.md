@@ -88,10 +88,11 @@
   left their TCG guests in prelaunch. The packaged desktop booted an
   unchanged Anomalous image under KVM and TCG.
 
-- [Fission Guest Overview](adr/0019-reactor-launcher.md) is the next
-  hosted desktop feature. Let the operator add a reviewed catalogue to
-  the Linux application menu, launch it from Lambda Reactor and remove
-  it without changing the catalogue or opening a machine.
+- [Fission Guest Overview](adr/0019-reactor-launcher.md) opens a reviewed
+  catalogue from the Linux application menu. Verified both cards in
+  Lambda's nested native desktop on a private display. Cancelling left
+  QEMU unstarted. The application watcher refused the old menu token
+  after removal, and reinstalling identical bytes required a fresh pin.
 
 ## Remaining release work
 
@@ -99,8 +100,9 @@
    Anomalous person and assistant sessions, revocable guest and media
    handles and independently verifiable evidence. Use that boundary
    before accepting requests from a connected assistant service.
-2. **Install into Lambda.** Add verified Fission registration to the
-   installed host, which currently accepts Monitor and Signal. Host the
+2. **Install into the direct Lambda guest.** Add verified Fission
+   registration to the installed host, which currently accepts Monitor
+   and Signal. Host the
    guest console inside the application once the display provider
    supports foreign content.
 3. **Ship on Anomalous.** Replace the Linux development adapter with a native

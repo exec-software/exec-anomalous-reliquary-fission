@@ -59,6 +59,11 @@ number=$(cat "$work/display")
 export DISPLAY=":$number"
 xauth add "$DISPLAY" . "$cookie"
 
+if [[ -n ${FISSION_LAMBDA_WATCHER:-} ]]; then
+    command -v zenity >/dev/null || { echo 'Missing zenity' >&2; exit 1; }
+    python3 -I -B "$root/tests/reactor_smoke.py" "$launcher" "$FISSION_LAMBDA_WATCHER" "$work"
+fi
+
 if [[ ${FISSION_TEST_HISTORY:-0} == 1 ]]; then
     python3 -I -B "$root/tests/history_smoke.py" "$launcher" "$image" "$work"
 fi

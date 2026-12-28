@@ -1,6 +1,6 @@
 # 0019 · Open the reviewed overview from Lambda Reactor
 
-Proposed for the hosted Linux desktop on 2026-12-28.
+Accepted for the hosted Linux desktop on 2026-12-28.
 
 ## Problem
 
@@ -17,8 +17,10 @@ and icon. Invoke a fixed operation with no image, model, request pipe or
 shell. Preserve the ordinary launcher and all file associations.
 
 Require a valid reviewed installation before pinning. Bind activation to
-the exact installation and catalogue snapshot. Verify the current entry
-and registration before displaying either card. Reuse the existing
+the absolute locations, package fingerprint, Dimension revision and
+digest, and the identities of the store, lock and snapshot. Check the
+entry before and after the native inventory lookup. A removal while that
+worker runs must cancel activation. Reuse the existing
 overview, setup and provider checks. A changed or withdrawn registration
 requires a fresh pin. Removing the entry blocks future launches through it
 and leaves the registration and running guests alone.
