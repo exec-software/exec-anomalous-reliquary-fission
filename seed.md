@@ -486,6 +486,13 @@ next scheduled capture forward to at most 60 ms away. It cannot queue a
 second capture or bypass display confirmation. A quick release discards
 pending motion. See [ADR 0026](docs/adr/0026-live-pointer.md).
 
+The same redraw race can interrupt an ordinary stroke after a drop.
+Seven of 42 quick strokes were lost when the local press or motion
+repainted a retiring image. Paint all three kinds of stroke with the
+next guest frame. Keep checking each event for cancellation. The drag
+test varies the start time of eight ordinary strokes around the next
+scheduled capture and checks every guest position without a retry.
+
 The [Drag once test](tests/drag_pointer_smoke.py) checks a fifth swatch
 on the PS/2 screen. A packet counts as dragged motion only if the left
 button was down in both the preceding packet and this one. Bundling

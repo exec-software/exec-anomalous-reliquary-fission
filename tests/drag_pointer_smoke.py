@@ -133,12 +133,23 @@ def exercise(launcher, base):
         expected = (160, 100, (1, 1, 32), (0, 0, 32), (1, 1, 42))
         wait("trackpad", "Sent movement")
 
+        # Vary the start time around the next scheduled image replacement.
+        # Redrawing the previous image on press used to lose quick strokes.
+        # Each release must work on the first attempt, without a retry.
+        for index, delay in enumerate((.19, .22, .25, .28, .31, .29, .26, .23)):
+            time.sleep(delay)
+            move(400, 450)
+            with held():
+                move(300 if index % 2 else 500, 450)
+            expected = (160 if index % 2 else 210, 100, (1, 1, 32), (0, 0, 32), (index + 2, 1, 42))
+            wait("trackpad", "Sent movement")
+
         # A longer stroke needs two PS/2 packets. Both must precede release.
         arm()
         move(900, 450)
         with held():
             move(100, 450)
-        expected = (-40, 100, (2, 2, 32), (0, 0, 32), (1, 3, 42))
+        expected = (-40, 100, (2, 2, 32), (0, 0, 32), (9, 3, 42))
         wait("trackpad", "Sent drag")
         arm()
         button(606)

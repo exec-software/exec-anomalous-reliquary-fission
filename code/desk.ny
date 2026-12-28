@@ -657,7 +657,6 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
   let mut armed = false
   let mut sequence: i64 = 0
   let mut block_shortcuts = false
-  let mut motion = false
   let mut image: i32 = 0
   let mut loaded = ""
   let mut reported = ""
@@ -744,22 +743,15 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
         end if
       end if
       dirty = false
-      motion = false
       last = raw
     end if
-    # Drain motion bursts before painting the latest stroke. Each snapshot
-    # still participates in cancellation if it leaves the pad or is stale.
+    # Drain live motion bursts before sending the latest position. Every
+    # event still participates in cancellation if it leaves the pad or is stale.
     let sample = p.view == "live" and pad.selected == "live" and pad.dragging and pad.buttons == 1 and pressed == "move" and
                  pad.source != "" and pad.spent != p.frame_number and image > 0 and not suspended
-    let event = dp_wait(session, if motion or sample then 0 else if automatic(p) then 40 else 120 end if)
+    let event = dp_wait(session, if sample then 0 else if automatic(p) then 40 else 120 end if)
     if event.is_error() then return event.unwrap_error() end if
     let handle = event.unwrap()
-    if handle == 0 and motion then
-      # Live strokes paint with the next guest frame. Repainting an old
-      # slot on every mouse event races its replacement and adds latency.
-      if p.view != "live" and p.view != "drag" then dirty = true end if
-      motion = false
-    end if
     # Drain queued releases and interruptions first. Never flush leftover
     # motion from a released stroke. Keep only the most recent position.
     if handle == 0 and sample then
@@ -818,7 +810,10 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
           let y = dp_event_field(handle, "y_thousandths").unwrap_or(-1) as i32
           let target = hit(p, edge, x, y, can_view, image, can_type, pad)
           if target != hover then
-            dirty = true
+            # The pad has no hover treatment. Paint a stroke with the next
+            # guest frame. A local repaint during a quick press and release
+            # can otherwise retire the old image before the new panel arrives.
+            if target != "move" then dirty = true end if
             hover = target
           end if
           let primary = dp_event_field(handle, "button").unwrap_or(0) == ND_BUTTON_LEFT
@@ -834,7 +829,6 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
               pad.x = x
               pad.y = y
               if p.view == "live" then pad.source = p.frame_number end if
-              motion = true
             end if
           end if
           if primary then
@@ -854,7 +848,6 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
                   pad.x = x
                   pad.y = y
                   pad.dragging = true
-                  dirty = true
                 end if
               end if
             end if
