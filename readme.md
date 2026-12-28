@@ -383,14 +383,26 @@ running. Press **Esc** or choose **Back** to stop watching, clear the image
 and return to the controls. **P** on the controls pauses the guest.
 
 Auto refresh waits for the window to show the previous frame and captures
-at most four frames per second. Use the separate GTK console for interactive
-work. If the display reports suspension or stops confirming frames,
+at most four frames per second. If the display reports suspension or stops confirming frames,
 automatic refresh stops. Reopen the viewer to start again.
 
-The preview sends no input to the guest. Fission keeps the image in the
-private session directory while you view it. The assistant cannot open
-the preview or read the image. The request pipe declines proposals while
-the preview is open. Finish or dismiss any pending review before viewing.
+The viewer starts read-only. Fission keeps the image in the private
+session directory while you view it. The assistant cannot open the viewer,
+read the image or send guest keys. The request pipe declines proposals
+while the viewer is open. Finish or dismiss a pending review before viewing.
+
+### Navigate a guest menu
+
+During **Auto refresh**, choose **Guest keys** or press **K**. Click
+**Up**, **Down**, **Left**, **Right**, **Esc** or **Enter** to send one
+key to the running guest. Check the menu before clicking. **Enter** can
+confirm changes to a saved disk. Wait for a fresh frame between taps.
+**Sent** means QEMU accepted the key. Check the guest's response on screen.
+
+Your physical keyboard stays with Fission. The on-screen **Esc** button
+sends Escape to the guest. Pressing **Esc** on your keyboard closes the
+viewer. Choose **Done** or press **K** to return to read-only watching.
+Use the separate GTK console for typing or pointer input.
 
 ### Ask Fission with an offline model
 

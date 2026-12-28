@@ -33,6 +33,13 @@ def bands(image):
     return tuple(result)
 
 
+def key_marker(image):
+    # Recover the six-bit VGA DAC values from the patch at (160, 12).
+    rgb = image.getpixel((image.width // 2, image.height // 16))
+    low, high, count = (channel >> 2 for channel in rgb)
+    return low | (high << 6), count
+
+
 def check_redraw(launcher, base, sample):
     # Keep the panel fixed while the slot disappears. A running QEMU
     # session could publish another frame before the theme key arrives.
@@ -102,8 +109,11 @@ def exercise(launcher, base):
         # The aspect-fit guest is centered in the middle 64.4% of the desk.
         box = (left, top + height * 128 // 1000, left + width, top + height * 772 // 1000)
 
+        def displayed():
+            return ImageGrab.grab(bbox=box, xdisplay=display).convert("RGB")
+
         def pixels():
-            return bands(ImageGrab.grab(bbox=box, xdisplay=display).convert("RGB"))
+            return bands(displayed())
 
         def caption():
             # A paused guest has identical pixels before and after refresh.
@@ -122,7 +132,7 @@ def exercise(launcher, base):
                 raise RuntimeError(f"Unexpected BIOS pattern: {expected}")
             return expected
 
-        def wait_ticks(start, count):
+        def wait_ticks(start, count, marker=None):
             # Each new clock color must reach the real window. A changing
             # host counter or an updated PNG alone is not sufficient.
             seen = {pixels()}
@@ -131,11 +141,21 @@ def exercise(launcher, base):
             while time.monotonic() < deadline and desk.poll() is None:
                 current = fields()
                 if (current[0] != start[0] or current[5:7] != ["running", "none"]
-                        or current[10:12] != start[10:12] or current[13] != "watch"):
+                        or current[10:12] != start[10:12] or current[13] != start[13]):
                     raise RuntimeError(f"Controls or guest changed during automatic refresh: {current}")
                 if int(current[15]) > number:
                     expected = published_pixels()
-                    if expected not in seen and pixels() == expected and fields() == current:
+                    visible = displayed()
+                    if expected not in seen and bands(visible) == expected and fields() == current:
+                        if marker is not None:
+                            observed = key_marker(visible)
+                            # A fresh frame can precede BIOS consumption.
+                            # Wait for the guest without resending the key.
+                            if observed[1] < marker[1]:
+                                time.sleep(0.04)
+                                continue
+                            if observed != marker:
+                                raise RuntimeError(f"Expected BIOS scan and count {marker}, saw {observed}.")
                         seen.add(expected)
                         number = int(current[15])
                         if len(seen) == count + 1:
@@ -194,7 +214,25 @@ def exercise(launcher, base):
                 time.sleep(0.05)
             raise RuntimeError(f"Missing {state} {view} or stale display after {key}.")
 
-        for action in ("screen", "preview", "refresh", "watch", "shown", "freeze"):
+        def key_control(x, view, marker):
+            before = fields()
+            if x is None:
+                xdo("key", "k")
+            else:
+                click(screen, width * x // 1000, height * 846 // 1000)
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline and desk.poll() is None:
+                current = fields()
+                if current[0] != before[0]:
+                    if (current[13] != view or current[5:7] != ["running", "none"]
+                            or current[10:12] != before[10:12]):
+                        raise RuntimeError(f"Unexpected guest key panel: {current}")
+                    wait_ticks(current, 1, marker)
+                    return
+                time.sleep(0.04)
+            raise RuntimeError(f"Guest key control {x} did not update the desk.")
+
+        for action in ("screen", "preview", "refresh", "watch", "shown", "freeze", "keys", "tap up 1"):
             receipt(action)
         if frame.exists():
             raise RuntimeError("A pipe request captured the guest.")
@@ -218,7 +256,32 @@ def exercise(launcher, base):
         time.sleep(1.0)
         if fields() != before or pixels() != frozen or published_pixels() != frozen:
             raise RuntimeError("Freeze left automatic refresh active.")
-        wait_ticks(change_view("running", "a"), 1)
+        wait_ticks(change_view("running", "a"), 1, (0, 0))
+        key_control(639, "keys", (0, 0))
+        before = fields()
+        for action in ("tap up " + before[15], before[0] + " tap enter " + before[15], "done", "pause"):
+            receipt(action)
+        # Physical keys stay local. A press on Up released over Down
+        # must send neither key, even if a new frame arrived in between.
+        xdo("key", "Up", "Down", "Left", "Right", "Return", "space")
+        y = str(height * 846 // 1000)
+        xdo("mousemove", "--window", screen, str(width * 80 // 1000), y, "mousedown", "1")
+        try:
+            wait_ticks(before, 1, (0, 0))
+            xdo("mousemove", "--window", screen, str(width * 160 // 1000), y)
+        finally:
+            xdo("mouseup", "1")
+        wait_ticks(before, 2, (0, 0))
+        # Up, Down, Left, Right, Esc and Enter must each reach the BIOS
+        # exactly once. Never retry a click if its effect is missing.
+        for count, scan in enumerate((0x48, 0x50, 0x4B, 0x4D, 0x01, 0x1C), 1):
+            key_control(count * 80, "keys", (scan, count))
+        key_control(639, "watch", (0x1C, 6))
+        before = fields()
+        click(screen, width * 80 // 1000, height * 846 // 1000)
+        xdo("key", "Up", "Return")
+        wait_ticks(before, 2, (0x1C, 6))
+        key_control(None, "keys", (0x1C, 6))
         change_view("running", "Escape")
         before = fields()
         time.sleep(0.8)
@@ -228,12 +291,12 @@ def exercise(launcher, base):
         wait_panel(desk, base, "paused")
         paused = change_view("paused", "click")
         before = fields()
-        xdo("key", "a")
+        xdo("key", "a", "k")
         click(screen, width * 417 // 1000, height * 846 // 1000)
         receipt("resume")
         time.sleep(0.6)
-        if fields() != before or pixels() != paused:
-            raise RuntimeError("A paused guest entered automatic refresh.")
+        if fields() != before or pixels() != paused or key_marker(displayed()) != (0x1C, 6):
+            raise RuntimeError("A paused guest changed view or received unexpected input.")
         if change_view("paused", "r") != paused:
             raise RuntimeError("The BIOS clock advanced while paused.")
         change_view("paused", "Escape")
@@ -245,4 +308,4 @@ def exercise(launcher, base):
 
 if __name__ == "__main__":
     exercise(sys.argv[1], Path(sys.argv[2]))
-    print("Verified manual and automatic VGA frames, held-click freeze, pause and request isolation.")
+    print("Verified VGA refresh, freeze, six BIOS key presses, pause and request isolation.")

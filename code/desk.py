@@ -26,6 +26,7 @@ from provider import CaptureError, Refused, launch
 REVIEW_MS = 30_000
 WATCH_INTERVAL_MS = 250
 WATCH_TIMEOUT_MS = 3_000
+KEY_FRAME_MS = 1_000
 PROPOSALS = ("status", "pause", "resume", "shutdown")
 # Small classifiers can overlook a negation or collapse a sequence. Decline
 # common examples up front. This is a usability check, never authorization.
@@ -78,6 +79,11 @@ class Desk:
         self.image_owner = None
         self.watch_due = None
         self.watch_until = 0
+        self.frame_started = 0
+        self.key_frame = None
+        self.keys_after = 0
+        self.key_notice = "-"
+        self.exit_revision = None
 
     def subject(self, actor):
         principal = self.operator if actor == "person" else self.agent
@@ -291,6 +297,8 @@ class Desk:
         if self.preview is not None:
             self.preview.unlink(missing_ok=True)
         self.image_owner = None
+        self.key_frame = None
+        self.exit_revision = None
         self.watch_due = None
         self.view = "desk"
 
@@ -299,7 +307,7 @@ class Desk:
                 and self.attended() and self.guest.process.poll() is None)
 
     def poll_watch(self):
-        if self.view != "watch":
+        if self.view not in ("watch", "keys"):
             return
         now = now_ms()
         if now >= self.watch_until or not self.watch_current():
@@ -314,7 +322,8 @@ class Desk:
         if (self.preview is None or self.review or self.thinking
                 or self.state not in ("running", "paused") or not self.attended()):
             return
-        automatic = self.view == "watch"
+        mode = self.view
+        automatic = mode in ("watch", "keys")
         owner = self.image_owner if automatic else self.subject("person")
         expires = self.watch_until if automatic else now_ms() + REVIEW_MS
 
@@ -330,15 +339,17 @@ class Desk:
         self.view = "unavailable"
         staging = self.preview.with_suffix(".tmp")
         try:
+            started = now_ms()
             state = self.guest.act("screen", staging, guard=current)
             if not current(state) or staging.stat().st_size > 16 * 1024 * 1024:
                 return
             staging.chmod(0o600)
             staging.replace(self.preview)
             self.captures += 1
+            self.frame_started = started
             self.captured = time.strftime("%H:%M:%S")
             self.image_owner = owner
-            self.view = "watch" if automatic else "preview"
+            self.view = mode if automatic else "preview"
             if automatic:
                 self.watch_until = now_ms() + WATCH_TIMEOUT_MS
         except CaptureError:
@@ -353,18 +364,66 @@ class Desk:
             if self.view == "unavailable":
                 self.preview.unlink(missing_ok=True)
                 self.image_owner = None
+                self.key_frame = None
                 if automatic:
                     self.revision += 1
+
+    def change_key_controls(self):
+        # A tap or mode switch can be followed by an exit in the same
+        # display read. The outgoing controls may still dismiss the row.
+        self.exit_revision = self.revision
+        self.revision += 1
+        self.key_frame = None
+
+    def tap(self, button):
+        match = re.fullmatch(rb"tap (up|down|left|right|esc|enter) ([1-9][0-9]*)", button)
+        if not match or self.key_frame is None:
+            return
+        revision, number, deadline = self.key_frame
+        if revision != self.revision or match[2] != str(number).encode():
+            return
+        # One click spends this revision before any potentially slow work.
+        # Disable the row until a subsequent capture reaches the window.
+        self.change_key_controls()
+        self.keys_after = self.captures
+        key = match[1].decode("ascii")
+        owner = self.image_owner
+
+        def current(before):
+            return (before == "running" and self.view == "keys" and self.revision == revision + 1
+                    and self.image_owner == owner and self.watch_current()
+                    and self.preview.is_file() and now_ms() < min(deadline, self.watch_until))
+
+        self.key_notice = "Key not sent"
+        if not current("running"):
+            return
+        try:
+            self.guest.tap_key(key, guard=current)
+        except MonitorError:
+            raise
+        except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+            return
+        self.key_notice = "Sent " + key.capitalize()
 
     def screen_input(self, button):
         if button == b"back":
             self.hide_screen()
             self.revision += 1
-        elif self.view == "watch":
+        elif self.view in ("watch", "keys"):
             if now_ms() >= self.watch_until or not self.watch_current():
                 self.hide_screen()
                 self.revision += 1
-            elif button == b"freeze":
+            elif button == b"keys" and self.view == "watch":
+                self.view = "keys"
+                self.change_key_controls()
+                self.keys_after = self.captures
+                self.key_notice = "-"
+            elif button == b"done" and self.view == "keys":
+                self.change_key_controls()
+                self.view = "watch"
+            elif button.startswith(b"tap ") and self.view == "keys":
+                self.tap(button)
+            elif button == b"freeze" and self.view == "watch":
                 self.watch_due = None
                 self.view = "preview"
                 self.revision += 1
@@ -372,9 +431,14 @@ class Desk:
                 self.hide_screen()
                 self.view = "unavailable"
                 self.revision += 1
-            elif button == f"shown {self.captures}".encode() and self.watch_due is None:
+            elif button == f"shown {self.captures}".encode():
                 # Only the current submitted image can schedule another.
-                self.watch_due = now_ms() + WATCH_INTERVAL_MS
+                if self.watch_due is None:
+                    self.watch_due = now_ms() + WATCH_INTERVAL_MS
+                if self.view == "keys" and self.captures > self.keys_after:
+                    # Keep the last displayed frame valid while the next
+                    # travels to the window. Repaints never extend its life.
+                    self.key_frame = (self.revision, self.captures, self.frame_started + KEY_FRAME_MS)
         elif button == b"refresh":
             self.show_screen()
         elif button == b"watch" and self.view == "preview" and self.watch_current():
@@ -385,6 +449,10 @@ class Desk:
     def input(self, line):
         revision, _, button = line.partition(b" ")
         if revision != str(self.revision).encode("ascii"):
+            if (self.view in ("keys", "watch") and button in (b"back", b"done")
+                    and self.exit_revision == self.revision - 1
+                    and revision == str(self.exit_revision).encode("ascii")):
+                self.screen_input(button)
             return
         if self.view != "desk":
             self.screen_input(button)
@@ -474,6 +542,8 @@ class Desk:
         if self.history_failed:
             channel = "off"
             notice = "History unavailable. Assistant disabled."
+        if self.view == "keys":
+            notice = "pending" if self.captures <= self.keys_after else self.key_notice
         fields = (self.revision, plan["profile"], plan["memory_mib"], plan["cpus"],
                   plan["accelerator"], self.state, review, seconds, notice, channel,
                   self.target, self.generation, "saved" if self.saved else "temporary", self.view,

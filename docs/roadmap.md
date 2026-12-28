@@ -106,9 +106,10 @@
   a held click across a frame change and a complete Anomalous session
   launched through Lambda Reactor.
 
-- [Guest keys](adr/0022-guest-keys.md) will let the operator navigate
-  a guest menu with six on-screen buttons during Auto refresh. Physical
-  keyboard input stays local to the desk.
+- [Guest keys](adr/0022-guest-keys.md) let the operator navigate a guest
+  menu during Auto refresh. Verified all six scan codes and one BIOS event
+  per click. Two on-screen Enter clicks produced two fresh Anomalous
+  shell prompts with no separate console. Physical keys stayed local.
 
 ## Remaining release work
 
@@ -118,7 +119,7 @@
    before accepting requests from a connected assistant service.
 2. **Install into the direct Lambda guest.** Add verified Fission
    registration to the installed host, which currently accepts Monitor
-   and Signal. A live, interactive console inside Fission still needs
-   a streaming display path and explicit keyboard and pointer routing.
+   and Signal. A general interactive console inside Fission still needs
+   a streaming display path, keyboard capture and pointer routing.
 3. **Ship on Anomalous.** Replace the Linux development adapter with a native
    provider, sign a Reliquary and verify normal installation and execution.
