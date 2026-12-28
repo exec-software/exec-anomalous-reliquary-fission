@@ -239,25 +239,31 @@ fn watch_action(p: panel) -> text
 end fn
 
 fn automatic(p: panel) -> bool
-  return p.view == "watch" or p.view == "keys" or p.view == "typing" or p.view == "trackpad"
+  return p.view == "watch" or p.view == "keys" or p.view == "typing" or p.view == "trackpad" or p.view == "live"
 end fn
 
 # A stroke is a relative displacement, never a location on the scaled guest.
-# Only the local window sees the start point and the intermediate positions.
+# Only the local window sees absolute positions. Live movement spends at
+# most one relative sample per displayed frame, across all strokes.
 struct trackpad
   available: bool
   wheel: bool
   active: bool
+  live: bool
   dragging: bool
   buttons: i32
   start_x: i32
   start_y: i32
   x: i32
   y: i32
+  sent_x: i64
+  sent_y: i64
+  source: text
+  spent: text
 end struct
 
 fn pad_target(target: text) -> bool
-  return target == "trackpad" or target == "move" or target == "click left" or target == "click right" or
+  return target == "trackpad" or target == "live" or target == "move" or target == "click left" or target == "click right" or
          target == "scroll up" or target == "scroll down"
 end fn
 
@@ -286,22 +292,47 @@ fn pad_delta(distance: i32, extent: i64, longest: i64) -> i64
   return (amount + longest) / (longest * 2)
 end fn
 
-fn release_pad(pad: trackpad, output: i64, target: text, x: i32, y: i32, frame: text) -> text
-  if target == "trackpad" then
-    pad.active = true
-    return "trackpad"
-  end if
-  if not pad.active then return "" end if
-  if target != "move" then return target + " " + frame end if
-  if not pad.dragging or (x == pad.start_x and y == pad.start_y) then return "" end if
+fn pad_motion(pad: trackpad, output: i64, x: i32, y: i32, frame: text, live: bool) -> text
   let width = dp_output_field(output, "width").unwrap_or(0)
   let height = dp_output_field(output, "height").unwrap_or(0)
   if width <= 0 or height <= 0 then return "" end if
   let longest = if width > height then width else height end if
-  let dx = pad_delta(x - pad.start_x, width, longest)
-  let dy = pad_delta(y - pad.start_y, height, longest)
+  # Round once from the stroke origin so slow movements and changes
+  # of direction do not lose fractions on every sample.
+  let mut dx = pad_delta(x - pad.start_x, width, longest)
+  let mut dy = pad_delta(y - pad.start_y, height, longest)
+  if live then
+    # Use the same grid on both sides of the origin. Rounding two
+    # opposite half steps outwards could exceed the pad by one count.
+    dx = pad_delta(x, width, longest) - pad_delta(pad.start_x, width, longest) - pad.sent_x
+    dy = pad_delta(y, height, longest) - pad_delta(pad.start_y, height, longest) - pad.sent_y
+  end if
   if dx == 0 and dy == 0 then return "" end if
-  return "move " + Convert.i64_to_text(dx) + " " + Convert.i64_to_text(dy) + " " + frame
+  let delta = Convert.i64_to_text(dx) + " " + Convert.i64_to_text(dy)
+  if live then
+    pad.sent_x = pad.sent_x + dx
+    pad.sent_y = pad.sent_y + dy
+    pad.spent = frame
+    return "slide " + delta + " " + pad.source + " " + frame
+  end if
+  return "move " + delta + " " + frame
+end fn
+
+fn release_pad(pad: trackpad, output: i64, target: text, x: i32, y: i32, p: panel) -> text
+  if target == "trackpad" then
+    pad.active = true
+    pad.live = false
+    return "trackpad"
+  end if
+  if not pad.active then return "" end if
+  if target == "live" then
+    pad.live = true
+    return "live"
+  end if
+  if p.view == "live" then return "" end if
+  if target != "move" then return target + " " + p.frame_number end if
+  if not pad.dragging then return "" end if
+  return pad_motion(pad, output, x, y, p.frame_number, false)
 end fn
 
 fn guest_key(index: i32) -> text
@@ -332,7 +363,8 @@ end fn
 fn show_screen(output: i64, p: panel, dark: bool, hover: text, image: i32, can_type: bool, blocked: bool,
                pad: trackpad) -> text
   let typing = p.view == "typing"
-  let pointing = p.view == "trackpad"
+  let live = p.view == "live"
+  let pointing = p.view == "trackpad" or live
   let c = desk_chrome(0, dark, hover, not typing and not blocked)
   let watching = automatic(p)
   if typing then
@@ -341,9 +373,9 @@ fn show_screen(output: i64, p: panel, dark: bool, hover: text, image: i32, can_t
           text_ambient, role_accent)
   else if pointing then
     c.page = ring(c.page, depth_surface, role_accent, 428, 50, 7, true)
-    label(c, 446, 37, "TRACKPAD", text_ambient, role_accent)
+    label(c, 446, 37, if live then "LIVE MOVE" else "TRACKPAD" end if, text_ambient, role_accent)
     let mut status = if p.notice == "pending" then "Waiting for frame" else p.notice end if
-    if pad.dragging then status = "Release to move" end if
+    if pad.dragging then status = if live then "Release to stop" else "Release to move" end if end if
     if status == "-" then status = "Ready" end if
     label(c, 575, 37, status, text_label, role_display)
   else if p.view == "keys" then
@@ -375,6 +407,12 @@ fn show_screen(output: i64, p: panel, dark: bool, hover: text, image: i32, can_t
     button(c, 543, 808, "done", "Stop typing", "ESC", true)
     label(c, 43, 945, "Guest " + p.target + "   /   " + caption, text_label, role_ink)
     label(c, 543, 945, "Esc or switching windows releases the keyboard.", text_label, role_ink)
+  else if live then
+    label(c, 43, 833, "Movement only", text_reading, role_display)
+    sized_button(c, 230, 808, 166, "trackpad", "Switch to trackpad", "", false)
+    sized_button(c, 543, 808, 120, "done", "Done", "ESC", true)
+    label(c, 43, 945, "Guest " + p.target + "   /   " + caption, text_label, role_ink)
+    label(c, 543, 945, "Drag to move. Switch to trackpad to click or scroll.", text_label, role_ink)
   else if pointing then
     let ready = image > 0 and p.notice != "pending"
     # No guest action overlaps the button that opens the trackpad.
@@ -383,7 +421,8 @@ fn show_screen(output: i64, p: panel, dark: bool, hover: text, image: i32, can_t
     label(c, 278, 833, "Scroll one step", text_label, role_display)
     sized_button(c, 404, 808, 55, if ready then "scroll up" else "" end if, "Up", "", false)
     sized_button(c, 468, 808, 57, if ready then "scroll down" else "" end if, "Down", "", false)
-    button(c, 543, 808, "done", "Done", "ESC", true)
+    sized_button(c, 543, 808, 120, "done", "Done", "ESC", true)
+    sized_button(c, 675, 808, 104, if ready then "live" else "" end if, "Live move", "", false)
     label(c, 43, 945, "Guest " + p.target + "   /   " + caption, text_label, role_ink)
     let hint = if pad.wheel then "Drag to move. Use the wheel over the screen to scroll." else
                "Drag to move. Use Up or Down to scroll." end if
@@ -426,7 +465,11 @@ fn show_screen(output: i64, p: panel, dark: bool, hover: text, image: i32, can_t
     end if
     button(c, 543, 808, "refresh", "Refresh", "R", true)
   end if
-  button(c, 765, 808, "back", "Back", if typing or pointing then "" else "ESC" end if, false)
+  if pointing then
+    sized_button(c, 791, 808, 166, "back", "Back", "", false)
+  else
+    button(c, 765, 808, "back", "Back", if typing then "" else "ESC" end if, false)
+  end if
   return present_desk(output, c.page, c.words)
 end fn
 
@@ -443,7 +486,12 @@ end fn
 fn hit(p: panel, edge: i32, x: i32, y: i32, can_view: bool, image: i32, can_type: bool, pad: trackpad) -> text
   if x >= 842 and x <= 966 and y >= 16 and y <= 84 then return "theme" end if
   if p.view != "desk" then
-    if p.view == "trackpad" and pad.active and image > 0 and p.notice != "pending" and
+    # A repaint can encounter a retired slot just before the next panel
+    # arrives. Keep tracking an existing stroke across that gap, but never
+    # start one or dispatch without an image. Losing the current frame
+    # makes the host retire the mode and its control revision.
+    let tracking = p.view == "live" and pad.dragging
+    if (p.view == "trackpad" or p.view == "live") and pad.active and (image > 0 or tracking) and p.notice != "pending" and
        x >= 43 and x <= 957 and y >= 128 and y <= 772 then return "move" end if
     if y >= 808 and y <= 884 then
       if p.view == "watch" and pad.available and image > 0 then
@@ -454,10 +502,15 @@ fn hit(p: panel, edge: i32, x: i32, y: i32, can_view: bool, image: i32, can_type
         if x >= 791 and x <= 957 then return "back" end if
         return ""
       end if
-      if x >= 765 and x <= 957 then return "back" end if
-      if p.view == "trackpad" then
-        if x >= 543 and x <= 735 then return "done" end if
+      if p.view == "trackpad" or p.view == "live" then
+        if x >= 791 and x <= 957 then return "back" end if
+        if x >= 543 and x <= 663 then return "done" end if
+        if p.view == "live" then
+          if x >= 230 and x <= 396 then return "trackpad" end if
+          return ""
+        end if
         if pad.active and image > 0 and p.notice != "pending" then
+          if x >= 675 and x <= 779 then return "live" end if
           if x >= 43 and x <= 127 then return "click left" end if
           if x >= 139 and x <= 223 then return "click right" end if
           if x >= 404 and x <= 459 then return "scroll up" end if
@@ -465,6 +518,7 @@ fn hit(p: panel, edge: i32, x: i32, y: i32, can_view: bool, image: i32, can_type
         end if
         return ""
       end if
+      if x >= 765 and x <= 957 then return "back" end if
       if p.view == "typing" then
         if x >= 543 and x <= 735 then return "done" end if
         return ""
@@ -575,7 +629,8 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
   let pad = trackpad {
     available: can_type and dp_output_field(output, "pointer_timing").unwrap_or(0) == 1,
     wheel: dp_output_field(output, "pointer_modifiers").unwrap_or(0) == 1,
-    active: false, dragging: false, buttons: 0, start_x: 0, start_y: 0, x: 0, y: 0
+    active: false, live: false, dragging: false, buttons: 0, start_x: 0, start_y: 0, x: 0, y: 0,
+    sent_x: 0, sent_y: 0, source: "", spent: ""
   }
   let mut armed = false
   let mut sequence: i64 = 0
@@ -600,12 +655,14 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
       pressed = ""
       hover = ""
       pad.dragging = false
-      if p.view != "trackpad" then pad.active = false end if
+      if p.view != "trackpad" and p.view != "live" then pad.active = false end if
+      if p.view != "live" then pad.live = false end if
       # A Watch click and suspension can cross in the two private pipes.
       if suspended and automatic(p) then
         writeln(p.revision + " back")
         flush()
-      else if (p.view == "typing" and not armed) or (p.view == "trackpad" and not pad.active) then
+      else if (p.view == "typing" and not armed) or (p.view == "trackpad" and not pad.active) or
+              (p.view == "live" and not (pad.active and pad.live)) then
         writeln(p.revision + " done")
         flush()
       else if armed and p.view != "typing" then
@@ -670,10 +727,33 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
     end if
     # Drain motion bursts before painting the latest stroke. Each snapshot
     # still participates in cancellation if it leaves the pad or is stale.
-    let event = dp_wait(session, if motion then 0 else if automatic(p) then 40 else 120 end if)
+    let sample = p.view == "live" and pad.live and pad.dragging and pad.buttons == 1 and pressed == "move" and
+                 pad.source != "" and pad.spent != p.frame_number and image > 0 and not suspended
+    let event = dp_wait(session, if motion or sample then 0 else if automatic(p) then 40 else 120 end if)
     if event.is_error() then return event.unwrap_error() end if
     let handle = event.unwrap()
-    if handle == 0 and motion then dirty = true end if
+    if handle == 0 and motion then
+      # Live strokes paint with the next guest frame. Repainting an old
+      # slot on every mouse event races its replacement and adds latency.
+      if p.view != "live" then dirty = true end if
+      motion = false
+    end if
+    # Drain queued releases and interruptions first. Never flush leftover
+    # motion from a released stroke. Keep only the most recent position.
+    if handle == 0 and sample then
+      if dp_output_field(output, "keyboard_focus").unwrap_or(0) == 1 then
+        let message = pad_motion(pad, output, pad.x, pad.y, p.frame_number, true)
+        if message != "" then
+          writeln(revision + " " + message)
+          flush()
+        end if
+      else
+        pad.dragging = false
+        pressed = ""
+        dirty = true
+      end if
+      pad.source = ""
+    end if
     if handle != 0 then
       let kind = dp_event_field(handle, "kind").unwrap_or(-1)
       let mut action = ""
@@ -702,7 +782,7 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
             pressed = ""
             pad.dragging = false
             dirty = true
-          else if pad.active and pad.wheel and pad.buttons == 0 then
+          else if p.view == "trackpad" and pad.active and pad.wheel and pad.buttons == 0 then
             let x = dp_event_field(handle, "x_thousandths").unwrap_or(-1) as i32
             let y = dp_event_field(handle, "y_thousandths").unwrap_or(-1) as i32
             if hit(p, edge, x, y, can_view, image, can_type, pad) == "move" then
@@ -731,6 +811,7 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
             else if pad.dragging and kind == ND_POINTER_MOVED then
               pad.x = x
               pad.y = y
+              if p.view == "live" then pad.source = p.frame_number end if
               motion = true
             end if
           end if
@@ -743,6 +824,9 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
                 if pad.buttons != 1 or not fresh_pointer(output, handle) then
                   pressed = ""
                 else if target == "move" then
+                  pad.sent_x = 0
+                  pad.sent_y = 0
+                  pad.source = ""
                   pad.start_x = x
                   pad.start_y = y
                   pad.x = x
@@ -756,7 +840,7 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
               if pressed == target then
                 action = target
                 if pad_target(target) then
-                  action = release_pad(pad, output, target, x, y, p.frame_number)
+                  action = release_pad(pad, output, target, x, y, p)
                 else if target == "typing" then
                   if dp_output_field(output, "keyboard_focus").unwrap_or(0) == 1 then
                     armed = true
@@ -780,7 +864,7 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
           else if not entry.editing and dp_event_field(handle, "key_repeat").unwrap_or(0) == 1 then
             # A held key must not cross a mode change, even Escape.
             held = key
-          else if pad.active or p.view == "trackpad" then
+          else if pad.active or p.view == "trackpad" or p.view == "live" then
             if key == 27 then
               action = "done"
               held = key
@@ -854,6 +938,7 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
         if action == "back" or action == "done" or action == "missed" then
           armed = false
           pad.active = false
+          pad.live = false
           pad.dragging = false
           pressed = ""
         end if

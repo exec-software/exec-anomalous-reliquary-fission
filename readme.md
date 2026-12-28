@@ -382,9 +382,10 @@ boot progress. Press **A** again to **Freeze** the image. The guest keeps
 running. Press **Esc** or choose **Back** to stop watching, clear the image
 and return to the controls. **P** on the controls pauses the guest.
 
-Auto refresh waits for the window to show the previous frame and captures
-at most four frames per second. If the display reports suspension or stops confirming frames,
-automatic refresh stops. Reopen the viewer to start again.
+Auto refresh waits for the window to show the previous frame. It normally
+captures up to four frames per second. **Live move** can request an earlier
+frame after moving the cursor. If the display reports suspension or stops
+confirming frames, automatic refresh stops. Reopen the viewer to start again.
 
 The viewer starts read-only. Fission keeps the image in the private
 session directory while you view it. The assistant cannot open the viewer,
@@ -445,10 +446,20 @@ your display supports only the on-screen controls for scrolling.
 wheel-capable mouse driver and an application that responds to it.
 The tested Lambda desktop did not scroll its dashboard.
 
+To steer while watching the cursor, choose **Live move** in **Trackpad**.
+Wait for **Ready**, then hold the left button and drag inside the preview.
+Watch the guest cursor as you adjust your stroke. The line shows your
+local movement. Keep holding until the cursor reaches the target.
+Releasing drops any movement still waiting for the next frame.
+
+Live move sends motion only. Leaving the preview, pressing a second
+button or turning the wheel cancels the stroke. Choose **Switch to
+trackpad** to click or scroll again.
+
 Press **Esc** or choose **Done** to return to read-only watching.
-Switching windows also ends trackpad mode. Older display providers
-omit this control. Use the separate GTK console for continuous pointer
-movement, drag and drop or other keyboard layouts.
+Switching windows also ends either mouse mode. Older display providers
+omit the trackpad. Use the separate GTK console for drag and drop,
+holding guest mouse buttons or other keyboard layouts.
 
 ### Ask Fission with an offline model
 

@@ -418,6 +418,149 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(self.desk.view, mode)
         return self.desk.captures
 
+    def begin_live(self):
+        self.begin_watch()
+        self.arm_input("trackpad")
+        return self.arm_input("live")
+
+    def test_live_move_needs_a_local_trackpad_and_another_confirmed_image(self):
+        self.begin_watch()
+        self.press("live")
+        self.assertEqual(self.desk.view, "watch")
+        self.press("trackpad")
+        self.press("live")
+        self.assertEqual(self.desk.view, "trackpad")
+        self.press("shown 1")
+        self.advance_watch(250)
+        self.press("shown 2")
+        self.press("slide 1 0 2 2")
+        self.press("live")
+        self.press("shown 2")
+        self.advance_watch(250)
+        self.press("slide 1 0 3 3")
+        self.assertEqual(self.desk.view, "watch")
+        self.assertEqual(self.sent, ["screendump"] * 3)
+
+    def test_live_moves_spend_frames_advance_only_the_next_capture_and_keep_coordinates_private(self):
+        history = self.record_session()
+        self.begin_live()
+        revision = self.desk.revision
+        plan = dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg")
+        before = self.desk.snapshot(plan).split("|")
+        self.press("slide 120 -32 3 3")
+        before[8] = "Sent movement"
+        self.assertEqual(self.desk.snapshot(plan).split("|"), before)
+        self.advance_watch(59)
+        self.assertEqual(self.desk.captures, 3)
+        self.advance_watch(1)
+        self.assertEqual(self.desk.captures, 4)
+        self.advance_watch(250)
+        self.assertEqual(self.desk.captures, 4)
+        self.press("shown 4")
+        self.press("shown 4")
+        self.press("slide -10 20 3 4")
+        self.assertEqual(self.desk.revision, revision)
+        self.assertEqual(self.sent[3:], [("move", 120, -32), "screendump", ("move", -10, 20)])
+        self.advance_watch(60)
+        self.press("shown 5")
+        self.advance_watch(249)
+        self.assertEqual(self.desk.captures, 5)
+        self.advance_watch(1)
+        self.assertEqual(self.desk.captures, 6)
+        self.assertFalse(read_history(history).entries)
+        self.worker.assert_not_called()
+        self.emit.assert_not_called()
+
+    def test_live_moves_fail_closed_on_replay_and_do_not_schedule_over_an_unconfirmed_capture(self):
+        self.begin_live()
+        self.advance_watch(250)
+        self.press("slide 12 0 3 3")
+        self.assertIsNone(self.desk.watch_due)
+        self.press("shown 3")
+        self.press("slide 12 0 3 3")
+        self.assertEqual(self.desk.view, "watch")
+        self.press("shown 4")
+        self.press("slide 12 0 3 4")
+        self.assertEqual(self.sent[4:], [("move", 12, 0)])
+
+    def test_live_mode_cannot_reuse_a_sample_after_expiry_or_across_two_frames(self):
+        self.begin_live()
+        self.advance_watch(250)
+        self.press("shown 4")
+        self.clock += INPUT_FRAME_MS - 250
+        self.press("slide 7 -12 3 4")
+        self.assertEqual(self.desk.view, "watch")
+        self.arm_input("trackpad")
+        frame = self.arm_input("live")
+        for i in (1, 2):
+            self.advance_watch(250)
+            self.press(f"shown {frame + i}")
+        self.press(f"slide 7 -12 {frame} {frame + 2}")
+        self.assertEqual(self.desk.view, "watch")
+        self.assertEqual(self.sent, ["screendump"] * self.desk.captures)
+
+    def test_live_mode_never_accepts_clicks_wheel_typing_or_requests(self):
+        self.begin_live()
+        for action in ("click left 3", "move 10 -1 3", "scroll down 3", "tap up 3",
+                       "press 1 3 116 0", "typing", "pause", "ask pause"):
+            self.press(action)
+        for proposal in (b"live", b"slide 4 0 3 3", b"guest-move"):
+            self.desk.request(proposal)
+            self.emit.assert_called_once_with("denied")
+            self.emit.reset_mock()
+        self.assertEqual(self.desk.view, "live")
+        revision = self.desk.revision
+        self.press("trackpad")
+        self.desk.input(f"{revision} slide 5 0 3 3".encode())
+        self.assertEqual(self.desk.view, "trackpad")
+        self.assertIsNone(self.desk.input_frame)
+        self.assertEqual(self.sent, ["screendump"] * 3)
+        self.worker.assert_not_called()
+
+    def test_live_malformed_or_out_of_range_motion_cannot_be_followed_by_another_move(self):
+        self.begin_watch()
+        for command in ("slide 0 0", "slide -458 0", "slide 0 323", "slide 3 -0",
+                        "slide 00 1", "slide +1 0", "slide 1.0 -1", "slide 2 1 2"):
+            with self.subTest(command=command):
+                self.arm_input("trackpad")
+                frame = self.arm_input("live")
+                self.press(f"{command} {frame} {frame}")
+                self.press(f"slide 45 0 {frame} {frame}")
+                self.assertEqual(self.desk.view, "watch")
+        self.assertEqual(self.sent, ["screendump"] * self.desk.captures)
+
+    def test_live_motion_rechecks_the_binding_and_deadline_after_planning(self):
+        self.begin_watch()
+        for obj, field, value in ((self.desk, "generation", 2), (self.desk.guest, "incarnation", "replacement"),
+                                  (self.desk, "operator", "other"), (self, "live", False),
+                                  (self, "clock", None)):
+            with self.subTest(field=field):
+                self.arm_input("trackpad")
+                frame = self.arm_input("live")
+
+                def changed(*args):
+                    result = self.plan(*args)
+                    setattr(obj, field, self.clock + INPUT_FRAME_MS if field == "clock" else value)
+                    return result
+
+                with patch.object(obj, field, getattr(obj, field)), patch.object(self.desk.guest, "planner", changed):
+                    self.press(f"slide -5 1 {frame} {frame}")
+                self.assertEqual(self.desk.view, "watch")
+        self.assertEqual(self.sent, ["screendump"] * self.desk.captures)
+
+    def test_live_motion_stops_on_refusal_and_monitor_loss_remains_fatal(self):
+        self.begin_live()
+        with patch.object(self.desk.guest, "planner", side_effect=subprocess.TimeoutExpired("planner", 5)):
+            self.press("slide 12 0 3 3")
+        self.assertEqual(self.desk.view, "watch")
+        self.assertIsNone(self.desk.input_frame)
+        self.arm_input("trackpad")
+        frame = self.arm_input("live")
+        self.desk.guest.monitor.execute.side_effect = MonitorError("QMP timeout")
+        with self.assertRaisesRegex(MonitorError, "QMP timeout"):
+            self.press(f"slide 12 0 {frame} {frame}")
+        self.assertEqual(self.sent, ["screendump"] * self.desk.captures)
+
     def test_trackpad_spends_one_fresh_displayed_frame_without_recording_motion(self):
         history = self.record_session()
         plan = dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg")

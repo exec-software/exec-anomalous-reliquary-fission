@@ -393,6 +393,7 @@ FISSION_TEST_PREVIEW=1 tests/desk-smoke.sh
 FISSION_TEST_TYPING=1 tests/desk-smoke.sh
 FISSION_TEST_POINTER=1 tests/desk-smoke.sh
 FISSION_TEST_WHEEL=1 tests/desk-smoke.sh
+FISSION_TEST_LIVE_POINTER=1 tests/desk-smoke.sh
 # Or use a trusted offline image in place of the fixture.
 tests/desk-smoke.sh /path/to/an/offline.img
 ```
@@ -423,7 +424,7 @@ During [automatic refresh](docs/adr/0021-guest-watch.md), the control
 revision is stable across frames. The panel ends with the view, local
 capture time and a separate frame number. After a successful submission,
 the private operator window echoes the control revision and the displayed
-frame number. The host waits at least 250 ms before the next attempt.
+frame number. The host normally waits at least 250 ms before the next attempt.
 A frame has a three-second deadline. Slow or failed presentation cannot
 queue extra work. A display acknowledgement confirms submission only.
 Minimizing can signal suspension. Merely covering the window or switching
@@ -468,6 +469,21 @@ The provider caps each axis at 500. The window scales both axes by
 the same factor, using 500 counts for the longest window dimension.
 This bounds any one stroke to 457 horizontally and 322 vertically.
 See [ADR 0024](docs/adr/0024-guest-trackpad.md).
+
+The [Live move test](tests/live_pointer_smoke.py) reads three positions
+during one press and checks for zero guest button transitions. It also
+sends 128 single-pixel changes in each direction at 1280 × 800. The guest
+must advance exactly 50 counts and return to its original position.
+Redrawing on every local event could catch the preview slot between
+images and cancel a stroke early. Draw the stroke with the guest frame
+and withhold input while the image is missing.
+
+Spend each confirmed frame once. Keep only the latest position. If its
+frame was spent, the immediately following frame can carry a correction
+within the original one-second deadline. An accepted move brings the
+next scheduled capture forward to at most 60 ms away. It cannot queue a
+second capture or bypass display confirmation. A quick release discards
+pending motion. See [ADR 0026](docs/adr/0026-live-pointer.md).
 
 The [wheel test](tests/wheel_smoke.py) boots a separate
 [IntelliMouse guest](tests/wheel_guest.s). The guest enables four-byte
