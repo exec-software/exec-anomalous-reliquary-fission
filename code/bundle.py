@@ -26,7 +26,7 @@ def _capacity(value):
 
 
 @contextmanager
-def _directory(path):
+def _directory(path, *, create=False):
     # Walk from a pinned starting point. Do not follow a symlink even in
     # the parent of a machine.fission selected through a file picker.
     fd = os.open(path.anchor or ".", _DIRECTORY | os.O_PATH)
@@ -34,7 +34,16 @@ def _directory(path):
         for part in path.parts:
             if part == path.anchor:
                 continue
-            child = os.open(part, _DIRECTORY | os.O_PATH, dir_fd=fd)
+            try:
+                child = os.open(part, _DIRECTORY | os.O_PATH, dir_fd=fd)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                try:
+                    os.mkdir(part, 0o700, dir_fd=fd)
+                except FileExistsError:
+                    pass  # A competing creator still has to pass the same directory checks.
+                child = os.open(part, _DIRECTORY | os.O_PATH, dir_fd=fd)
             os.close(fd)
             fd = child
         readable = os.open(".", _DIRECTORY | os.O_RDONLY, dir_fd=fd)

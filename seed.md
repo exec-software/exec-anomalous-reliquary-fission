@@ -296,8 +296,8 @@ out=$(mktemp -d)
 Keep this directory together when moving it. The top-level launcher
 resolves its own location. The desktop entry under `share/applications`
 expects the prefix's `bin` on `PATH` and `share` in the desktop data
-search path. No menu, MIME default, autostart entry or live Lambda
-installation is modified. The package retains system dependencies listed
+search path. Building leaves the menu, MIME defaults, autostart entries
+and live Lambda installation alone. The package retains system dependencies listed
 in the [host requirements](readme.md#host-requirements). Install Zenity
 for the file picker and graphical errors. A supplied image skips the
 picker and still requires setup confirmation.
@@ -308,6 +308,8 @@ space, clears the SDK overrides, restricts `PATH` to system tools and runs
 the real session tests. [Catalogue checks](tests/catalogue_smoke.py) use
 a private copy with only Python on PATH. They move the package, change
 a worker, add an unexpected view and try stale and damaged inventories.
+They pin and remove a shortcut under a temporary home, then check that
+reinstalling an identical build cannot revive an old launcher.
 The [admission test](tests/catalogue_admission_smoke.py) uses the real
 packaged worker with a simulated QMP monitor. It changes the build or
 registration after planning starts and checks lock contention in both
@@ -342,6 +344,30 @@ these two selections apart. QEMU starts paused, so check the read-only
 input again after Ny plans the first start. Keep the writable machine
 disk separate. A blank disk and a guest-written disk need different
 validation from a bootable source image.
+
+### Verify Reactor activation
+
+With the Linux application watcher and the system Python GIO bindings
+available, run the [Reactor test](tests/reactor_smoke.py) on a packaged
+build. It needs the display tools below, Zenity and `desktop-file-validate`.
+
+```sh
+FISSION_LAUNCHER="$out/Fission/bin/fission" \
+FISSION_LAMBDA_WATCHER="/absolute/path/to/exec-lambda/scripts/watch-applications" \
+    tests/desk-smoke.sh
+```
+
+The test creates a private XDG menu and starts the real watcher. It
+checks the two displayed card identities, revision and package fingerprint,
+cancels the picker, removes the shortcut and retries the old Reactor token.
+GIO accepting the request alone cannot prove that the overview appeared.
+
+The [desktop entry format](https://specifications.freedesktop.org/desktop-entry/latest/exec-variables.html)
+decodes escapes before processing argument quotes and field codes. In
+our GIO check, a literal percent sign in the executable path prevented
+discovery even when the entry passed validation. The launcher refuses
+that build path. A catalogue argument containing a literal `%f`, spaces,
+quotes and a dollar sign survived the complete GIO launch.
 
 ### Exercise a real approval
 
@@ -418,6 +444,8 @@ without requiring a model or GUI.
   [The provider](code/provider.py) owns the child and its private
   [QMP connection](code/monitor.py).
 - [Desktop packaging](code/package.py) stages the private runtime.
+- [The menu entry](code/launcher.py) links a reviewed installation to
+  the Linux desktop. See [ADR 0019](docs/adr/0019-reactor-launcher.md).
 - The [catalogue host](code/catalogue.py) measures the packaged tree.
   Keep the file list and execution flags in sync with packaging. Even
   generated files such as Python bytecode invalidate a registration.

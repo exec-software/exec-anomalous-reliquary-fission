@@ -32,6 +32,7 @@ def exercise(source, work):
     require((prefix / "bin/fission").resolve() == library / "fission", "Launcher points outside the copy")
     store = work / "Private catalogue"
     record = store / "inventory.bin"
+    entry = work / ".local/share/applications/org.anomalous.fission.cards.desktop"
     # Only the launcher interpreter is on PATH. Never inherit display, SDK or model settings.
     tools = work / "tools"
     tools.mkdir()
@@ -43,15 +44,19 @@ def exercise(source, work):
         result = subprocess.run([prefix / "bin/fission", "--json", "cards", operation, store, *options],
                                 stdin=subprocess.DEVNULL, cwd=work, env=env, capture_output=True,
                                 text=True, timeout=45)
-        if refuse or operation in ("list", "plan"):
+        if refuse or operation in ("list", "plan", "pin", "unpin"):
             after = record.read_bytes() if record.exists() else None
             require(before == after, f"Unexpected inventory change during {operation}")
         if refuse:
             require(result.returncode in (1, 2) and not result.stdout and "Traceback" not in result.stderr,
                     f"Expected clean refusal of {operation}, got {result}")
-            return
+            return result.stderr
         require(result.returncode == 0, f"{operation} failed: {result.stderr}")
         row = json.loads(result.stdout)
+        if operation in ("pin", "unpin"):
+            require(row == {"event": "launcher", "operation": operation, "path": str(entry)},
+                    f"Unexpected shortcut result: {row}")
+            return row
         require(row["event"] == "catalogue" and row["operation"] == operation, f"Wrong response: {row}")
         require(type(row["revision"]) is int and re.fullmatch("[a-f0-9]{64}", row["digest"]),
                 f"Invalid revision or digest: {row}")
@@ -87,6 +92,8 @@ def exercise(source, work):
     cards("init", refuse=True)
     menu(empty, commands=[])
     cards("open", refuse=True)
+    cards("pin", refuse=True)
+    require(not entry.exists(), "An empty registration published an overview")
     cards("list", "--search", "vm\nstatus", refuse=True)
     cards("list", "--search", "a" * 97, refuse=True)
     store.chmod(0o750)
@@ -118,7 +125,8 @@ def exercise(source, work):
     menu(installed, "--search", "no-such-card", commands=[])
 
     # These files were added after Dimension's original inventory example.
-    for relative in ("code/resources.py", "code/bundle.py", "code/storage.py", "runtime/preferences.native"):
+    for relative in ("code/resources.py", "code/bundle.py", "code/storage.py", "code/launcher.py",
+                     "runtime/preferences.native"):
         path = library / relative
         require(not path.is_symlink(), f"Expected a regular file at {relative}")
         original = path.read_bytes()
@@ -169,6 +177,17 @@ def exercise(source, work):
     updated = review(replacement, 2)
     cards("apply", "--withdraw", "--approve", old_removal["digest"], refuse=True)
     menu(updated)
+    cards("pin")
+    before = entry.read_bytes()
+    binding = re.search(rb"--binding ([0-9a-f]{64})\n", before)[1].decode("ascii")
+    dispatch = ("launch", "--binding", binding)
+    require("graphical session" in cards(*dispatch, refuse=True), "A valid shortcut did not reach setup")
+    for extra in (["image.img"], ["--assistant", "local.gguf"], ["--requests"], ["--record", "log"]):
+        require("unrecognized arguments" in cards(*dispatch, *extra, refuse=True),
+                "The launcher accepted additional guest or assistant arguments")
+    settings.write_bytes(settings.read_bytes() + b"\0")
+    require("graphical session" not in cards(*dispatch, refuse=True), "Launched a changed package")
+    settings.write_bytes(settings.read_bytes()[:-1])
     removal = cards("plan", "--withdraw")
     menu(updated)
     cards("apply", "--approve", removal["digest"], refuse=True)
@@ -176,11 +195,23 @@ def exercise(source, work):
     require(withdrawn["artifact_sha256"] is None, "Withdrawal retained an installed edition")
     menu(withdrawn, commands=[])
     cards("apply", "--approve", replacement["digest"], refuse=True)
+    require("catalogue is empty" in cards(*dispatch, refuse=True), "A withdrawn launcher reached setup")
+    reinstalled = review(cards("plan"), 4)
+    require(reinstalled["artifact_sha256"] == updated["artifact_sha256"], "Expected the same build")
+    require("registration changed" in cards(*dispatch, refuse=True), "Reinstall revived a pinned launcher")
+    cards("pin", refuse=True)
+    require(entry.read_bytes() == before, "A new edition silently replaced the old shortcut")
+    cards("unpin")
+    cards("pin")
+    require(entry.read_bytes() != before, "Re-pinning kept the old edition")
+    review(cards("plan", "--withdraw"), 5, "--withdraw")
+    cards("unpin")
+    require(not entry.exists(), "Withdrawal prevented removal of the stale launcher")
 
     record.write_bytes(record.read_bytes()[:-1])
     for operation in ("list", "plan", "init"):
         cards(operation, refuse=True)
-    print("Verified private catalogue, relocation, placement, search, update, withdrawal and damaged state.")
+    print("Verified catalogue, relocation, placement, search, launcher, update, withdrawal and identical reinstall.")
 
 
 if __name__ == "__main__":

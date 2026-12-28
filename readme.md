@@ -14,7 +14,8 @@ each state transition. A Python host adapter drives QEMU with KVM or
 software emulation. The optional Ny desktop uses the
 [Dimension application](code/fission.nildata) to lay out Lambda controls
 and check one-use approvals for a single guest. A packaged build can also
-[open both cards through a personal catalogue](#use-a-personal-catalogue).
+[open both cards through a personal catalogue](#use-a-personal-catalogue)
+and [launch that overview from Lambda Reactor](#launch-from-lambda-reactor).
 
 [Support Execute Software on Ko-fi](https://ko-fi.com/execsoftware)
 
@@ -244,6 +245,43 @@ Direct launches outside the catalogue are unaffected.
 The catalogue belongs to your Linux account. It records a build fingerprint
 and revision. It cannot verify who published the software, install cards
 into the system desktop or grant any guest permissions.
+
+### Launch from Lambda Reactor
+
+After applying the registration above, run this from the unpacked
+`Fission` folder to add **Fission Guest Overview** to your Linux menu.
+
+```sh
+bin/fission cards pin "$store"
+```
+
+Reopen the nested Linux desktop so Reactor refreshes its application
+list. Press **R**, search for **Fission Guest Overview** and open it.
+Check the catalogue revision and build fingerprint. **Open overview**
+takes you to the image picker. **Esc** cancels. No machine starts until
+you choose one and confirm setup.
+
+This shortcut is optional. It leaves the regular **Fission** launcher,
+file associations and guest permissions alone. It uses Lambda's
+`watch-applications` helper and the system Python GIO bindings on Linux.
+The direct Anomalous guest does not yet offer this integration.
+
+To remove the shortcut, run this from the same build.
+
+```sh
+bin/fission cards unpin "$store"
+```
+
+Unpin before moving the build or catalogue. Unpinning leaves the
+registration and running guests intact. Withdrawal also works while
+pinned, but the shortcut will refuse to open. After replacing or
+reinstalling a registration, unpin the old entry and pin the reviewed
+one again. Fission never overwrites a conflicting entry.
+
+The shortcut is `org.anomalous.fission.cards.desktop` in the
+`applications` directory under `XDG_DATA_HOME` (normally
+`~/.local/share`). The package path can contain spaces. Avoid `%`
+and `=` in the package path when using the menu.
 
 ## Host requirements
 
