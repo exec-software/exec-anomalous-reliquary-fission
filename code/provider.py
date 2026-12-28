@@ -126,12 +126,19 @@ class Session:
         except FileExistsError as exc:
             raise Refused("Capture already exists. Choose a new file.") from exc
 
-    def _check_key(self, operation, guard):
+    def _check_input(self, operation, guard):
         if not callable(guard) or self.state() != "running":
-            raise Refused("Guest keys need an attended running machine.")
+            raise Refused("Guest input needs an attended running machine.")
         expected = self.planner("transition", "running", operation)
-        if (expected != {"expected": "running"} or self.state() != "running"
-                or guard("running") is not True):
+        if expected != {"expected": "running"}:
+            raise Refused("The displayed guest is no longer current.")
+        if operation in ("guest-move", "guest-click"):
+            # Both supported machine layouts have one relative PS/2 mouse.
+            mice = self.monitor.execute("query-mice")
+            if (not isinstance(mice, list) or len(mice) != 1 or not isinstance(mice[0], dict)
+                    or mice[0].get("current") is not True or mice[0].get("absolute") is not False):
+                raise Refused("The guest needs one active relative pointer.")
+        if self.state() != "running" or guard("running") is not True:
             raise Refused("The displayed guest is no longer current.")
 
     def tap_key(self, key, *, guard):
@@ -141,7 +148,7 @@ class Session:
         if type(key) is not str or key not in codes:
             raise Refused("Choose a guest key from the local display.")
         try:
-            self._check_key("guest-key", guard)
+            self._check_input("guest-key", guard)
             self.monitor.execute("send-key", {
                 "keys": [{"type": "qcode", "data": codes[key]}], "hold-time": 50,
             })
@@ -157,10 +164,49 @@ class Session:
         if shift:
             events = [_key_event("shift", True), *events, _key_event("shift", False)]
         try:
-            self._check_key("guest-type", guard)
+            self._check_input("guest-type", guard)
             self.monitor.execute("input-send-event", {"events": events})
         except CommandError as exc:
             raise Refused("QEMU declined the typed key.") from exc
+
+    def move_pointer(self, dx, dy, *, guard):
+        """Send one relative stroke. Positive Y moves toward the bottom edge."""
+        # Leave room in the PS/2 queue. A single sync of 1000 counts
+        # delivered just five 127-count packets on the hosted layouts.
+        if (type(dx) is not int or type(dy) is not int or not (dx or dy)
+                or abs(dx) > 500 or abs(dy) > 500):
+            raise Refused("Unsupported guest pointer movement.")
+        try:
+            self._check_input("guest-move", guard)
+            self.monitor.execute("input-send-event", {"events": [
+                {"type": "rel", "data": {"axis": "x", "value": dx}},
+                {"type": "rel", "data": {"axis": "y", "value": dy}},
+            ]})
+        except CommandError as exc:
+            raise Refused("QEMU declined the pointer movement.") from exc
+
+    def click_pointer(self, button, *, guard):
+        """Complete one local click without exposing a held button to the caller."""
+        if type(button) is not str or button not in ("left", "right"):
+            raise Refused("Unsupported guest pointer button.")
+
+        def send(down):
+            self.monitor.execute("input-send-event", {"events": [
+                {"type": "btn", "data": {"button": button, "down": down}},
+            ]})
+
+        try:
+            self._check_input("guest-click", guard)
+            send(True)
+        except CommandError as exc:
+            raise Refused("QEMU declined the pointer click.") from exc
+        # PS/2 sees the final button state at each QEMU input sync. Release
+        # immediately in its own sync, even if focus or the frame expires.
+        # Never leave a session interactive after an unconfirmed release.
+        try:
+            send(False)
+        except CommandError as exc:
+            raise MonitorError("QEMU declined the pointer release.") from exc
 
     def powerdown(self, *, guard=None):
         """Signal the guest's ACPI power button. Only process exit confirms a stop."""
