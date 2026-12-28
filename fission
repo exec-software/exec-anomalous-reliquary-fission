@@ -27,7 +27,7 @@ RUNTIME = None if (ROOT / "nil.project.nildata").is_file() else ROOT / "runtime"
 
 from machine import (Snapshot, capacity_bytes, create_machine, create_snapshot, open_machine,
                      open_snapshot, restore_snapshot, verify_snapshot)
-from media import open_media
+from media import MediaChanged, check_source, open_media
 from monitor import MonitorError
 from provider import Refused, launch
 from resources import Defaults, Resources
@@ -389,30 +389,51 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None):
                     raise Refused("Choose a machine before starting a guest.")
                 if not executable:
                     raise Refused("Install qemu-system-x86_64 to run a guest.")
-                creating = choice.storage == "create"
-                if creating:
-                    destination = choose_machine()
-                    if destination is None:
+                # Offer recovery before asking for a destination or opening
+                # a session. Creation and the provider check again at use.
+                try:
+                    if not media.persistent:
+                        check_source(media)
+                    elif cdrom is not None:
+                        check_source(cdrom)
+                    creating = choice.storage == "create"
+                    if creating:
+                        destination = choose_machine()
+                        if destination is None:
+                            continue
+                    installing = creating and media.kind == "iso"
+                    kind = "raw" if installing else media.kind
+                    plan = planner("plan", kind, choice.memory, choice.cores, choice.engine,
+                                   "available" if has_kvm() else "unavailable")
+                    disk = media
+                    if creating:
+                        capacity = choice.capacity if installing else "auto"
+                        initialize = None
+                        if choice.remember:
+                            initialize = partial(resources.save, current=Defaults(), plan=plan, preference=preference)
+                        if registration:
+                            recheck()
+                        disk = disks.enter_context(new_machine(planner, media, destination, capacity,
+                                                               initialize=initialize))
+                except StorageError as exc:
+                    show_error(str(exc), title="Disk operation failed")
+                    continue
+                except MediaChanged as exc:
+                    if cdrom is not None:
+                        optical.close()
+                        cdrom = cd_path = None
+                        show_error("The installer changed or became unreadable. Fission ejected it. "
+                                   "Attach it again to install, or review the saved disk before starting.",
+                                   title="Installer changed")
                         continue
-                installing = creating and media.kind == "iso"
-                kind = "raw" if installing else media.kind
-                plan = planner("plan", kind, choice.memory, choice.cores, choice.engine,
-                               "available" if has_kvm() else "unavailable")
-                disk = media
-                if creating:
-                    capacity = choice.capacity if installing else "auto"
-                    initialize = None
-                    if choice.remember:
-                        initialize = partial(resources.save, current=Defaults(), plan=plan, preference=preference)
-                    if registration:
-                        recheck()
-                    try:
-                        disk = disks.enter_context(new_machine(planner, media, destination, capacity, initialize=initialize))
-                    except StorageError as exc:
-                        show_error(str(exc), title="Disk operation failed")
-                        continue
-                    if installing:
-                        cdrom = media
+                    selected.close()
+                    show_error(str(exc), title="Image changed")
+                    image = choose_image()
+                    break
+                # A new machine has now been published. A late refusal must
+                # leave it intact and must never retry the creation.
+                if installing:
+                    cdrom = media
                 if registration:
                     recheck()
                 args.window = choice.console

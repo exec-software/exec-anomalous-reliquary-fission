@@ -23,6 +23,7 @@ from machine import Snapshot, create_machine, create_snapshot, open_machine, ope
 from media import open_media
 from provider import Refused
 from startup import Choice, desktop_commands, display_command, image_label, parse_setup, review_machine
+from test_media import change_payload, hybrid_disc
 
 
 class PlannerTests(unittest.TestCase):
@@ -219,6 +220,78 @@ class SelectionTests(unittest.TestCase):
             self.launch()
         self.run_desk.assert_called_once()
         self.planner.assert_called_with("plan", "raw", "512", "2", "tcg", "unavailable")
+
+    def test_changed_image_requires_fresh_review_even_if_reselected_by_name(self):
+        self.disk.write_bytes(self.disk.read_bytes() + bytes(512))
+        self.choose_image.return_value = str(self.disk)
+        create = Choice("start", "512", "2", "tcg", False, True, "create")
+        reviews = []
+
+        def review(*args):
+            reviews.append(args)
+            if len(reviews) == 1:
+                change_payload(self.disk)
+                return create
+            return None
+
+        with patch("startup.review_machine", side_effect=review), patch("chooser.show_error") as error, \
+                patch("chooser.choose_machine") as save:
+            self.launch()
+        self.assertEqual(len(reviews), 2)
+        self.assertIsNot(reviews[0][3], reviews[1][3])
+        self.assertIsNone(reviews[1][-1])
+        self.assertEqual(error.call_args.kwargs["title"], "Image changed")
+        self.choose_image.assert_called_once()
+        save.assert_not_called()
+        self.run_desk.assert_not_called()
+
+    def test_source_change_in_save_dialog_returns_to_picker_without_creating_a_disk(self):
+        destination = self.base / "New.fission"
+        self.disk.write_bytes(self.disk.read_bytes() + bytes(512))
+        choice = Choice("start", "512", "2", "tcg", False, True, "create")
+
+        def save():
+            change_payload(self.disk)
+            return destination
+
+        with patch("startup.review_machine", return_value=choice), patch("chooser.show_error") as error, \
+                patch("chooser.choose_machine", side_effect=save):
+            self.launch()
+        self.assertEqual(error.call_args.kwargs["title"], "Image changed")
+        self.assertEqual(list(self.base.iterdir()), [self.disk])
+        self.choose_image.assert_called_once()
+        self.run_desk.assert_not_called()
+
+    def test_changed_installer_is_ejected_without_falling_through_to_disk_boot(self):
+        machine = self.base / "Lab.fission"
+        iso = self.base / "install.iso"
+        iso.write_bytes(hybrid_disc())
+        with open_media(self.disk) as image, create_machine(machine, image, image.size):
+            pass
+        self.args.image = machine
+        choice = Choice("cdrom", "512", "2", "tcg", False, True, "saved")
+        reviews = []
+
+        def review(*args, **options):
+            reviews.append((args, options))
+            if len(reviews) == 1:
+                return choice
+            if len(reviews) == 2:
+                change_payload(iso)
+                return choice._replace(action="start")
+            return None
+
+        with patch("startup.review_machine", side_effect=review), patch("chooser.show_error") as error, \
+                patch("chooser.choose_installer", return_value=iso):
+            self.launch()
+        self.assertEqual(len(reviews), 3)
+        self.assertEqual(reviews[1][1]["cdrom"], iso)
+        self.assertNotIn("cdrom", reviews[2][1])
+        self.assertIs(reviews[1][0][3], reviews[2][0][3])
+        self.assertEqual(reviews[2][0][-1].memory, "512")
+        self.assertEqual(error.call_args.kwargs["title"], "Installer changed")
+        self.choose_image.assert_not_called()
+        self.run_desk.assert_not_called()
 
     def test_picker_dismissal_preserves_the_reviewed_image_and_settings(self):
         choice = Choice("choose", "512", "2", "tcg", False, True)

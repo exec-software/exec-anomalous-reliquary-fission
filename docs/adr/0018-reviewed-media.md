@@ -1,6 +1,6 @@
 # 0018 · Retire changed boot media before use
 
-Proposed for the hosted Linux build on 2026-12-28.
+Accepted for the hosted Linux build on 2026-12-28.
 
 ## Problem
 

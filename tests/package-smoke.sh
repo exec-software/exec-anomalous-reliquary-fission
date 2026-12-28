@@ -35,5 +35,5 @@ grep -q '"native_planner":true' "$work/status"
 python3 -I -B tests/catalogue_smoke.py "$prefix"
 python3 -I -B tests/catalogue_admission_smoke.py "$prefix"
 python3 -I -B -m unittest discover -s tests -p 'test*session.py'
-FISSION_TEST_SETUP=1 FISSION_TEST_SAVED=1 FISSION_TEST_SNAPSHOT=1 FISSION_TEST_SETTINGS=1 \
+FISSION_TEST_SETUP=1 FISSION_TEST_MEDIA=1 FISSION_TEST_SAVED=1 FISSION_TEST_SNAPSHOT=1 FISSION_TEST_SETTINGS=1 \
     FISSION_TEST_STORAGE=1 FISSION_TEST_CATALOGUE=1 FISSION_TEST_HISTORY=1 tests/desk-smoke.sh
