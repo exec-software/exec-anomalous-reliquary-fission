@@ -68,6 +68,10 @@ pub fn step(c: canvas, x: i32, y: i32, name: text, value: text, less: text, more
 end fn
 
 pub fn button(c: canvas, left: i32, top: i32, action: text, title: text, key: text, solid: bool)
+  sized_button(c, left, top, 192, action, title, key, solid)
+end fn
+
+pub fn sized_button(c: canvas, left: i32, top: i32, width: i32, action: text, title: text, key: text, solid: bool)
   let active = c.hover == action and action != ""
   let mut ink = role_display
   let mut border = if active then role_display else role_line end if
@@ -75,15 +79,15 @@ pub fn button(c: canvas, left: i32, top: i32, action: text, title: text, key: te
   if solid and action != "" then
     ink = role_field
     border = if active then role_accent else role_display end if
-    c.page = fill(c.page, depth_surface, border, left, top, 192, 76)
+    c.page = fill(c.page, depth_surface, border, left, top, width, 76)
   else
-    stroke(c, left, top, left + 192, top, border)
-    stroke(c, left, top + 76, left + 192, top + 76, border)
+    stroke(c, left, top, left + width, top, border)
+    stroke(c, left, top + 76, left + width, top + 76, border)
     stroke(c, left, top, left, top + 76, border)
-    stroke(c, left + 192, top, left + 192, top + 76, border)
+    stroke(c, left + width, top, left + width, top + 76, border)
   end if
   label(c, left + 16, top + 25, title, text_label, ink)
-  label(c, left + 154, top + 28, key, text_ambient, ink)
+  label(c, left + width - 38, top + 28, key, text_ambient, ink)
 end fn
 
 pub fn desk_chrome(edge: i32, dark: bool, hover: text, shortcuts: bool) -> canvas

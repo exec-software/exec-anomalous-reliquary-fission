@@ -184,7 +184,7 @@ def exercise(launcher, base):
             elif key == "freeze":
                 # A frame published between press and release must not
                 # clear the pressed control or invalidate its revision.
-                xdo("mousemove", "--window", screen, str(width * 417 // 1000),
+                xdo("mousemove", "--window", screen, str(width * 480 // 1000),
                     str(height * 846 // 1000), "mousedown", "1")
                 try:
                     wait_ticks(fields(), 1)
@@ -278,8 +278,8 @@ def exercise(launcher, base):
             key_control(count * 80, "keys", (scan, count))
         key_control(639, "watch", (0x1C, 6))
         before = fields()
-        # Empty space between Type in guest and Freeze remains read-only.
-        click(screen, width * 278 // 1000, height * 846 // 1000)
+        # The margin beside the controls remains read-only on older rows too.
+        click(screen, width * 25 // 1000, height * 846 // 1000)
         xdo("key", "Up", "Return")
         wait_ticks(before, 2, (0x1C, 6))
         key_control(None, "keys", (0x1C, 6))
