@@ -100,6 +100,10 @@
   a GTK console. A ticking BIOS guest verified color, refresh and pause on
   a private X server. The assistant has no screen operation.
 
+- [Watching a running guest](adr/0021-guest-watch.md) is in development.
+  The local operator can opt into bounded refreshes while viewing a still.
+  Each new capture waits for the previous image to reach the window.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
