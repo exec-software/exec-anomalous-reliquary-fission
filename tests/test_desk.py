@@ -48,7 +48,7 @@ class DeskTests(unittest.TestCase):
         self.assertEqual((verb, before), ("transition", self.state))
         return {"expected": {"pause": "paused", "resume": "running",
                              "status": before, "screen": before, "guest-key": "running",
-                             "shutdown": "stopped"}[action]}
+                             "guest-type": "running", "shutdown": "stopped"}[action]}
 
     def execute(self, command):
         if command == "query-status":
@@ -69,6 +69,10 @@ class DeskTests(unittest.TestCase):
         self.desk.guest.scratch = base
 
         def execute(command, arguments=None):
+            if command == "input-send-event":
+                self.sent.append(tuple(event["data"]["key"]["data"] for event in arguments["events"]
+                                       if event["data"]["down"]))
+                return {}
             if command == "send-key":
                 self.sent.append(arguments["keys"][0]["data"])
                 return {}
@@ -395,6 +399,156 @@ class DeskTests(unittest.TestCase):
         self.desk.guest.monitor.execute.side_effect = MonitorError("QMP timeout")
         with self.assertRaisesRegex(MonitorError, "QMP timeout"):
             self.press("tap enter 3")
+
+    def arm_typing(self):
+        self.press("typing")
+        self.press(f"shown {self.desk.captures}")
+        self.advance_watch(250)
+        self.press(f"shown {self.desk.captures}")
+        self.assertEqual(self.desk.view, "typing")
+        return self.desk.captures
+
+    def test_typing_keeps_order_across_frames_without_publishing_the_keys(self):
+        history = self.record_session()
+        plan = dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg")
+        self.begin_watch()
+        self.arm_typing()
+        revision = self.desk.revision
+        before = self.desk.snapshot(plan)
+        self.press("press 1 2 97 1")
+        self.press("press 2 2 98 0")
+        self.assertEqual(self.desk.snapshot(plan), before)
+        self.advance_watch(250)
+        self.press("press 3 2 99 0")  # The previous frame is still on screen.
+        self.press("shown 3")
+        self.press("press 4 3 13 0")
+        self.assertEqual(self.desk.revision, revision)
+        self.assertEqual(self.sent, ["screendump", "screendump", ("shift", "a"), ("b",),
+                                     "screendump", ("c",), ("ret",)])
+        self.assertFalse(read_history(history).entries)
+        self.worker.assert_not_called()
+        self.emit.assert_not_called()
+
+    def test_typing_disarms_on_replay_gap_wrong_frame_or_lost_key_before_enter(self):
+        self.begin_watch()
+        for invalid in ("press 1 {} 97 0", "press 3 {} 98 0", "press 2 1 98 0",
+                        "press 2 {} 27 0", "press 2 {} 98 2", "press", "missed", ""):
+            with self.subTest(invalid=invalid):
+                frame = self.arm_typing()
+                revision = self.desk.revision
+                self.press(f"press 1 {frame} 97 0")
+                self.assertEqual(self.sent[-1], ("a",))
+                count = len(self.sent)
+                # An overlong line is delivered as an empty message by Lines.
+                self.desk.input(f"{revision} {invalid.format(frame)}".encode() if invalid else b"")
+                self.desk.input(f"{revision} press 2 {frame} 13 0".encode())
+                self.press(f"press 3 {frame} 13 0")
+                self.assertEqual(len(self.sent), count)
+                self.assertEqual(self.desk.view, "watch")
+                self.assertTrue(self.desk.typing_stopped)
+
+    def test_typing_needs_a_new_frame_and_honors_a_late_done_after_open(self):
+        self.begin_watch()
+        self.press("typing")
+        self.press("shown 1")
+        self.press("press 1 1 97 0")
+        self.assertEqual(self.desk.view, "watch")
+        for exit_action in ("missed", "done"):
+            revision = self.desk.revision
+            self.press("typing")
+            self.desk.input(f"{revision} {exit_action}".encode())
+            self.assertEqual(self.desk.view, "watch")
+            self.assertEqual(self.desk.typing_stopped, exit_action == "missed")
+        self.assertEqual(self.sent, ["screendump"])
+
+    def test_repainting_an_expired_typing_frame_cannot_enable_enter(self):
+        self.begin_watch()
+        self.arm_typing()
+        self.clock += KEY_FRAME_MS
+        self.press("shown 2")
+        with patch.object(self.desk.guest, "type_key") as send:
+            self.press("press 1 2 97 0")
+            self.press("press 2 2 13 0")
+            send.assert_not_called()
+        self.assertEqual(self.desk.view, "watch")
+        self.assertTrue(self.desk.typing_stopped)
+
+    def test_typing_does_not_survive_withdrawal_or_reuse_of_the_same_window(self):
+        self.desk.registration = Mock()
+        self.desk.registration.current.return_value = False
+        self.begin_watch()
+        self.arm_typing()
+        old = self.desk.revision
+        self.desk.observe()
+        self.assertEqual(self.desk.view, "watch")
+        self.assertTrue(self.desk.typing_stopped)
+        frame = self.arm_typing()
+        self.desk.input(f"{old} press 1 {frame} 13 0".encode())
+        self.assertEqual(self.sent, ["screendump"] * frame)
+        self.press(f"press 1 {frame} 97 0")
+        self.assertEqual(self.sent[-1], ("a",))
+
+    def test_typing_guard_stops_the_batch_if_the_display_or_guest_changes_during_planning(self):
+        self.begin_watch()
+        for obj, field, value in ((self, "clock", None), (self, "state", "paused"),
+                                  (self, "live", False), (self.desk.guest, "incarnation", "replacement")):
+            with self.subTest(field=field):
+                frame = self.arm_typing()
+                revision = self.desk.revision
+
+                def slow(*args):
+                    answer = self.plan(*args)
+                    setattr(obj, field, self.clock + KEY_FRAME_MS if field == "clock" else value)
+                    return answer
+
+                with patch.object(obj, field, getattr(obj, field)), patch.object(self.desk.guest, "planner", slow):
+                    self.press(f"press 1 {frame} 97 0")
+                self.desk.input(f"{revision} press 2 {frame} 13 0".encode())
+                self.assertEqual(self.desk.view, "watch")
+                self.assertTrue(self.desk.typing_stopped)
+                self.assertEqual(self.sent, ["screendump"] * frame)
+
+    def test_typing_is_never_a_pipe_or_model_operation(self):
+        for request in (b"typing", b"guest-type", b"press 1 2 97 0"):
+            self.desk.request(request)
+            self.emit.assert_called_once_with("denied")
+            self.emit.reset_mock()
+        model = self.local_assistant()
+        model.poll.return_value = "guest-type"
+        self.press("ask Type a letter")
+        self.desk.poll_model()
+        self.assertIsNone(self.desk.review)
+        model.reset_mock()
+        self.begin_watch()
+        self.arm_typing()
+        self.press("press 1 2 97 0")
+        self.press("ask pause")
+        self.assertEqual(self.sent[-1], ("a",))
+        self.assertFalse(model.mock_calls)
+        self.worker.assert_not_called()
+        self.emit.assert_not_called()
+
+    def test_typed_key_refusal_disarms_but_lost_monitor_is_fatal(self):
+        self.begin_watch()
+        monitor = self.desk.guest.monitor
+        execute = monitor.execute.side_effect
+
+        def fail(command, arguments=None):
+            if command == "input-send-event":
+                raise failure
+            return execute(command, arguments)
+
+        monitor.execute.side_effect = fail
+        self.arm_typing()
+        failure = CommandError("declined")
+        self.press("press 1 2 97 0")
+        self.assertEqual(self.desk.view, "watch")
+        self.assertTrue(self.desk.typing_stopped)
+        self.arm_typing()
+        failure = MonitorError("disconnected")
+        with self.assertRaisesRegex(MonitorError, "disconnected"):
+            self.press("press 1 3 97 0")
+        self.assertEqual(self.sent, ["screendump"] * 3)
 
     def test_watch_requires_one_exact_ack_per_frame_without_queuing(self):
         frame = self.begin_watch()
