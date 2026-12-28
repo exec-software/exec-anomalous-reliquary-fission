@@ -41,7 +41,9 @@ The supported layout is limited. The guest interprets the physical key
 positions using its own layout and lock state. Frames still arrive at
 most four times a second, so the guest can receive multiple presses
 before the next image. A slow system may drop out of typing. Focus is
-a local window signal, not proof of identity. General pointer routing
+a local window signal. A key sent before focus loss can finish afterward.
+On interruption the window suppresses shortcuts until a click or Escape,
+so the rest of a word cannot change the guest's power state. General pointer routing
 and a full-rate console still need a separate design.
 
 ## Verification

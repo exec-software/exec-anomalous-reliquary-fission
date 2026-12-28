@@ -226,8 +226,10 @@ The tested development revisions are
 [Dimension 62e8453](https://github.com/exec-software/exec-anomalous-dimension/tree/62e8453fe9e7b731ad8f5d57ce3574ed3cc2a566)
 from `sdk/dimension-v1-rc.1`,
 [Lambda c6ee778](https://github.com/exec-software/exec-lambda/tree/c6ee7786690390bcf22a93077cc0bc7623dc1ece),
-and [NIL Display 4e7f26a](https://github.com/exec-software/exec-nilf-display/tree/4e7f26a31a4de52af75fd027fc7328cadc02d2ec)
-from `codex/display-preview`. Older providers such as
+and [NIL Display 7c5b0bc](https://github.com/exec-software/exec-nilf-display/tree/7c5b0bcae1891b5fab28e70c51dfe189b3c06f58)
+from `codex/display-keyboard-focus`. The earlier
+[4e7f26a](https://github.com/exec-software/exec-nilf-display/tree/4e7f26a31a4de52af75fd027fc7328cadc02d2ec)
+provides **View screen** and **Guest keys** without typing. Older providers such as
 [1697ff2](https://github.com/exec-software/exec-nilf-display/tree/1697ff2e53ab53af219cad5fe81273b45546e3e0)
 can still run the controls without **View screen**.
 Build the nested provider with `make -C ../exec-nilf-display`. Both Matrix
@@ -385,6 +387,7 @@ tests/desk-smoke.sh
 FISSION_TEST_SETUP=1 FISSION_TEST_SAVED=1 tests/desk-smoke.sh
 FISSION_TEST_MEDIA=1 tests/desk-smoke.sh
 FISSION_TEST_PREVIEW=1 tests/desk-smoke.sh
+FISSION_TEST_TYPING=1 tests/desk-smoke.sh
 # Or use a trusted offline image in place of the fixture.
 tests/desk-smoke.sh /path/to/an/offline.img
 ```
@@ -429,6 +432,21 @@ revision before the next panel reaches Ny. Back or Done from those
 outgoing controls can arrive in the same read. Keep those exits working
 while refusing every repeated tap. Repainting cannot renew the one-second
 frame deadline.
+
+The [typing test](tests/typing_smoke.py) uses Pillow with XCB and the
+focus-aware nested provider. A [BIOS guest](tests/typing_guest.s) encodes
+each key it receives in a color stripe. The test reads those stripes
+from the rendered Fission window. It checks rapid input across frames,
+Shift, editing keys, arrows, held keys, focus loss and immediate regain,
+rejection of a partial command and refusal of request-pipe input.
+
+Only the Ny window reads SDL key events. On activation, it waits for a
+new image. It checks the focus level and every focus transition. An SDL
+queue age of 500 ms or more stops typing. This measures time in the SDL
+queue only. The host independently checks the last confirmed capture's
+one-second deadline at dispatch and the sequence within the active
+revision. No key data goes into the panel, assistant history or receipts.
+See [ADR 0023](docs/adr/0023-guest-typing.md).
 
 The host passes one 0700 directory descriptor to the running desk. The
 provider accepts only a private `preview.png` up to 16 MiB, 8192 pixels on

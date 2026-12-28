@@ -111,9 +111,11 @@
   per click. Two on-screen Enter clicks produced two fresh Anomalous
   shell prompts with no separate console. Physical keys stayed local.
 
-- [Focused guest typing](adr/0023-guest-typing.md) will use NIL Display
-  focus transitions and key events for explicit keyboard input. Older
-  providers keep the read-only viewer and six guest menu buttons.
+- [Type in guest](adr/0023-guest-typing.md) uses the focus and key events
+  from [NIL Display #11](https://github.com/exec-software/exec-nilf-display/pull/11).
+  The Anomalous bootstrap shell answered `help` inside the Lambda viewer.
+  The BIOS test confirmed that Esc and even a brief focus loss stop typing.
+  The previous preview provider retains the six menu buttons.
 
 ## Remaining release work
 
@@ -124,6 +126,6 @@
 2. **Install into the direct Lambda guest.** Add verified Fission
    registration to the installed host, which currently accepts Monitor
    and Signal. A general interactive console inside Fission still needs
-   a streaming display path, keyboard capture and pointer routing.
+   a streaming display path, more keyboard layouts and pointer routing.
 3. **Ship on Anomalous.** Replace the Linux development adapter with a native
    provider, sign a Reliquary and verify normal installation and execution.
