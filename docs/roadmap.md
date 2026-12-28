@@ -131,6 +131,9 @@
   directions and exact counts. Scrolling over Lambda's theme control
   left it unchanged until a separate click.
 
+- [Live move](adr/0026-live-pointer.md) will let an operator correct a
+  stroke while watching the guest cursor, without pressing a guest button.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
