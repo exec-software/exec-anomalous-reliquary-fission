@@ -449,9 +449,19 @@ software emulation. An explicit `--accel kvm` fails if KVM is unavailable.
 No guest network, shared folders or monitor listener are configured.
 Fission rejects devices, final-component symlinks, backing chains and
 unsupported qcow2 features. Use a standalone base such as `system.qcow2`,
-never an active desktop disk. Another writer could change a file in place.
-The temporary overlay has a 2 GiB file limit. This developer build is
-unsuitable for hostile images or multi-tenant hosting.
+never an active desktop disk.
+
+Fission keeps the selected image open. Replacing the filename cannot
+redirect the boot. If Fission detects an edit when you press **Start**,
+it asks you to choose the image again. If an attached installer changed,
+Fission ejects it and returns to setup. Review the disk and attach the ISO
+again before installing. Fission never starts the saved disk automatically.
+
+The checks cover file identity, size, modification time and boot format.
+They cannot guarantee that every byte stayed unchanged. Keep other
+writers away from the image throughout the session. The temporary overlay
+has a 2 GiB file limit. This developer build is unsuitable for hostile
+images or multi-tenant hosting.
 
 ## Verify a boot
 

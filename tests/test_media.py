@@ -8,13 +8,24 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
-from media import MAX_DISK_BYTES, QCOW_METADATA_BYTES, Media, open_media, qemu_args
+from media import MAX_DISK_BYTES, QCOW_METADATA_BYTES, Media, MediaChanged, open_media, qemu_args
+from provider import launch
 
 
 def bios_disk():
     return bytes(510) + b"\x55\xaa"
+
+
+def change_payload(path):
+    """Change bytes in place without relying on filesystem timestamp resolution."""
+    before = path.stat()
+    with path.open("r+b") as stream:
+        stream.seek(-1, os.SEEK_END)
+        stream.write(b"x")
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 2_000_000_000))
 
 
 def hybrid_disc():
@@ -71,6 +82,55 @@ class MediaTests(unittest.TestCase):
         with self.assertRaises(OSError):
             os.fstat(media.fd)
 
+    def test_changed_inputs_are_refused_before_starting_qemu(self):
+        for data, profile in ((bios_disk() + bytes(512), "anomalous"), (hybrid_disc(), "iso"),
+                              (qcow_header(), "lambda")):
+            self.path.write_bytes(data)
+            plan = dict(profile=profile, memory_mib=128, cpus=1, accelerator="tcg")
+            with self.subTest(profile=profile), open_media(self.path) as image, \
+                    patch("provider.subprocess.Popen", side_effect=AssertionError("unexpected QEMU")) as spawn:
+                change_payload(self.path)
+                with self.assertRaisesRegex(ValueError, "changed"), launch("qemu", image, plan, None):
+                    self.fail("launched changed media")
+                spawn.assert_not_called()
+
+    def test_restoring_metadata_cannot_reactivate_a_rejected_selection(self):
+        data = bios_disk() + bytes(512)
+        self.path.write_bytes(data)
+        with open_media(self.path) as image:
+            before = self.path.stat()
+            change_payload(self.path)
+            with self.assertRaises(MediaChanged):
+                qemu_args(image, "anomalous", 128, 1, "tcg", False)
+            self.path.write_bytes(data)
+            os.utime(self.path, ns=(before.st_atime_ns, before.st_mtime_ns))
+            with self.assertRaises(MediaChanged):
+                qemu_args(image, "anomalous", 128, 1, "tcg", False)
+
+    def test_revoked_selection_stays_closed_when_same_inode_and_fd_are_reused(self):
+        self.path.write_bytes(bios_disk())
+        with open_media(self.path) as old:
+            pass
+        with open_media(self.path) as fresh:
+            self.assertEqual(old.fd, fresh.fd)
+            for stale in (old, Media(fresh.fd, fresh.kind, fresh.size)):
+                with self.assertRaises(ValueError):
+                    qemu_args(stale, "anomalous", 128, 1, "tcg", False)
+            qemu_args(fresh, "anomalous", 128, 1, "tcg", False)
+
+    def test_recheck_headers_even_with_the_same_file_size_and_mtime(self):
+        for data, profile, offset in ((bios_disk(), "anomalous", 510), (hybrid_disc(), "iso", 17 * 2048),
+                                      (qcow_header(), "lambda", 15)):
+            self.path.write_bytes(data)
+            with self.subTest(profile=profile), open_media(self.path) as image:
+                before = self.path.stat()
+                with self.path.open("r+b") as writer:
+                    writer.seek(offset)
+                    writer.write(b"\x01")
+                os.utime(self.path, ns=(before.st_atime_ns, before.st_mtime_ns))
+                with self.assertRaisesRegex(ValueError, "changed"):
+                    qemu_args(image, profile, 128, 1, "tcg", False)
+
     def test_special_files_and_symlinks_are_rejected(self):
         image = self.path.with_suffix(".img")
         image.write_bytes(bios_disk())
@@ -121,6 +181,9 @@ class MediaTests(unittest.TestCase):
                 qemu_args(hybrid, "anomalous", 512, 2, "tcg", False, cdrom=disc)
             with self.assertRaises(ValueError):
                 qemu_args(disc, "iso", 512, 2, "tcg", False, cdrom=disc)
+            change_payload(self.path)
+            with self.assertRaisesRegex(ValueError, "changed"):
+                qemu_args(saved, "anomalous", 512, 2, "tcg", False, cdrom=disc)
 
     def test_read_only_source_cannot_turn_into_a_saved_disk(self):
         self.path.write_bytes(bios_disk())

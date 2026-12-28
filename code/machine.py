@@ -16,7 +16,7 @@ from typing import Iterator
 
 from bundle import (_CREATE, _DIRECTORY, _DISKS, _MARKER, _SNAPSHOT, _capacity, _directory,
                     _file, _private, _publish, descriptor, folder_path)
-from media import QCOW_METADATA_BYTES, Media, _check_drive, _identify, validate_disk
+from media import QCOW_METADATA_BYTES, Media, MediaChanged, _check_drive, _identify, check_source, validate_disk
 from storage import admit_disk
 
 
@@ -40,6 +40,7 @@ class Snapshot:
 
 def capacity_bytes(source: Media) -> int:
     """Return virtual disk capacity. An optical source has no writable disk."""
+    check_source(source)
     if source.kind == "iso":
         return 0
     if source.kind == "raw":
@@ -140,9 +141,10 @@ def verify_snapshot(snapshot: Snapshot) -> None:
 def _copy_disk(source, target):
     before = _version(source.fd)
     managed = isinstance(source, Snapshot) or source.persistent
+    changed = ValueError if managed else MediaChanged
     size = before[0]
     if (not managed and size != source.size) or size > source.size + QCOW_METADATA_BYTES:
-        raise ValueError("The source disk changed before copying.")
+        raise changed("The source disk changed before copying.")
     # Skip holes. Filesystems without extent lookups can still produce a
     # sparse destination by skipping chunks that contain only zeroes.
     os.ftruncate(target, size)
@@ -160,28 +162,26 @@ def _copy_disk(source, target):
         while offset < end:
             block = os.pread(source.fd, min(end - offset, 1024 ** 2), offset)
             if not block:
-                raise ValueError("The source disk was truncated while copying.")
+                raise changed("The source disk was truncated while copying.")
             if block.count(0) != len(block) and os.pwrite(target, block, offset) != len(block):
                 raise OSError("Incomplete disk copy.")
             offset += len(block)
     # A managed raw disk can be blank or contain a guest-written boot sector.
     if _version(source.fd) != before or (not managed and _identify(target, size) != source.kind):
-        raise ValueError("The source disk changed while copying.")
+        raise changed("The source disk changed while copying.")
 
 
 @contextmanager
 def create_machine(destination, source: Media, capacity: int, *, initialize=None) -> Iterator[Machine]:
     """Publish a complete independent clone or blank install disk, then hold it."""
     _capacity(capacity)
-    if (not isinstance(source, Media) or source.persistent
-            or fcntl.fcntl(source.fd, fcntl.F_GETFL) & os.O_ACCMODE != os.O_RDONLY):
-        raise ValueError("Choose a read-only source image.")
+    available = capacity_bytes(source)
     if source.kind == "iso":
         if capacity % 1024**3:
             raise ValueError("Choose a whole number of GiB for an installation disk.")
         kind = "raw"
     else:
-        if capacity != capacity_bytes(source) or source.size > capacity + QCOW_METADATA_BYTES:
+        if capacity != available or source.size > capacity + QCOW_METADATA_BYTES:
             raise ValueError("The requested capacity does not match the source disk.")
         kind = source.kind
 
@@ -262,6 +262,8 @@ def _create_bundle(destination, source, kind, capacity, *, snapshot=False, initi
             if initialize is not None:
                 initialize(Machine(fd, kind, capacity, persistent=True, directory=directory))
             os.fsync(directory)
+            if isinstance(source, Media) and not source.persistent:
+                check_source(source)
             _publish(parent, staging, path.name)
             os.fsync(parent)
         try:

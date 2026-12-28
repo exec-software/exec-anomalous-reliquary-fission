@@ -10,6 +10,7 @@ import stat
 import struct
 from contextlib import contextmanager
 from dataclasses import dataclass
+from io import FileIO
 from typing import Iterator
 
 
@@ -24,6 +25,18 @@ class Media:
     # Source length for read-only inputs, virtual capacity for a saved disk.
     size: int
     persistent: bool = False
+
+
+class MediaChanged(ValueError):
+    """An offline input needs a new selection and review."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class _Selection(Media):
+    # The file object belongs to this selection alone. A later open can
+    # reuse the same descriptor number for the very same inode.
+    owner: FileIO
+    original: os.stat_result
 
 
 def _check_qcow2(fd: int, header: bytes, size: int) -> None:
@@ -122,11 +135,41 @@ def open_media(path: str) -> Iterator[Media]:
         fd = os.open(f"/proc/self/fd/{ref}", os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
     finally:
         os.close(ref)
+    with os.fdopen(fd, "rb", buffering=0) as owner:
+        original = os.fstat(fd)
+        kind = _identify(fd, original.st_size)
+        image = _Selection(fd, kind, original.st_size, owner=owner, original=original)
+        _check_version(image)
+        yield image
+
+
+def _check_version(image: _Selection) -> os.stat_result:
+    info = os.fstat(image.fd)
+    # Renaming or unlinking the pathname changes ctime, but the reviewed
+    # inode remains pinned. Never resolve the operator's path again.
+    if (not os.path.samestat(info, image.original) or info.st_size != image.size
+            or info.st_mtime_ns != image.original.st_mtime_ns):
+        raise MediaChanged("The selected image changed. Choose it again to review it.")
+    return info
+
+
+def check_source(image: Media) -> os.stat_result:
+    """Require a live read-only selection with the original format and file version."""
+    if (not isinstance(image, _Selection) or image.persistent is not False
+            or image.owner.closed or image.owner.fileno() != image.fd):
+        raise MediaChanged("This image selection expired. Choose the image again.")
     try:
-        size = os.fstat(fd).st_size
-        yield Media(fd, _identify(fd, size), size)
-    finally:
-        os.close(fd)
+        _check_version(image)
+        flags = fcntl.fcntl(image.fd, fcntl.F_GETFL)
+        if (flags & os.O_PATH or flags & os.O_ACCMODE != os.O_RDONLY
+                or _identify(image.fd, image.size) != image.kind):
+            raise ValueError("Unexpected image mode or format.")
+        return _check_version(image)
+    except (OSError, ValueError) as exc:
+        # Once rejected, even restoring the previous bytes cannot authorize
+        # another attempt on the same selection.
+        image.owner.close()
+        raise MediaChanged("The selected image changed or became unreadable. Choose it again.") from exc
 
 
 def validate_disk(fd: int, kind: str, capacity: int) -> None:
@@ -152,17 +195,17 @@ def _check_drive(media: Media) -> os.stat_result:
     # building a writable drive, even when the caller owns the source image.
     if type(media.persistent) is not bool:
         raise ValueError("invalid disk mode")
-    expected = os.O_RDWR if media.persistent else os.O_RDONLY
+    if not media.persistent:
+        return check_source(media)
     flags = fcntl.fcntl(media.fd, fcntl.F_GETFL)
     info = os.fstat(media.fd)
-    if not stat.S_ISREG(info.st_mode) or flags & os.O_PATH or flags & os.O_ACCMODE != expected:
+    if not stat.S_ISREG(info.st_mode) or flags & os.O_PATH or flags & os.O_ACCMODE != os.O_RDWR:
         raise ValueError("drive descriptor does not match the requested disk mode")
-    if media.persistent:
-        # A change during review must not turn this into a shared or
-        # unlinked disk whose writes would disappear after the last close.
-        if info.st_nlink != 1 or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
-            raise ValueError("saved disk is no longer a private, singly linked file")
-        validate_disk(media.fd, media.kind, media.size)
+    # A change during review must not turn this into a shared or
+    # unlinked disk whose writes would disappear after the last close.
+    if info.st_nlink != 1 or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
+        raise ValueError("saved disk is no longer a private, singly linked file")
+    validate_disk(media.fd, media.kind, media.size)
     return info
 
 
@@ -190,9 +233,8 @@ def qemu_args(
     if cdrom is not None:
         if not media.persistent or media.kind != "raw" or cdrom.kind != "iso" or cdrom.persistent:
             raise ValueError("installation requires a saved raw disk and a read-only BIOS ISO")
-        disc = _check_drive(cdrom)
-        if (os.path.samestat(disk, disc) or disc.st_size != cdrom.size
-                or _identify(cdrom.fd, disc.st_size) != "iso"):
+        disc = check_source(cdrom)
+        if os.path.samestat(disk, disc):
             raise ValueError("invalid or changed installation disc")
 
     titles = {"anomalous": "Anomalous disk", "lambda": "Lambda disk", "iso": "Boot CD"}

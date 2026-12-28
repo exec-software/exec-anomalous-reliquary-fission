@@ -81,6 +81,13 @@
   interpreted builds and booted a test guest with both generations
   of the project driver.
 
+- [Reviewed boot media](adr/0018-reviewed-media.md) keeps each Linux
+  image selection live only while the host holds the file. Verified
+  fresh selection after an edit in setup and cancellation before QEMU.
+  A disposable disk and an attached ISO changed during planning both
+  left their TCG guests in prelaunch. The packaged desktop booted an
+  unchanged Anomalous image under KVM and TCG.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted

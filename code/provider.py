@@ -17,7 +17,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from media import QCOW_METADATA_BYTES, qemu_args
+from media import QCOW_METADATA_BYTES, check_source, qemu_args
 from monitor import Monitor, MonitorError
 
 
@@ -56,7 +56,7 @@ class SerialWitness:
 
 
 class Session:
-    def __init__(self, process, planner, witness, scratch, persistent=False):
+    def __init__(self, process, planner, witness, scratch, persistent=False, source=None):
         # Separate from the public guest label and changing state revision.
         self.incarnation = secrets.token_hex(16)
         self.process = process
@@ -64,6 +64,7 @@ class Session:
         self.witness = witness
         self.scratch = scratch
         self.persistent = persistent
+        self.source = source
         self.monitor = Monitor(process.stdout, process.stdin)
 
     def state(self):
@@ -111,6 +112,10 @@ class Session:
     def act(self, action, capture=None, *, guard=None):
         before = self.state()
         expected = self.planner("transition", before, action)["expected"]
+        # The child starts paused. Setup, the first frame and approval can
+        # take time after the image was handed to QEMU.
+        if action == "start" and self.source is not None:
+            check_source(self.source)
         # Planning may wait on a subprocess. Recheck the displayed target
         # and authorization deadline here, immediately before sending QMP.
         if guard is not None and not guard(before):
@@ -204,7 +209,8 @@ def launch(executable, media, plan, planner, window=False, event=None, cdrom=Non
         thread = threading.Thread(target=witness.watch, daemon=True)
         try:
             thread.start()
-            session = Session(process, planner, witness, Path(scratch), media.persistent)
+            session = Session(process, planner, witness, Path(scratch), media.persistent,
+                              source=cdrom if media.persistent else media)
             session.monitor.handshake()
             kvm = session.monitor.execute("query-kvm")
             if kvm.get("enabled") is not (plan["accelerator"] == "kvm"):

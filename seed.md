@@ -333,8 +333,15 @@ The [launch decision](docs/adr/0009-linux-desktop-launch.md) covers the
 desktop entry and image selection. The host keeps the reviewed file
 descriptor through setup and launch. A replacement filename gets new
 defaults and a new review. Dismissing **Change image** preserves the
-original descriptor, machine settings and theme. A file can still be
-modified in place by another writer. Use offline images.
+original descriptor, machine settings and theme.
+
+The [media checks](docs/adr/0018-reviewed-media.md) bind a selection to
+the lifetime of its open file. Linux can reuse the same descriptor number
+for the same inode after cancellation. File identity alone cannot tell
+these two selections apart. QEMU starts paused, so check the read-only
+input again after Ny plans the first start. Keep the writable machine
+disk separate. A blank disk and a guest-written disk need different
+validation from a bootable source image.
 
 ### Exercise a real approval
 
@@ -347,16 +354,22 @@ a fresh status after each decision, shutdown and base disk integrity.
 ```sh
 tests/desk-smoke.sh
 FISSION_TEST_SETUP=1 FISSION_TEST_SAVED=1 tests/desk-smoke.sh
+FISSION_TEST_MEDIA=1 tests/desk-smoke.sh
 # Or use a trusted offline image in place of the fixture.
 tests/desk-smoke.sh /path/to/an/offline.img
 ```
+
+The [media test](tests/media_smoke.py) changes a private BIOS fixture in
+place while setup is open. A temporary QEMU stand-in records any launch
+attempt during that review. The test dismisses the warning and cancels
+the new selection. The ordinary approval test then runs with real QEMU.
+Both graphical file selection tests need Zenity 4 and X11.
 
 The saved-machine test exercises the GTK save dialog in a temporary home,
 cancels once, installs the small generated ISO, checks the disk lock and
 requires separate ACPI and force decisions. It reopens from the marker
 after removing the installer. It checks that the chosen memory and CPU
-count persist while the console and installer choices do not. This test
-needs Zenity 4 and X11.
+count persist while the console and installer choices do not.
 
 The [boundary tests](tests/test_desk.py) check stale frames, disconnects
 and changes while the planner is running. The

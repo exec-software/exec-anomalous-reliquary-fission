@@ -12,13 +12,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from machine import capacity_bytes, create_machine, open_machine
-from media import MAX_DISK_BYTES, open_media
-from test_media import bios_disk, hybrid_disc, qcow_header
+from media import MAX_DISK_BYTES, MediaChanged, open_media
+from test_media import bios_disk, change_payload, hybrid_disc, qcow_header
 
 
 GIB = 1024 ** 3
@@ -202,6 +202,20 @@ class MachineTests(unittest.TestCase):
         with open_machine(self.machine) as disk:
             self.assertEqual(os.pread(disk.fd, 512, 0), bios_disk())
 
+    def test_changed_sources_never_publish_a_disk_or_blank_install_target(self):
+        for data, capacity in ((bios_disk() + bytes(512), 1024), (hybrid_disc(), GIB), (qcow_header(), 1 << 24)):
+            for when in ("review", "initialization"):
+                self.source.write_bytes(data)
+                with self.subTest(size=len(data), when=when), open_media(self.source) as source:
+                    if when == "review":
+                        change_payload(self.source)
+                    initialize = Mock(side_effect=lambda _: change_payload(self.source))
+                    with self.assertRaises(MediaChanged), create_machine(
+                            self.machine, source, capacity, initialize=initialize):
+                        self.fail("changed source published a machine")
+                    self.assertEqual(initialize.call_count, int(when == "initialization"))
+                    self.assertEqual(list(self.base.iterdir()), [self.source])
+
     def test_source_change_during_copy_aborts_creation(self):
         write = os.pwrite
 
@@ -210,7 +224,7 @@ class MachineTests(unittest.TestCase):
                 source.write(bytes(512))
             return write(*args)
 
-        with patch("machine.os.pwrite", side_effect=changed), self.assertRaises(ValueError):
+        with patch("machine.os.pwrite", side_effect=changed), self.assertRaises(MediaChanged):
             self.create()
         self.assertEqual(list(self.base.iterdir()), [self.source])
 
