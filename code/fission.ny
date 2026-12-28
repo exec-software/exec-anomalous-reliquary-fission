@@ -70,7 +70,9 @@ pub fn next_state(observed: text, action: text) -> Result<text, text>
     return Result.Error("The session is outside a controllable state.")
   end if
   if action == "status" or action == "screen" then return Result.Ok(observed) end if
-  if observed == "running" and action == "guest-key" then return Result.Ok("running") end if
+  if observed == "running" and (action == "guest-key" or action == "guest-type") then
+    return Result.Ok("running")
+  end if
   if action == "shutdown" then return Result.Ok("stopped") end if
   if observed == "running" and action == "pause" then return Result.Ok("paused") end if
   if observed == "paused" and action == "resume" then return Result.Ok("running") end if
@@ -83,6 +85,14 @@ test "guest keys require a running machine and do not change its state"
     assert.true(next_state(state, "guest-key").is_error())
   end for
   assert.true(next_state("running", "send-key").is_error())
+end test
+
+test "local typing requires a running machine and a planned operation"
+  assert.equal(next_state("running", "guest-type").unwrap(), "running")
+  for state in ["prelaunch", "paused", "stopped", "internal-error"]
+    assert.true(next_state(state, "guest-type").is_error())
+  end for
+  assert.true(next_state("running", "input-send-event").is_error())
 end test
 
 test "choose media profiles and provide a software fallback"
