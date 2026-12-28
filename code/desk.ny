@@ -238,10 +238,45 @@ fn watch_action(p: panel) -> text
   return ""
 end fn
 
+fn automatic(p: panel) -> bool
+  return p.view == "watch" or p.view == "keys"
+end fn
+
+fn guest_key(index: i32) -> text
+  if index == 0 then return "up" end if
+  if index == 1 then return "down" end if
+  if index == 2 then return "left" end if
+  if index == 3 then return "right" end if
+  if index == 4 then return "esc" end if
+  return "enter"
+end fn
+
+fn key_row(c: canvas, enabled: bool)
+  let mut slot: i32 = 0
+  for name in ["Up", "Down", "Left", "Right", "Esc", "Enter"]
+    let left = 46 + slot * 80
+    let active = enabled and c.hover == "tap " + guest_key(slot)
+    let border = if active then role_accent else role_line end if
+    let ink = if enabled then role_display else role_ink_dim end if
+    stroke(c, left, 808, left + 68, 808, border)
+    stroke(c, left, 884, left + 68, 884, border)
+    stroke(c, left, 808, left, 884, border)
+    stroke(c, left + 68, 808, left + 68, 884, border)
+    label(c, left + 34 - (name.len() as i32) * 3, 833, name, text_label, ink)
+    slot = slot + 1
+  end for
+end fn
+
 fn show_screen(output: i64, p: panel, dark: bool, hover: text, image: i32) -> text
   let c = desk_frame(0, dark, hover)
-  let watching = p.view == "watch"
-  label(c, 434, 37, "GUEST SCREEN", text_ambient, role_ink)
+  let watching = automatic(p)
+  if p.view == "keys" then
+    label(c, 434, 37, "GUEST KEYS", text_ambient, role_accent)
+    let status = if p.notice == "pending" then "Waiting for frame" else p.notice end if
+    if status != "-" then label(c, 551, 37, status, text_label, role_display) end if
+  else
+    label(c, 434, 37, "GUEST SCREEN", text_ambient, role_ink)
+  end if
   c.page = corner_marks(c.page, depth_surface, role_line, 35, 118, 930, 664, 12)
   if image > 0 then
     c.page = content(c.page, depth_surface, 43, 128, 914, 644, image)
@@ -251,22 +286,28 @@ fn show_screen(output: i64, p: panel, dark: bool, hover: text, image: i32) -> te
   end if
   let prefix = if watching then "Frame " else "Still " end if
   let caption = if image > 0 then prefix + p.frame_number + "   /   " + p.captured else "No image" end if
-  label(c, 43, 833, caption + "   /   " + if p.state == "paused" then "Guest paused" else "Guest running" end if,
-        text_label, role_display)
-  if watching then
-    button(c, 321, 808, "freeze", "Freeze", "A", true)
-    c.page = ring(c.page, depth_surface, role_accent, 575, 846, 7, false)
-    c.page = fill(c.page, depth_surface, role_accent, 573, 843, 4, 6)
-    label(c, 590, 833, "Auto refresh on", text_label, role_display)
+  let state = if p.state == "paused" then "Guest paused" else "Guest running" end if
+  if p.view == "keys" then
+    key_row(c, image > 0 and p.notice != "pending")
+    button(c, 543, 808, "done", "Done", "K", true)
+    label(c, 43, 945, "Guest " + p.target + "   /   " + caption, text_label, role_ink)
+    label(c, 543, 945, "Click to send one key. Your keyboard stays local.", text_label, role_ink)
   else
+    label(c, 43, 833, caption + "   /   " + if watching then "Auto refresh on" else state end if,
+          text_label, role_display)
+    label(c, 43, 945, "Guest " + p.target + "   /   Generation " + p.generation, text_label, role_ink)
+    label(c, 543, 945, "No input is sent to the guest.", text_label, role_ink)
+  end if
+  if p.view == "watch" then
+    button(c, 321, 808, "freeze", "Freeze", "A", true)
+    if image > 0 then button(c, 543, 808, "keys", "Guest keys", "K", false) end if
+  else if p.view != "keys" then
     if image > 0 and watch_action(p) != "" then
       button(c, 321, 808, "watch", "Auto refresh", "A", false)
     end if
     button(c, 543, 808, "refresh", "Refresh", "R", true)
   end if
   button(c, 765, 808, "back", "Back", "ESC", false)
-  label(c, 43, 945, "Guest " + p.target + "   /   Generation " + p.generation, text_label, role_ink)
-  label(c, 543, 945, "No input is sent to the guest.", text_label, role_ink)
   return present_desk(output, c.page, c.words)
 end fn
 
@@ -283,9 +324,20 @@ fn hit(p: panel, edge: i32, x: i32, y: i32, can_view: bool, image: i32) -> text
   if x >= 842 and x <= 966 and y >= 16 and y <= 84 then return "theme" end if
   if p.view != "desk" then
     if y >= 808 and y <= 884 then
-      if x >= 321 and x <= 513 and image > 0 then return watch_action(p) end if
-      if x >= 543 and x <= 735 and p.view != "watch" then return "refresh" end if
       if x >= 765 and x <= 957 then return "back" end if
+      if p.view == "keys" then
+        if x >= 543 and x <= 735 then return "done" end if
+        if image > 0 and p.notice != "pending" and x >= 46 and x <= 514 then
+          let slot = (x - 46) / 80
+          if x <= 114 + slot * 80 then return "tap " + guest_key(slot) end if
+        end if
+        return ""
+      end if
+      if x >= 321 and x <= 513 and image > 0 then return watch_action(p) end if
+      if x >= 543 and x <= 735 then
+        if p.view != "watch" then return "refresh" end if
+        if image > 0 then return "keys" end if
+      end if
     end if
     return ""
   end if
@@ -369,14 +421,14 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
     let storage = vec_get(fields, 12).unwrap()
     if storage != "saved" and storage != "temporary" then return "Invalid storage mode." end if
     let p = snapshot(fields)
-    if p.view != "desk" and p.view != "preview" and p.view != "unavailable" and p.view != "watch" then
+    if p.view != "desk" and p.view != "preview" and p.view != "unavailable" and not automatic(p) then
       return "Invalid guest view."
     end if
     if revision != p.revision then
       pressed = ""
       hover = ""
       # A Watch click and suspension can cross in the two private pipes.
-      if suspended and p.view == "watch" then
+      if suspended and automatic(p) then
         writeln(p.revision + " back")
         flush()
       end if
@@ -395,7 +447,7 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
                    (p.state == "running" or p.state == "paused")
     # A replacement frame is not a change of controls. Keep pointer and
     # keyboard state intact across automatic image publications.
-    if p.view != "preview" and p.view != "watch" and loaded != "" then
+    if p.view != "preview" and not automatic(p) and loaded != "" then
       let _ = dp_output_field(output, "preview_image")
       loaded = ""
       image = 0
@@ -404,7 +456,7 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
       if p.view == "desk" then
         issue = paint(output, p, edge, dark, hover, entry, can_view)
       else
-        if supported and (p.view == "preview" or p.view == "watch") and loaded != p.frame_number then
+        if supported and (p.view == "preview" or automatic(p)) and loaded != p.frame_number then
           image = dp_output_field(output, "preview_image").unwrap_or(0) as i32
           loaded = p.frame_number
         end if
@@ -419,7 +471,7 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
       if last == "" then
         writeln("ready")
         flush()
-      else if p.view == "watch" then
+      else if automatic(p) then
         # A hover, resize or theme change can discover a revoked slot
         # after this frame was shown. Report that change exactly once.
         let result = if image > 0 then " shown " else " missing " end if
@@ -433,7 +485,7 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
       dirty = false
       last = raw
     end if
-    let event = dp_wait(session, if p.view == "watch" then 40 else 120 end if)
+    let event = dp_wait(session, if automatic(p) then 40 else 120 end if)
     if event.is_error() then return event.unwrap_error() end if
     let handle = event.unwrap()
     if handle != 0 then
@@ -443,7 +495,7 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
         action = if p.view == "desk" then "end" else "back" end if
       else if kind == ND_SESSION_SUSPENDED or kind == ND_SESSION_RESUMED or kind == ND_OUTPUT_CHANGED then
         if kind != ND_OUTPUT_CHANGED then suspended = kind == ND_SESSION_SUSPENDED end if
-        if suspended and p.view == "watch" then action = "back" end if
+        if suspended and automatic(p) then action = "back" end if
         pressed = ""
         held = 0
         dirty = true
@@ -459,7 +511,12 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
           if dp_event_field(handle, "button").unwrap_or(0) == ND_BUTTON_LEFT then
             if kind == ND_POINTER_PRESSED then pressed = target end if
             if kind == ND_POINTER_RELEASED then
-              if pressed == target then action = target end if
+              if pressed == target then
+                action = target
+                if starts_with(target, "tap ") then
+                  action = target + " " + p.frame_number
+                end if
+              end if
               pressed = ""
             end if
           end if
@@ -472,7 +529,10 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
               held = key
               if key == 27 or key == 118 then action = "back" end if
               if key == 97 and image > 0 then action = watch_action(p) end if
-              if key == 114 and p.view != "watch" then action = "refresh" end if
+              if key == 114 and not automatic(p) then action = "refresh" end if
+              if key == 107 and image > 0 and automatic(p) then
+                action = if p.view == "keys" then "done" else "keys" end if
+              end if
               if key == 116 then action = "theme" end if
             end if
           else if entry.editing and p.pipe == "withdrawn" then

@@ -421,6 +421,15 @@ queue extra work. A display acknowledgement confirms submission only.
 Minimizing can signal suspension. Merely covering the window or switching
 focus does not reliably signal suspension.
 
+The [guest keys test](docs/adr/0022-guest-keys.md) reads a second VGA
+marker. Its three channels encode the BIOS scan code and cumulative
+keypress count. Wait for the guest to consume the key without resending
+it. A QEMU reply can precede the interrupt. A tap spends its control
+revision before the next panel reaches Ny. Back or Done from those
+outgoing controls can arrive in the same read. Keep those exits working
+while refusing every repeated tap. Repainting cannot renew the one-second
+frame deadline.
+
 The host passes one 0700 directory descriptor to the running desk. The
 provider accepts only a private `preview.png` up to 16 MiB, 8192 pixels on
 either edge and 16,777,216 pixels total. An absent or refused image leaves

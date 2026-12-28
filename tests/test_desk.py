@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
-from desk import Desk, Lines, REVIEW_MS, WATCH_TIMEOUT_MS, channel_open, control, request_pipe
+from desk import Desk, KEY_FRAME_MS, Lines, REVIEW_MS, WATCH_TIMEOUT_MS, channel_open, control, request_pipe
 from history import recording, read_history
 from monitor import CommandError, MonitorError
 from provider import Session
@@ -47,7 +47,8 @@ class DeskTests(unittest.TestCase):
     def plan(self, verb, before, action):
         self.assertEqual((verb, before), ("transition", self.state))
         return {"expected": {"pause": "paused", "resume": "running",
-                             "status": before, "screen": before, "shutdown": "stopped"}[action]}
+                             "status": before, "screen": before, "guest-key": "running",
+                             "shutdown": "stopped"}[action]}
 
     def execute(self, command):
         if command == "query-status":
@@ -68,6 +69,9 @@ class DeskTests(unittest.TestCase):
         self.desk.guest.scratch = base
 
         def execute(command, arguments=None):
+            if command == "send-key":
+                self.sent.append(arguments["keys"][0]["data"])
+                return {}
             if command != "screendump":
                 return self.execute(command)
             self.sent.append(command)
@@ -220,6 +224,177 @@ class DeskTests(unittest.TestCase):
     def advance_watch(self, milliseconds):
         self.clock += milliseconds
         self.desk.poll_watch()
+
+    def begin_keys(self):
+        frame = self.begin_watch()
+        self.press("shown 1")
+        self.press("keys")
+        self.press("shown 1")
+        self.advance_watch(250)
+        self.press("shown 2")
+        self.assertEqual(self.desk.view, "keys")
+        return frame
+
+    def test_guest_keys_need_a_new_displayed_frame_and_one_revision_per_tap(self):
+        history = self.record_session()
+        self.begin_watch()
+        self.press("shown 1")
+        self.press("tap up 1")
+        self.press("keys")
+        self.press("shown 1")
+        self.press("tap up 1")
+        self.advance_watch(250)
+        self.press("tap up 2")
+        self.press("shown 2")
+        for button in ("tap up 1", "tap up 02", "tap up 3", "tap ret 2", "tap Shift 2",
+                       "tap enter", "tap down 2 ", "tap up down 2", "pause", "end", "freeze"):
+            self.press(button)
+        self.assertEqual(self.sent, ["screendump"] * 2)
+        revision = self.desk.revision
+        self.press("tap enter 2")
+        self.assertGreater(self.desk.revision, revision)
+        self.desk.input(f"{revision} tap enter 2".encode())
+        self.press("shown 2")
+        self.press("tap enter 2")
+        self.assertEqual(self.sent, ["screendump", "screendump", "ret"])
+        self.advance_watch(250)
+        self.press("shown 3")
+        self.press("tap right 3")
+        self.assertEqual(self.sent[-2:], ["screendump", "right"])
+        self.press("done")
+        self.press("shown 3")
+        self.press("tap up 3")
+        self.assertEqual(self.desk.view, "watch")
+        self.assertEqual(self.sent[-1], "right")
+        self.assertFalse(read_history(history).entries)
+        self.worker.assert_not_called()
+        self.emit.assert_not_called()
+
+    def test_tap_uses_the_last_displayed_frame_while_a_successor_is_in_flight(self):
+        self.begin_keys()
+        self.advance_watch(250)
+        self.press("tap down 3")
+        self.assertEqual(self.sent, ["screendump"] * 3)
+        self.press("tap down 2")
+        self.assertEqual(self.sent[-1], "down")
+        self.press("shown 3")
+        self.press("tap down 3")
+        self.assertEqual(self.sent.count("down"), 1)
+        self.advance_watch(250)
+        self.press("shown 4")
+        self.press("tap down 2")
+        self.assertEqual(self.sent[-1], "screendump")
+
+    def test_exits_immediately_after_open_or_tap_survive_a_pending_redraw(self):
+        frame = self.begin_watch()
+        revision = self.desk.revision
+        self.press("keys")
+        self.desk.input(f"{revision} back".encode())
+        self.assertEqual(self.desk.view, "desk")
+        self.assertFalse(frame.exists())
+        self.press("preview")
+        self.press("watch")
+        for exit_action, expected in (("done", "watch"), ("back", "desk")):
+            self.press("keys")
+            self.press(f"shown {self.desk.captures}")
+            self.advance_watch(250)
+            self.press(f"shown {self.desk.captures}")
+            # A second event can be in the same display read, or waiting
+            # behind the planner, before Ny has received the new revision.
+            revision = self.desk.revision
+            tap = f"{revision} tap down {self.desk.captures}".encode()
+            self.desk.input(tap)
+            self.desk.input(tap)
+            self.desk.input(f"{revision} {exit_action}".encode())
+            self.assertEqual(self.desk.view, expected)
+        self.assertEqual(self.sent.count("down"), 2)
+        self.assertFalse(frame.exists())
+        self.press("preview")
+        self.press("watch")
+        self.press("keys")
+        self.desk.input(f"{revision} back".encode())
+        self.assertEqual(self.desk.view, "keys")
+
+    def test_old_frames_cannot_be_freshened_by_repaint_or_mode_change(self):
+        self.begin_keys()
+        self.clock += KEY_FRAME_MS
+        self.press("shown 2")
+        self.press("tap enter 2")
+        self.assertEqual(self.desk.key_notice, "Key not sent")
+        self.press("done")
+        self.press("keys")
+        self.press("shown 2")
+        self.press("tap enter 2")
+        self.assertEqual(self.sent, ["screendump"] * 2)
+
+    def test_key_guard_rechecks_display_subject_state_and_deadline_after_planning(self):
+        frame = self.begin_keys()
+        for change in (lambda: setattr(self, "live", False),
+                       lambda: setattr(self.desk.guest, "incarnation", "replacement"),
+                       lambda: setattr(self.desk, "generation", 2),
+                       lambda: setattr(self.desk, "operator", "other"),
+                       lambda: setattr(self.desk.guest.process.poll, "return_value", 0),
+                       lambda: setattr(self, "state", "paused"),
+                       lambda: setattr(self, "clock", self.clock + KEY_FRAME_MS),
+                       frame.unlink):
+            with self.subTest(change=change):
+                def slow(*args):
+                    answer = self.plan(*args)
+                    change()
+                    return answer
+                self.desk.guest.planner = slow
+                self.press(f"tap enter {self.desk.captures}")
+                self.assertEqual(self.desk.key_notice, "Key not sent")
+                self.assertNotIn("ret", self.sent)
+                self.live = True
+                self.state = "running"
+                self.desk.guest.incarnation = "provider-1"
+                self.desk.generation = 1
+                self.desk.operator = self.desk.image_owner[0]
+                self.desk.guest.process.poll.return_value = None
+                self.desk.guest.planner = self.plan
+                self.advance_watch(250)
+                self.press(f"shown {self.desk.captures}")
+
+    def test_guest_keys_cannot_be_proposed_or_used_after_losing_the_screen(self):
+        frame = self.begin_keys()
+        for request in (b"keys", b"guest-key", b"tap up 2", b"status", b"pause"):
+            self.desk.request(request)
+            self.emit.assert_called_once_with("denied")
+            self.emit.reset_mock()
+        self.press("missing 2")
+        self.press("tap up 2")
+        self.assertFalse(frame.exists())
+        self.assertEqual(self.desk.view, "unavailable")
+        self.press("back")
+        self.press("keys")
+        self.press("tap up 2")
+        self.assertEqual(self.sent, ["screendump"] * 2)
+        self.worker.assert_not_called()
+
+    def test_guest_keys_do_not_accept_the_local_classifier_as_a_source(self):
+        model = self.local_assistant()
+        model.poll.return_value = "guest-key"
+        self.press("ask Press enter")
+        self.desk.poll_model()
+        self.assertIsNone(self.desk.review)
+        self.begin_keys()
+        self.press("ask Press enter")
+        self.desk.ask(b"pause")
+        model.start.assert_called_once_with(b"Press enter")
+        self.assertEqual(self.sent, ["screendump"] * 2)
+
+    def test_failed_key_is_not_retried_and_broken_monitor_is_fatal(self):
+        self.begin_keys()
+        with patch.object(self.desk.guest, "planner", side_effect=subprocess.TimeoutExpired("planner", 5)):
+            self.press("tap up 2")
+        self.press("tap up 2")
+        self.advance_watch(250)
+        self.press("shown 3")
+        self.assertEqual(self.sent, ["screendump"] * 3)
+        self.desk.guest.monitor.execute.side_effect = MonitorError("QMP timeout")
+        with self.assertRaisesRegex(MonitorError, "QMP timeout"):
+            self.press("tap enter 3")
 
     def test_watch_requires_one_exact_ack_per_frame_without_queuing(self):
         frame = self.begin_watch()
