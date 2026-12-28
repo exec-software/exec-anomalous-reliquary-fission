@@ -96,6 +96,15 @@ if [[ ${FISSION_TEST_POINTER:-0} == 1 ]]; then
     cmp "$work/pointer-original.img" "$work/pointer.img"
 fi
 
+if [[ ${FISSION_TEST_WHEEL:-0} == 1 ]]; then
+    as --32 "$root/tests/wheel_guest.s" -o "$work/wheel.o"
+    ld -m elf_i386 -Ttext 0x7c00 --oformat binary -o "$work/wheel.img" "$work/wheel.o"
+    truncate -s 1M "$work/wheel.img"
+    cp -- "$work/wheel.img" "$work/wheel-original.img"
+    python3 -I -B "$root/tests/wheel_smoke.py" "$launcher" "$work"
+    cmp "$work/wheel-original.img" "$work/wheel.img"
+fi
+
 if [[ ${FISSION_TEST_CATALOGUE:-0} == 1 ]]; then
     command -v zenity >/dev/null || { echo 'Missing zenity' >&2; exit 1; }
     python3 -I -B "$root/tests/catalogue_desk_smoke.py" "$launcher" "$image" "$work"
