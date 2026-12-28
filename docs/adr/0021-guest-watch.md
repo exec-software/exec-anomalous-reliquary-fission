@@ -1,6 +1,6 @@
 # 0021 · Watch a running guest from the local desk
 
-Proposed for the hosted Linux desktop on 2026-12-28.
+Accepted for the hosted Linux desktop on 2026-12-28.
 
 ## Problem
 
@@ -23,7 +23,9 @@ number. Change the control revision for a mode change, and keep it stable
 as automatic frames arrive. Only after the Ny window has submitted the
 matching image can its acknowledgement schedule one more capture. Wait
 at least 250 milliseconds from that acknowledgement. A slow display
-reduces the rate. There is no frame backlog or catch-up loop.
+reduces the rate. Each publication starts a three-second deadline
+for display confirmation and the next capture. There is no frame
+backlog or catch-up loop.
 
 Stop on return, suspension, a stale subject, display timeout or failed
 capture. The operator must opt in again to restart. Keep the prior frame

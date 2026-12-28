@@ -7,13 +7,14 @@ from contextlib import redirect_stderr
 from io import StringIO
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
-from desk import Desk, Lines, REVIEW_MS, channel_open, control, request_pipe
+from desk import Desk, Lines, REVIEW_MS, WATCH_TIMEOUT_MS, channel_open, control, request_pipe
 from history import recording, read_history
 from monitor import CommandError, MonitorError
 from provider import Session
@@ -208,6 +209,142 @@ class DeskTests(unittest.TestCase):
         with self.assertRaisesRegex(MonitorError, "QMP timeout"):
             self.press("preview")
         self.assertFalse(list(frame.parent.iterdir()))
+
+    def begin_watch(self, after=None):
+        frame = self.install_screen(after)
+        self.press("preview")
+        self.press("watch")
+        self.assertEqual(self.desk.view, "watch")
+        return frame
+
+    def advance_watch(self, milliseconds):
+        self.clock += milliseconds
+        self.desk.poll_watch()
+
+    def test_watch_requires_one_exact_ack_per_frame_without_queuing(self):
+        frame = self.begin_watch()
+        revision = self.desk.revision
+        first = frame.read_bytes()
+        self.desk.input(f"{revision - 1} shown 1".encode())
+        for request in (b"shown 1", b"freeze", b"status"):
+            self.desk.request(request)
+            self.emit.assert_called_with("denied")
+            self.emit.reset_mock()
+        for action in ("shown 2", "shown 01", "missing 2", "refresh"):
+            self.press(action)
+        self.advance_watch(250)
+        self.assertEqual(frame.read_bytes(), first)
+        self.press("shown 1")
+        self.advance_watch(249)
+        self.assertEqual(frame.read_bytes(), first)
+        self.press("shown 1")  # A repeat must not postpone the due frame.
+        self.advance_watch(1)
+        self.assertNotEqual(frame.read_bytes(), first)
+        self.press("shown 1")
+        self.press("missing 1")
+        self.advance_watch(750)
+        self.assertEqual(self.desk.view, "watch")
+        self.assertEqual(self.desk.revision, revision)
+        self.assertEqual(self.sent, ["screendump"] * 2)
+        self.press("missing 2")
+        self.assertEqual(self.desk.view, "unavailable")
+        self.assertFalse(frame.exists())
+
+    def test_freeze_retains_one_still_and_back_disarms_a_due_capture(self):
+        frame = self.begin_watch()
+        original = frame.read_bytes()
+        revision = self.desk.revision
+        self.press("shown 1")
+        self.press("freeze")
+        self.advance_watch(WATCH_TIMEOUT_MS)
+        self.assertEqual(self.desk.view, "preview")
+        self.assertEqual(frame.read_bytes(), original)
+        self.press("watch")
+        self.desk.input(f"{revision} shown 1".encode())
+        self.advance_watch(250)
+        self.press("shown 1")
+        self.press("back")
+        self.advance_watch(250)
+        self.assertEqual(self.desk.view, "desk")
+        self.assertFalse(frame.exists())
+        self.assertEqual(self.sent, ["screendump"])
+
+    def test_watch_expires_without_a_paint_and_cannot_be_revived(self):
+        frame = self.begin_watch()
+        self.advance_watch(WATCH_TIMEOUT_MS)
+        self.assertEqual(self.desk.view, "desk")
+        self.assertFalse(frame.exists())
+        self.press("preview")
+        self.press("watch")
+        self.clock += WATCH_TIMEOUT_MS  # An ACK arrives before the timeout poll.
+        self.press("shown 2")
+        self.advance_watch(250)
+        self.assertEqual(self.desk.view, "desk")
+        self.assertFalse(frame.exists())
+        self.assertEqual(self.sent, ["screendump"] * 2)
+
+    def test_watch_cannot_follow_a_replaced_guest_or_generation(self):
+        frame = self.install_screen()
+        self.press("preview")
+        self.desk.guest.incarnation = "replacement"
+        self.press("watch")
+        self.assertNotEqual(self.desk.view, "watch")
+        self.press("back")
+        self.press("preview")
+        self.press("watch")
+        self.press("shown 2")
+        self.desk.generation += 1
+        self.advance_watch(250)
+        self.assertEqual(self.desk.view, "desk")
+        self.assertFalse(frame.exists())
+        self.assertEqual(self.sent, ["screendump"] * 2)
+
+    def test_watch_rechecks_the_subject_before_publication(self):
+        def replace():
+            if len(self.sent) == 2:
+                self.desk.guest.incarnation = "replacement"
+
+        frame = self.begin_watch(replace)
+        self.press("shown 1")
+        self.advance_watch(250)
+        self.assertEqual(self.sent, ["screendump"] * 2)
+        self.assertEqual(self.desk.view, "unavailable")
+        self.assertFalse(list(frame.parent.iterdir()))
+
+    def test_watch_stops_on_lost_display_or_external_pause(self):
+        frame = self.begin_watch()
+        self.press("shown 1")
+        self.live = False
+        self.advance_watch(250)
+        self.assertFalse(frame.exists())
+        self.live = True
+        self.press("preview")
+        self.press("watch")
+        self.press("shown 2")
+        self.state = "paused"
+        self.desk.observe()
+        self.advance_watch(250)
+        self.assertEqual(self.desk.view, "desk")
+        self.assertFalse(frame.exists())
+        self.press("preview")
+        self.press("watch")
+        self.assertEqual(self.desk.view, "preview")
+        self.assertEqual(self.sent, ["screendump"] * 3)
+
+    def test_watch_recovers_from_planner_timeout_but_not_broken_qmp(self):
+        frame = self.begin_watch()
+        self.press("shown 1")
+        with patch.object(self.desk.guest, "planner", side_effect=subprocess.TimeoutExpired("planner", 5)):
+            self.advance_watch(250)
+        self.assertEqual(self.desk.view, "unavailable")
+        self.assertFalse(frame.exists())
+        self.press("refresh")
+        self.press("watch")
+        self.press("shown 2")
+        self.desk.guest.monitor.execute.side_effect = MonitorError("QMP timeout")
+        with self.assertRaisesRegex(MonitorError, "QMP timeout"):
+            self.advance_watch(250)
+        self.assertFalse(frame.exists())
 
     def proposal(self, command):
         self.desk.request(command)
@@ -548,7 +685,8 @@ class DeskTests(unittest.TestCase):
 
     def test_model_cannot_approve_or_open_a_terminal(self):
         model = self.local_assistant()
-        for answer in ("reject", "error", "approve", "start", "screen", "pause\nallow", "1 allow"):
+        for answer in ("reject", "error", "approve", "start", "screen", "watch", "shown 1",
+                       "freeze", "pause\nallow", "1 allow"):
             model.poll.return_value = answer
             self.press("ask pause")
             self.desk.poll_model()

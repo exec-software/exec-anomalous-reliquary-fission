@@ -397,11 +397,23 @@ Both graphical file selection tests need Zenity 4 and X11.
 
 The [screen test](tests/preview_smoke.py) needs Python Pillow with XCB
 and the preview-capable provider. It boots a [VGA fixture](tests/preview_guest.s)
-without GTK, compares the window's actual color bands with the QEMU still,
-and checks that only an explicit refresh advances the clock band. With a
-paused guest the old and new images match. Wait for the capture number to
-change in the rendered window before sending another key. The host panel
-can advance before the Ny event loop has drawn it.
+without GTK and compares the window's actual color bands with each QEMU
+capture. The clock band stays fixed until an explicit refresh or **A**.
+The test watches several changes, holds Freeze across a publication and
+confirms the pixels stop changing while the guest continues to run.
+Paused guests accept manual refresh only. Wait for the capture number
+to change in the rendered window before sending another key. The host
+panel can advance before the Ny event loop has drawn it.
+
+During [automatic refresh](docs/adr/0021-guest-watch.md), the control
+revision is stable across frames. The panel ends with the view, local
+capture time and a separate frame number. After a successful submission,
+the private operator window echoes the control revision and the displayed
+frame number. The host waits at least 250 ms before the next attempt.
+A frame has a three-second deadline. Slow or failed presentation cannot
+queue extra work. A display acknowledgement confirms submission only.
+Minimizing can signal suspension. Merely covering the window or switching
+focus does not reliably signal suspension.
 
 The host passes one 0700 directory descriptor to the running desk. The
 provider accepts only a private `preview.png` up to 16 MiB, 8192 pixels on
