@@ -28,7 +28,8 @@ WATCH_INTERVAL_MS = 250
 MOTION_REFRESH_MS = 60
 WATCH_TIMEOUT_MS = 3_000
 INPUT_FRAME_MS = 1_000
-INPUT_VIEWS = ("keys", "typing", "trackpad", "live")
+POINTER_VIEWS = ("trackpad", "live", "drag")
+INPUT_VIEWS = ("keys", "typing", *POINTER_VIEWS)
 AUTOMATIC = ("watch", *INPUT_VIEWS)
 PROPOSALS = ("status", "pause", "resume", "shutdown")
 _DELTA = rb"(0|-?[1-9][0-9]{0,2}) (0|-?[1-9][0-9]{0,2})"
@@ -134,7 +135,7 @@ class Desk:
         self.withdrawn = True
         if self.view == "typing":
             self.stop_typing(failed=True)
-        elif self.view in ("trackpad", "live"):
+        elif self.view in POINTER_VIEWS:
             self.change_input_controls()
             self.view = "watch"
         elif self.thinking or (self.review and self.review.subject[1] == "agent"):
@@ -468,50 +469,67 @@ class Desk:
             self.watch_due = min(self.watch_due, now_ms() + MOTION_REFRESH_MS)
         return True
 
-    def viewer_gesture(self, button):
-        """Consume one displayed revision for one menu tap or trackpad gesture."""
-        if self.input_frame is None:
-            return
-        mode = self.view
-        revision, number, deadline = self.input_frame
-        gesture, _, frame = button.rpartition(b" ")
-        if revision != self.revision or frame != str(number).encode():
-            return
-        if mode == "keys":
+    def gesture_action(self, gesture):
+        """Select only the actions offered by the current row."""
+        if self.view == "keys":
             match = re.fullmatch(rb"tap (up|down|left|right|esc|enter)", gesture)
             if not match:
                 return
             key = match[1].decode("ascii")
-            dispatch, args, notice = self.guest.tap_key, (key,), "Sent " + key.capitalize()
-        elif mode == "trackpad" and gesture in (b"click left", b"click right"):
+            return self.guest.tap_key, (key,), "Sent " + key.capitalize()
+        if self.view == "trackpad" and gesture in (b"click left", b"click right"):
             side = gesture[6:].decode("ascii")
-            dispatch, args, notice = self.guest.click_pointer, (side,), "Sent " + side + " click"
-        elif mode == "trackpad" and gesture in (b"scroll up", b"scroll down"):
+            return self.guest.click_pointer, (side,), "Sent " + side + " click"
+        if self.view == "trackpad" and gesture in (b"scroll up", b"scroll down"):
             direction = gesture[7:].decode("ascii")
-            dispatch, args, notice = self.guest.scroll_pointer, (direction,), "Sent scroll " + direction
-        elif mode == "trackpad":
-            match = re.fullmatch(rb"move " + _DELTA, gesture)
+            return self.guest.scroll_pointer, (direction,), "Sent scroll " + direction
+        if self.view in ("trackpad", "drag"):
+            dragging = self.view == "drag"
+            match = re.fullmatch((rb"drop " if dragging else rb"move ") + _DELTA, gesture)
             if not match:
                 return
             dx, dy = int(match[1]), int(match[2])
-            # At half scale the 914 by 644 pad fits in one PS/2 update.
-            if (dx == 0 and dy == 0) or abs(dx) > 457 or abs(dy) > 322:
+            if not (dx or dy):
                 return
-            dispatch, args, notice = self.guest.move_pointer, (dx, dy), "Sent movement"
-        else:
+            # A drag uses quarter scale. Leave room in the PS/2 queue
+            # for both button edges, even with four-byte mouse packets.
+            if dragging and abs(dx) <= 229 and abs(dy) <= 161:
+                return self.guest.drag_pointer, (dx, dy), "Sent drag"
+            if not dragging and abs(dx) <= 457 and abs(dy) <= 322:
+                return self.guest.move_pointer, (dx, dy), "Sent movement"
+
+    def viewer_gesture(self, button):
+        """Consume one displayed revision for one menu tap or trackpad gesture."""
+        mode = self.view
+        gesture, _, frame = button.rpartition(b" ")
+        action = None
+        if self.input_frame is not None:
+            revision, number, deadline = self.input_frame
+            if revision == self.revision and frame == str(number).encode():
+                action = self.gesture_action(gesture)
+        if action is None and mode != "drag":
             return
         # One gesture spends this revision before any potentially slow work.
         # Disable the row until a subsequent capture reaches the window.
         self.change_input_controls()
         self.input_after = self.captures
+        # Even an expired or malformed drop spends the one-use mode.
+        if mode == "drag":
+            self.view = "trackpad"
+            self.input_notice = "Drag not confirmed"
+            if action is None:
+                return
+        else:
+            self.input_notice = "Key not sent" if mode == "keys" else "Mouse input refused"
+        dispatch, args, notice = action
+        expected_view = self.view
         owner = self.image_owner
 
         def current(before):
-            return (before == "running" and self.view == mode and self.revision == revision + 1
+            return (before == "running" and self.view == expected_view and self.revision == revision + 1
                     and self.image_owner == owner and self.watch_current()
                     and self.preview.is_file() and now_ms() < min(deadline, self.watch_until))
 
-        self.input_notice = "Key not sent" if mode == "keys" else "Mouse input refused"
         if not current("running"):
             return
         try:
@@ -531,8 +549,8 @@ class Desk:
                 self.hide_screen()
                 self.revision += 1
             elif ((button in (b"keys", b"typing", b"trackpad") and self.view == "watch")
-                  or (button == b"trackpad" and self.view == "live")
-                  or (button == b"live" and self.view == "trackpad" and self.input_frame is not None
+                  or (button == b"trackpad" and self.view in ("live", "drag"))
+                  or (button in (b"live", b"drag") and self.view == "trackpad" and self.input_frame is not None
                       and now_ms() < self.input_frame[2])):
                 self.view = button.decode("ascii")
                 self.change_input_controls()
@@ -542,13 +560,15 @@ class Desk:
                 self.stop_typing(failed=button == b"missed")
             elif self.view == "typing" and button.startswith(b"press"):
                 self.type_press(button)
-            elif button == b"done" and self.view in ("keys", "trackpad", "live"):
+            elif button == b"done" and (self.view == "keys" or self.view in POINTER_VIEWS):
                 self.change_input_controls()
                 self.view = "watch"
             elif self.view == "live" and button.startswith(b"slide"):
                 if not self.live_motion(button):
                     self.change_input_controls()
                     self.view = "watch"
+            elif self.view == "drag" and button.startswith(b"drop"):
+                self.viewer_gesture(button)
             elif self.view in ("keys", "trackpad") and button.startswith((b"tap ", b"click ", b"move ", b"scroll ")):
                 self.viewer_gesture(button)
             elif button == b"freeze" and self.view == "watch":

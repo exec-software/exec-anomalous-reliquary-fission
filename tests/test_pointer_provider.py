@@ -1,7 +1,7 @@
 # Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
 # SPDX-License-Identifier: MIT
 
-"""Only guarded relative strokes, complete clicks and vertical notches reach the monitor."""
+"""Only guarded relative strokes, complete clicks, drags and notches reach the monitor."""
 
 from pathlib import Path
 import sys
@@ -61,6 +61,76 @@ class PointerProviderTests(unittest.TestCase):
                     call.send("query-mice"), call.state(), call.guard("running"),
                     button_event(button, True), button_event(button, False),
                 ])
+
+    def test_drag_rechecks_the_pointer_then_completes_in_three_syncs(self):
+        for dx, dy in ((254, -254), (-254, 254), (0, 1), (-1, 0)):
+            with self.subTest(dx=dx, dy=dy):
+                self.trace.reset_mock()
+                self.guard.side_effect = [True, False]
+                self.guest.drag_pointer(dx, dy, guard=self.guard)
+                self.assertEqual(self.trace.mock_calls, [
+                    call.state(), call.plan("transition", "running", "guest-drag"),
+                    call.send("query-mice"), call.state(), call.guard("running"),
+                    button_event("left", True),
+                    call.send("input-send-event", {"events": [
+                        {"type": "rel", "data": {"axis": "x", "value": dx}},
+                        {"type": "rel", "data": {"axis": "y", "value": dy}},
+                    ]}),
+                    button_event("left", False),
+                ])
+
+    def test_drag_reserves_two_packets_for_button_edges_before_planning(self):
+        for value in (-255, 255, 500, True, False, None, 1.0, "1", b"1", []):
+            for dx, dy in ((value, 1), (1, value)):
+                with self.subTest(dx=dx, dy=dy), self.assertRaises(Refused):
+                    self.guest.drag_pointer(dx, dy, guard=self.guard)
+        with self.assertRaises(Refused):
+            self.guest.drag_pointer(0, 0, guard=self.guard)
+        with self.assertRaises(Refused):
+            self.guest.drag_pointer(1, 1, guard=None)
+        self.assertFalse(self.trace.mock_calls)
+
+    def test_drag_needs_an_approved_plan_a_relative_mouse_and_a_fresh_guest(self):
+        self.guest.planner.return_value = {"expected": "paused"}
+        with self.assertRaises(Refused):
+            self.guest.drag_pointer(1, 2, guard=self.guard)
+        self.send.assert_not_called()
+        self.guest.planner.return_value = {"expected": "running"}
+        self.send.side_effect = [[{"current": True, "absolute": True}], MICE, MICE]
+        self.guest.state.side_effect = ["running", "running", "paused", "running", "running"]
+        self.guard.return_value = False
+        for _ in range(3):
+            with self.assertRaises(Refused):
+                self.guest.drag_pointer(1, 2, guard=self.guard)
+        self.assertEqual(self.send.mock_calls, [call("query-mice")] * 3)
+        self.guard.assert_called_once_with("running")
+
+    def test_drag_refusal_releases_only_after_confirmed_press(self):
+        self.send.side_effect = [MICE, CommandError("no press")]
+        with self.assertRaises(Refused):
+            self.guest.drag_pointer(1, 2, guard=self.guard)
+        self.assertEqual(self.send.call_count, 2)
+        self.assertEqual(self.trace.mock_calls[-1], button_event("left", True))
+        self.send.reset_mock()
+        self.send.side_effect = [MICE, {}, CommandError("no motion"), {}]
+        with self.assertRaises(Refused):
+            self.guest.drag_pointer(1, 2, guard=self.guard)
+        self.assertEqual(self.send.call_count, 4)
+        self.assertEqual(self.trace.mock_calls[-1], button_event("left", False))
+
+    def test_drag_never_reuses_a_lost_monitor_or_continues_after_uncertain_release(self):
+        for commands in ([MICE, MonitorError("lost press")],
+                         [MICE, {}, MonitorError("lost movement")],
+                         [MICE, {}, {}, MonitorError("lost release")],
+                         [MICE, {}, {}, CommandError("no release")],
+                         [MICE, {}, CommandError("no motion"), CommandError("no release")]):
+            with self.subTest(commands=commands):
+                self.send.reset_mock()
+                self.send.side_effect = commands
+                with self.assertRaises(MonitorError) as failure:
+                    self.guest.drag_pointer(1, 2, guard=self.guard)
+                self.assertNotIsInstance(failure.exception, CommandError)
+                self.assertEqual(self.send.call_count, len(commands))
 
     def test_each_vertical_notch_is_one_guarded_pair_in_one_command(self):
         for direction in ("up", "down"):
@@ -150,7 +220,8 @@ class PointerProviderTests(unittest.TestCase):
             self.send.assert_called_once_with("query-mice")
 
     def test_general_actions_cannot_dispatch_pointer_input(self):
-        for operation in ("guest-move", "guest-click", "guest-scroll", "wheel-up", "wheel-down", "input-send-event"):
+        for operation in ("guest-move", "guest-click", "guest-drag", "guest-scroll",
+                          "wheel-up", "wheel-down", "input-send-event"):
             with self.assertRaises(Refused):
                 self.guest.act(operation, "left")
         self.send.assert_not_called()

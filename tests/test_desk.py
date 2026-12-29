@@ -49,7 +49,7 @@ class DeskTests(unittest.TestCase):
         return {"expected": {"pause": "paused", "resume": "running",
                              "status": before, "screen": before, "guest-key": "running",
                              "guest-type": "running", "guest-move": "running",
-                             "guest-click": "running", "guest-scroll": "running",
+                             "guest-click": "running", "guest-scroll": "running", "guest-drag": "running",
                              "shutdown": "stopped"}[action]}
 
     def execute(self, command):
@@ -418,6 +418,131 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(self.desk.view, mode)
         return self.desk.captures
 
+    def test_drag_requires_a_trackpad_and_a_fresh_frame_on_both_sides_of_selection(self):
+        self.begin_watch()
+        self.press("drag")
+        self.assertEqual(self.desk.view, "watch")
+        self.press("trackpad")
+        self.press("drag")
+        self.assertEqual(self.desk.view, "trackpad")
+        self.press("shown 1")
+        self.advance_watch(250)
+        self.press("shown 2")
+        self.clock += INPUT_FRAME_MS
+        self.press("drag")
+        self.assertEqual(self.desk.view, "trackpad")
+        self.advance_watch(250)
+        self.press("shown 3")
+        self.press("drag")
+        self.assertEqual(self.desk.view, "drag")
+        self.press("shown 3")
+        self.press("drop 3 4 3")
+        self.assertEqual(self.desk.view, "trackpad")
+        self.assertEqual(self.sent, ["screendump"] * 3)
+
+    def test_drag_finishes_once_and_restores_ordinary_motion_without_storing_a_stroke(self):
+        history = self.record_session()
+        self.begin_watch()
+        self.arm_input("trackpad")
+        self.arm_input("drag")
+        revision = self.desk.revision
+        plan = dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg")
+        panel = self.desk.snapshot(plan).split("|")
+        self.press("drop -229 161 3")
+        self.desk.input(f"{revision} drop -229 161 3".encode())
+        self.press("shown 3")
+        self.press("click left 3")
+        panel[0], panel[8], panel[13] = str(revision + 1), "pending", "trackpad"
+        self.assertEqual(self.desk.snapshot(plan).split("|"), panel)
+        self.advance_watch(250)
+        self.press("shown 4")
+        self.assertEqual(self.desk.snapshot(plan).split("|")[8], "Sent drag")
+        self.press("drop 10 20 4")
+        self.press("move 10 20 4")
+        self.assertEqual(self.sent, ["screendump"] * 3 + [
+            ("left", True), ("move", -229, 161), ("left", False), "screendump", ("move", 10, 20)])
+        self.assertFalse(read_history(history).entries)
+        self.worker.assert_not_called()
+        self.emit.assert_not_called()
+
+    def rearm_drag(self):
+        # After every attempt the trackpad needs its own fresh frame.
+        self.assertEqual(self.desk.view, "trackpad")
+        self.advance_watch(250)
+        self.press(f"shown {self.desk.captures}")
+        return self.arm_input("drag")
+
+    def test_drag_rejects_noncanonical_or_stale_drops_and_disarms_on_each_attempt(self):
+        self.begin_watch()
+        self.arm_input("trackpad")
+        for stroke in ("0 0", "1 162", "-230 0", "1 -0", "00 1", "+2 1", "1.5 5", "1 2 3", "1  1", "2"):
+            with self.subTest(stroke=stroke):
+                frame = self.rearm_drag()
+                self.press(f"drop {stroke} {frame}")
+                self.assertEqual(self.desk.view, "trackpad")
+                self.assertEqual(self.desk.input_notice, "Drag not confirmed")
+                self.press(f"drop 2 2 {frame}")
+        frame = self.rearm_drag()
+        self.press(f"drop 1 2 {frame - 1}")
+        self.assertEqual(self.desk.view, "trackpad")
+        frame = self.rearm_drag()
+        self.clock += INPUT_FRAME_MS
+        self.press(f"drop 1 2 {frame}")
+        self.assertEqual(self.desk.view, "trackpad")
+        self.assertEqual(self.sent, ["screendump"] * self.desk.captures)
+
+    def test_drag_is_exclusive_and_a_queued_exit_supersedes_the_mode(self):
+        self.begin_watch()
+        self.arm_input("trackpad")
+        self.arm_input("drag")
+        for other in ("move 1 2 3", "click left 3", "scroll down 3", "slide 2 3 3 3", "live", "tap enter 3",
+                      "press 1 3 87 0", "pause", "guest-down", "guest-up", "drag", "typing"):
+            self.press(other)
+        self.assertEqual(self.desk.view, "drag")
+        revision = self.desk.revision
+        self.press("trackpad")
+        self.desk.input(f"{revision} drop 1 2 3".encode())
+        self.desk.input(f"{revision} done".encode())
+        self.assertEqual(self.desk.view, "watch")
+        self.assertEqual(self.sent, ["screendump"] * 3)
+
+    def test_drag_rechecks_the_displayed_guest_at_commit_and_spends_a_refused_plan(self):
+        self.begin_watch()
+        self.arm_input("trackpad")
+        for obj, field, value in ((self.desk, "generation", 2), (self.desk.guest, "incarnation", "other"),
+                                  (self.desk, "operator", "new"), (self, "live", False), (self, "clock", None)):
+            with self.subTest(field=field):
+                frame = self.rearm_drag()
+
+                def delayed(*args):
+                    result = self.plan(*args)
+                    setattr(obj, field, self.clock + INPUT_FRAME_MS if field == "clock" else value)
+                    return result
+
+                with patch.object(obj, field, getattr(obj, field)), patch.object(self.desk.guest, "planner", delayed):
+                    self.press(f"drop -5 1 {frame}")
+                self.assertEqual(self.desk.view, "trackpad")
+                self.assertEqual(self.desk.input_notice, "Drag not confirmed")
+        self.assertEqual(self.sent, ["screendump"] * self.desk.captures)
+
+    def test_drag_withdrawal_or_a_lost_monitor_never_replays_the_gesture(self):
+        self.begin_watch()
+        self.arm_input("trackpad")
+        self.arm_input("drag")
+        revision = self.desk.revision
+        self.desk.registration = Mock()
+        self.desk.registration.current.return_value = False
+        self.desk.check_registration()
+        self.assertEqual(self.desk.view, "watch")
+        self.desk.input(f"{revision} drop 2 3 3".encode())
+        self.assertEqual(self.sent, ["screendump"] * 3)
+        self.arm_input("trackpad")
+        frame = self.arm_input("drag")
+        self.desk.guest.monitor.execute.side_effect = MonitorError("monitor lost")
+        with self.assertRaisesRegex(MonitorError, "monitor lost"):
+            self.press(f"drop 2 3 {frame}")
+        self.assertIsNone(self.desk.input_frame)
+
     def begin_live(self):
         self.begin_watch()
         self.arm_input("trackpad")
@@ -710,12 +835,12 @@ class DeskTests(unittest.TestCase):
 
     def test_trackpad_does_not_expose_pointer_operations_to_a_pipe_or_model(self):
         for request in (b"trackpad", b"guest-move", b"guest-click", b"move 2 3 4", b"click left 2",
-                        b"guest-scroll", b"scroll up 2", b"wheel-down"):
+                        b"guest-scroll", b"scroll up 2", b"wheel-down", b"drag", b"guest-drag", b"drop 5 8 2"):
             self.desk.request(request)
             self.emit.assert_called_once_with("denied")
             self.emit.reset_mock()
         model = self.local_assistant()
-        for operation in ("guest-move", "guest-click", "guest-scroll", "scroll down"):
+        for operation in ("guest-move", "guest-click", "guest-scroll", "scroll down", "guest-drag", "drop"):
             model.poll.return_value = operation
             self.press("ask Use the mouse")
             self.desk.poll_model()

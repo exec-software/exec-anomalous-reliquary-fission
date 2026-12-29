@@ -394,6 +394,7 @@ FISSION_TEST_TYPING=1 tests/desk-smoke.sh
 FISSION_TEST_POINTER=1 tests/desk-smoke.sh
 FISSION_TEST_WHEEL=1 tests/desk-smoke.sh
 FISSION_TEST_LIVE_POINTER=1 tests/desk-smoke.sh
+FISSION_TEST_DRAG=1 FISSION_TEST_WHEEL=1 tests/desk-smoke.sh
 # Or use a trusted offline image in place of the fixture.
 tests/desk-smoke.sh /path/to/an/offline.img
 ```
@@ -484,6 +485,30 @@ within the original one-second deadline. An accepted move brings the
 next scheduled capture forward to at most 60 ms away. It cannot queue a
 second capture or bypass display confirmation. A quick release discards
 pending motion. See [ADR 0026](docs/adr/0026-live-pointer.md).
+
+The same redraw race can interrupt an ordinary stroke after a drop.
+Seven of 42 quick strokes were lost when the local press or motion
+repainted a retiring image. Paint all three kinds of stroke with the
+next guest frame. Keep checking each event for cancellation. The drag
+test varies the start time of eight ordinary strokes around the next
+scheduled capture and checks every guest position without a retry.
+
+The [Drag once test](tests/drag_pointer_smoke.py) checks a fifth swatch
+on the PS/2 screen. A packet counts as dragged motion only if the left
+button was down in both the preceding packet and this one. Bundling
+the press with the first movement failed that test. Fission sends three
+separate commands. The guest must report both edges and the intervening
+motion. Holding the local stroke across frames must change no counters.
+
+A slowly polling four-byte mouse took four packets per burst. A drag
+of 457 counts lost the release. At 254, two movement packets left room
+for both edges. The window uses quarter scale, at most 229 horizontal
+and 161 vertical counts. With both tests enabled, the IntelliMouse
+fixture must also report one press, two movement packets and one release.
+Even at 254, forcing another packet into the queue immediately beforehand
+could lose the release. Waiting 250 ms after the previous movement gave
+the test guest time to drain it under KVM and TCG. Never chain gestures
+without waiting for the window. See [ADR 0027](docs/adr/0027-guest-drag.md).
 
 The [wheel test](tests/wheel_smoke.py) boots a separate
 [IntelliMouse guest](tests/wheel_guest.s). The guest enables four-byte

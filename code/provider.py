@@ -43,6 +43,16 @@ def _button_event(button, down):
     return {"type": "btn", "data": {"button": button, "down": down}}
 
 
+def _relative_events(dx, dy, limit):
+    if (type(dx) is not int or type(dy) is not int or not (dx or dy)
+            or abs(dx) > limit or abs(dy) > limit):
+        raise Refused("Unsupported guest pointer movement.")
+    return [
+        {"type": "rel", "data": {"axis": "x", "value": dx}},
+        {"type": "rel", "data": {"axis": "y", "value": dy}},
+    ]
+
+
 class Refused(ValueError):
     """The host, planner or monitor declined a request."""
 
@@ -136,7 +146,7 @@ class Session:
         expected = self.planner("transition", "running", operation)
         if expected != {"expected": "running"}:
             raise Refused("The displayed guest is no longer current.")
-        if operation in ("guest-move", "guest-click", "guest-scroll"):
+        if operation in ("guest-move", "guest-click", "guest-drag", "guest-scroll"):
             # Both supported machine layouts have one relative PS/2 mouse.
             mice = self.monitor.execute("query-mice")
             if (not isinstance(mice, list) or len(mice) != 1 or not isinstance(mice[0], dict)
@@ -177,15 +187,10 @@ class Session:
         """Send one relative stroke. Positive Y moves toward the bottom edge."""
         # Leave room in the PS/2 queue. A single sync of 1000 counts
         # delivered just five 127-count packets on the hosted layouts.
-        if (type(dx) is not int or type(dy) is not int or not (dx or dy)
-                or abs(dx) > 500 or abs(dy) > 500):
-            raise Refused("Unsupported guest pointer movement.")
+        events = _relative_events(dx, dy, 500)
         try:
             self._check_input("guest-move", guard)
-            self.monitor.execute("input-send-event", {"events": [
-                {"type": "rel", "data": {"axis": "x", "value": dx}},
-                {"type": "rel", "data": {"axis": "y", "value": dy}},
-            ]})
+            self.monitor.execute("input-send-event", {"events": events})
         except CommandError as exc:
             raise Refused("QEMU declined the pointer movement.") from exc
 
@@ -193,22 +198,42 @@ class Session:
         """Complete one local click without exposing a held button to the caller."""
         if type(button) is not str or button not in ("left", "right"):
             raise Refused("Unsupported guest pointer button.")
+        self._button_gesture(button, None, guard)
 
+    def drag_pointer(self, dx, dy, *, guard):
+        """Complete a single local left-button drag after the operator lets go."""
+        # With four-byte IntelliMouse packets a slow guest received only
+        # four packets per burst. Reserve one each for press and release.
+        self._button_gesture("left", _relative_events(dx, dy, 2 * 127), guard)
+
+    def _button_gesture(self, button, motion, guard):
         def send(down):
             self.monitor.execute("input-send-event", {"events": [_button_event(button, down)]})
 
         try:
-            self._check_input("guest-click", guard)
+            self._check_input("guest-click" if motion is None else "guest-drag", guard)
             send(True)
         except CommandError as exc:
-            raise Refused("QEMU declined the pointer click.") from exc
-        # PS/2 sees the final button state at each QEMU input sync. Release
-        # immediately in its own sync, even if focus or the frame expires.
-        # Never leave a session interactive after an unconfirmed release.
+            raise Refused("QEMU declined the pointer press.") from exc
+        # PS/2 sees only the final button state at each input sync. Never
+        # wait for another frame or ask the planner while the button is down.
+        synchronized = True
         try:
-            send(False)
+            if motion is not None:
+                self.monitor.execute("input-send-event", {"events": motion})
         except CommandError as exc:
-            raise MonitorError("QEMU declined the pointer release.") from exc
+            raise Refused("QEMU declined the drag movement.") from exc
+        except MonitorError:
+            # A lost reply means we must tear down this guest. Further
+            # writes on an unsynchronized monitor could target stale state.
+            synchronized = False
+            raise
+        finally:
+            if synchronized:
+                try:
+                    send(False)
+                except CommandError as exc:
+                    raise MonitorError("QEMU declined the pointer release.") from exc
 
     def scroll_pointer(self, direction, *, guard):
         """Send exactly one vertical wheel notch to a wheel-aware guest."""
