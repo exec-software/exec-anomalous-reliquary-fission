@@ -145,6 +145,10 @@ if [[ ${FISSION_TEST_SNAPSHOT:-0} == 1 ]]; then
     python3 -I -B "$root/tests/snapshot_smoke.py" "$launcher" "$work"
 fi
 
+if [[ ${FISSION_TEST_ARCHIVE:-0} == 1 ]]; then
+    python3 -I -B "$root/tests/archive_smoke.py" "$launcher" "$work"
+fi
+
 if [[ ${FISSION_TEST_STORAGE:-0} == 1 ]]; then
     command -v zenity >/dev/null || { echo 'Missing zenity' >&2; exit 1; }
     python3 -I -B "$root/tests/storage_smoke.py" "$launcher" "$work"

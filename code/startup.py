@@ -10,6 +10,7 @@ import subprocess
 from typing import NamedTuple
 
 from admission import build_admission
+from archives import ArchiveSelection
 from bundle import folder_path
 from machine import Snapshot
 from provider import Refused
@@ -73,8 +74,9 @@ class Choice(NamedTuple):
 def parse_setup(reply):
     if reply == b"cancel\n":
         return None
-    match = re.fullmatch(rb"(start|choose|cdrom|snapshot|check|restore|save|reset|usage) ([1-9][0-9]{1,3}) "
-                         rb"([1-4]) (kvm|tcg) ([01]) ([01]) (temporary|create|saved|snapshot) (1|2|4|8|16|32)( remember)?\n",
+    match = re.fullmatch(rb"(start|choose|cdrom|snapshot|archive|check|restore|save|reset|usage) ([1-9][0-9]{1,3}) "
+                         rb"([1-4]) (kvm|tcg) ([01]) ([01]) (temporary|create|saved|snapshot|archive) "
+                         rb"(1|2|4|8|16|32)( remember)?\n",
                          reply)
     if (not match or not 64 <= int(match[2]) <= 4096
             or (match[9] and match[7] != b"create")):
@@ -83,34 +85,43 @@ def parse_setup(reply):
     return Choice(action, memory, cores, engine, console == "1", dark == "1", storage, capacity, bool(match[9]))
 
 
-def _settings(image, media, plan, kvm, assistant, previous, *, cdrom=None, notice=""):
-    size = media.size
+def _amount(size):
     if size >= 1024 ** 3:
-        amount = f"{size / 1024 ** 3:.1f} GiB"
-    elif size >= 1024 ** 2:
-        amount = f"{size / 1024 ** 2:.1f} MiB"
-    else:
-        amount = f"{size / 1024:.1f} KiB"
+        return f"{size / 1024 ** 3:.1f} GiB"
+    if size >= 1024 ** 2:
+        return f"{size / 1024 ** 2:.1f} MiB"
+    return f"{size / 1024:.1f} KiB"
+
+
+def _settings(image, media, plan, kvm, assistant, previous, *, cdrom=None, notice=""):
     label = Path(image)
     snapshot = isinstance(media, Snapshot)
-    storage = "snapshot" if snapshot else "saved" if getattr(media, "persistent", False) else "temporary"
-    digest = media.digest if snapshot else ""
+    archive = isinstance(media, ArchiveSelection)
+    if snapshot or archive:
+        storage = "archive" if archive else "snapshot"
+        digest = media.digest
+    else:
+        storage = "saved" if getattr(media, "persistent", False) else "temporary"
+        digest = ""
     if ((storage == "saved" and label.name == "machine.fission" and label.parent.suffix == ".fission")
             or (snapshot and label.name == "snapshot.fission" and label.parent.suffix == ".fission-snapshot")):
         label = label.parent
     # A dismissed picker retains the edits returned by the previous
     # window. Its original "saved" notice may no longer describe them.
-    if storage == "saved" and previous and notice != "Snapshot saved." and not notice.startswith("Folder limit"):
+    if (storage == "saved" and previous and notice not in ("Snapshot saved.", "Archive saved and verified.")
+            and not notice.startswith("Folder limit")):
         baseline = (str(plan["memory_mib"]), str(plan["cpus"]), plan["accelerator"])
         if (previous.memory, previous.cores, previous.engine) != baseline:
             notice = "Changes apply once unless you save defaults."
     fields = (plan["profile"], previous.memory if previous else plan["memory_mib"],
               previous.cores if previous else plan["cpus"], previous.engine if previous else plan["accelerator"],
-              image_label(label), amount, int(kvm), int(assistant),
+              image_label(label), _amount(media.size), int(kvm), int(assistant),
               int(previous.console if previous else True), int(previous.dark if previous else False),
               previous.storage if previous else storage, previous.capacity if previous else "8",
               image_label(cdrom) if cdrom is not None else "-", notice or "-",
               digest[:32] or "-", digest[32:] or "-", int(bool(previous and previous.remember)))
+    if archive:
+        fields += (_amount(media.archive_bytes),)
     return storage, fields
 
 
@@ -145,8 +156,9 @@ def review_machine(command, scratch, image, media, plan, kvm, assistant, previou
     choice = parse_setup(_display(command, scratch, fields))
     actions = {
         "temporary": {"choose", "start"},
-        "saved": {"choose", "start", "snapshot", "save", "reset", "usage"},
-        "snapshot": {"choose", "check", "restore", "usage"},
+        "saved": {"choose", "start", "snapshot", "archive", "save", "reset", "usage"},
+        "snapshot": {"choose", "check", "restore", "archive", "usage"},
+        "archive": {"choose", "check", "restore"},
     }[storage]
     if storage == "saved" and media.kind == "raw":
         actions.add("cdrom")

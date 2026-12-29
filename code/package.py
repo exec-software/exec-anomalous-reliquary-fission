@@ -165,7 +165,13 @@ def check(prefix, work):
     usage = offline("storage", ".")
     if (usage["machines"], usage["snapshots"], usage["remaining_bytes"]) != (2, 1, 1024 ** 3 - 1536):
         raise RuntimeError("The packaged storage check did not account for the recovered disks.")
+    saved = offline("archive", "Test.fission", "Test.fission-archive")
+    if saved["sha256"] != digest or offline("check-archive", "Test.fission-archive")["sha256"] != digest:
+        raise RuntimeError("The packaged archive failed to verify.")
     setup = work / "setup"
+    setup.write_text(f"anomalous|256|1|tcg|Test.fission-archive|0.5 KiB|0|0|1|0|archive|8|-|-|"
+                     f"{digest[:32]}|{digest[32:]}|0|{saved['archive_bytes'] / 1024:.1f} KiB", encoding="ascii")
+    run("desk.native", runtime / "linux-nested.so", declaration, setup, "--setup-once")
     for name, details in (("test.img", "temporary|8|-|-|-|-"),
                           ("Copy.fission-snapshot", f"snapshot|8|-|-|{digest[:32]}|{digest[32:]}"),
                           ("Recovered.fission", "saved|8|-|Machine restored.|-|-")):

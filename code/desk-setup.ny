@@ -33,6 +33,7 @@ struct settings
   digest_top: text
   digest_bottom: text
   remember: bool
+  packed_size: text
 end struct
 
 fn toggle(c: canvas, x: i32, y: i32, name: text, value: text, action: text, on: bool)
@@ -47,8 +48,14 @@ end fn
 
 # Recovery returns the operator to a separate setup review with the
 # new machine still powered off.
-fn draw_snapshot(output: i64, p: settings, edge: i32, c: canvas) -> text
-  button(c, 43, 131, "usage", "Folder usage", "U", false)
+fn draw_recovery(output: i64, p: settings, edge: i32, c: canvas) -> text
+  let archive = p.storage == "archive"
+  if archive then
+    label(c, 43, 154, "PORTABLE ARCHIVE", text_ambient, role_ink)
+  else
+    button(c, 43, 131, "usage", "Folder usage", "U", false)
+    button(c, 265, 131, "archive", "Archive", "E", false)
+  end if
   c.page = corner_marks(c.page, depth_surface, role_line, 43, 228, 173, 258, 10)
   for level in [0, 1, 2]
     let offset = (level as i32) * 17
@@ -61,15 +68,23 @@ fn draw_snapshot(output: i64, p: settings, edge: i32, c: canvas) -> text
     stroke(c, left, top + 124, left + 77, top + 124, ink)
     stroke(c, left + 77, top + 124, left + 77, top, ink)
   end for
-  c.page = ring(c.page, depth_surface, role_accent, 147, 340, 22, false)
-  stroke(c, 147, 319, 147, 340, role_accent)
-  stroke(c, 147, 340, 157, 353, role_accent)
+  if archive then
+    stroke(c, 147, 305, 147, 354, role_accent)
+    stroke(c, 131, 331, 147, 354, role_accent)
+    stroke(c, 163, 331, 147, 354, role_accent)
+    stroke(c, 128, 372, 166, 372, role_accent)
+  else
+    c.page = ring(c.page, depth_surface, role_accent, 147, 340, 22, false)
+    stroke(c, 147, 319, 147, 340, role_accent)
+    stroke(c, 147, 340, 157, 353, role_accent)
+  end if
   label(c, 247, 257, if p.profile == "lambda" then "QCOW2 disk" else "Raw disk" end if, text_reading, role_display)
-  label(c, 247, 328, p.size + "   /   x86-64", text_label, role_ink)
-  label(c, 247, 392, "Read-only snapshot", text_label, role_ink)
+  label(c, 247, 328, p.size + if archive then " capacity" else "   /   x86-64" end if, text_label, role_ink)
+  label(c, 247, 392, if archive then p.packed_size + " compressed" else "Read-only snapshot" end if, text_label, role_ink)
   label(c, 43, 532, p.file, text_label, role_display)
   stroke(c, 43, 600, edge - 43, 600, role_line)
-  label(c, 43, 641, "Restore verifies the copy before saving it.", text_label, role_ink)
+  label(c, 43, 641, if archive then "Restore checks both the archive and disk."
+        else "Restore verifies the copy before saving it." end if, text_label, role_ink)
   label(c, 43, 695, if p.notice == "-" then "Use Check disk to verify without restoring." else p.notice end if,
         text_label, if p.notice == "-" then role_ink else role_accent end if)
   button(c, 43, 779, "choose", "Change file", "O", false)
@@ -78,11 +93,17 @@ fn draw_snapshot(output: i64, p: settings, edge: i32, c: canvas) -> text
   let x = edge + 43
   label(c, x, 154, "RECOVERY", text_ambient, role_ink)
   label(c, x, 222, "Restore a copy", text_reading, role_display)
-  label(c, x, 330, "Choose a name for the new machine.", text_label, role_ink)
-  label(c, x, 390, "Your original machine and this snapshot", text_label, role_ink)
-  label(c, x, 438, "will stay unchanged.", text_label, role_ink)
+  if archive then
+    label(c, x, 330, "Choose a private Linux folder for the", text_label, role_ink)
+    label(c, x, 378, "new machine. The archive stays intact.", text_label, role_ink)
+    label(c, x, 450, "Only restore archives you trust.", text_label, role_accent)
+  else
+    label(c, x, 330, "Choose a name for the new machine.", text_label, role_ink)
+    label(c, x, 390, "Your original machine and this snapshot", text_label, role_ink)
+    label(c, x, 438, "will stay unchanged.", text_label, role_ink)
+  end if
   stroke(c, x, 514, 957, 514, role_line)
-  label(c, x, 558, "RECORDED SHA-256", text_ambient, role_ink)
+  label(c, x, 558, "RECORDED DISK SHA-256", text_ambient, role_ink)
   label(c, x, 615, p.digest_top, text_label, role_display)
   label(c, x, 657, p.digest_bottom, text_label, role_display)
   button(c, x, 779, "restore", "Restore", "R", true)
@@ -94,12 +115,13 @@ end fn
 
 fn draw_setup(output: i64, p: settings, edge: i32, hover: text) -> text
   let c = desk_frame(edge, p.dark, hover)
-  if p.storage == "snapshot" then return draw_snapshot(output, p, edge, c) end if
+  if p.storage == "snapshot" or p.storage == "archive" then return draw_recovery(output, p, edge, c) end if
   let saved = p.storage == "saved"
   let creating = p.storage == "create"
   if saved then
-    button(c, 43, 131, "usage", "Folder usage", "U", false)
-    button(c, 265, 131, "snapshot", "Snapshot", "B", false)
+    sized_button(c, 43, 131, 120, "usage", "Usage", "U", false)
+    sized_button(c, 178, 131, 120, "archive", "Archive", "E", false)
+    sized_button(c, 313, 131, 144, "snapshot", "Snapshot", "B", false)
   else
     label(c, 43, 154, "BOOT IMAGE", text_ambient, role_ink)
   end if
@@ -175,9 +197,17 @@ end fn
 
 fn target_at(p: settings, edge: i32, x: i32, y: i32) -> text
   if x >= 842 and x <= 966 and y >= 16 and y <= 84 then return "theme" end if
-  if (p.storage == "saved" or p.storage == "snapshot") and x >= 43 and x <= 235 and
-     y >= 131 and y <= 207 then return "usage" end if
-  if p.storage == "saved" and x >= 265 and x <= 457 and y >= 131 and y <= 207 then return "snapshot" end if
+  let recovery = p.storage == "snapshot" or p.storage == "archive"
+  if y >= 131 and y <= 207 then
+    if p.storage == "saved" then
+      if x >= 43 and x <= 163 then return "usage" end if
+      if x >= 178 and x <= 298 then return "archive" end if
+      if x >= 313 and x <= 457 then return "snapshot" end if
+    else if p.storage == "snapshot" then
+      if x >= 43 and x <= 235 then return "usage" end if
+      if x >= 265 and x <= 457 then return "archive" end if
+    end if
+  end if
   let pos = x - edge - 43
   if y >= 207 and y <= 283 then
     if p.storage == "saved" then
@@ -190,16 +220,16 @@ fn target_at(p: settings, edge: i32, x: i32, y: i32) -> text
   if y >= 779 and y <= 855 then
     if x >= 43 and x <= 235 then return "choose" end if
     if x >= 265 and x <= 457 then
-      if p.storage == "snapshot" then return "check" end if
+      if recovery then return "check" end if
       if p.storage != "saved" then return "storage" end if
       if p.profile == "anomalous" then return "cdrom" end if
     end if
     if pos >= 0 and pos <= 192 then
-      return if p.storage == "snapshot" then "restore" else "start" end if
+      return if recovery then "restore" else "start" end if
     end if
     if pos >= 222 and pos <= 414 then return "cancel" end if
   end if
-  if p.storage == "snapshot" then return "" end if
+  if recovery then return "" end if
   if p.storage == "create" and p.profile == "iso" and y >= 679 and y <= 744 then
     if x >= 353 and x <= 399 and p.capacity > 1 then return "smaller" end if
     if x >= 410 and x <= 456 and p.capacity < 32 then return "larger" end if
@@ -223,8 +253,11 @@ fn key_action(key: i64, storage: text) -> text
   if key == 27 then return "cancel" end if
   if key == 111 then return "choose" end if
   if key == 116 then return "theme" end if
-  if key == 117 and (storage == "saved" or storage == "snapshot") then return "usage" end if
-  if storage == "snapshot" then
+  if storage == "saved" or storage == "snapshot" then
+    if key == 117 then return "usage" end if
+    if key == 101 then return "archive" end if
+  end if
+  if storage == "snapshot" or storage == "archive" then
     if key == 114 then return "restore" end if
     if key == 99 then return "check" end if
     return ""
@@ -266,7 +299,8 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
   if read.is_error() then return read.unwrap_error() end if
   let parts = split(read.unwrap(), "|")
   let reviewing = vec_length(parts) == 24
-  if vec_length(parts) != 17 and not reviewing then return "Invalid machine settings." end if
+  let archive = vec_length(parts) == 18
+  if vec_length(parts) != 17 and not reviewing and not archive then return "Invalid machine settings." end if
   let folder = folder_values(parts)
   let p = settings {
     profile: vec_get(parts, 0).unwrap(), memory: Convert.try_to_i64(vec_get(parts, 1).unwrap()).unwrap_or(0),
@@ -277,8 +311,10 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
     storage: vec_get(parts, 10).unwrap(), capacity: Convert.try_to_i64(vec_get(parts, 11).unwrap()).unwrap_or(0),
     cdrom: vec_get(parts, 12).unwrap(), notice: vec_get(parts, 13).unwrap(),
     digest_top: vec_get(parts, 14).unwrap(), digest_bottom: vec_get(parts, 15).unwrap(),
-    remember: vec_get(parts, 16).unwrap() == "1"
+    remember: vec_get(parts, 16).unwrap() == "1",
+    packed_size: if archive then vec_get(parts, 17).unwrap() else "" end if
   }
+  if (p.storage == "archive") != archive then return "Invalid archive settings." end if
   if reviewing and ((p.storage != "saved" and p.storage != "snapshot") or not valid_folder(folder)) then
     return "Invalid folder usage."
   end if
@@ -348,7 +384,7 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
       continue
     end if
     if action == "start" or action == "choose" or action == "snapshot" or action == "restore" or action == "check" or
-       action == "save" or action == "reset" or action == "usage" or
+       action == "save" or action == "reset" or action == "usage" or action == "archive" or
        (action == "cdrom" and p.storage == "saved" and p.profile == "anomalous") then
       let engine = if p.kvm then "kvm" else "tcg" end if
       let window = if p.console then "1" else "0" end if

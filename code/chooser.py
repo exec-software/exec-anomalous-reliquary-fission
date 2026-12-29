@@ -38,8 +38,8 @@ def choose_image() -> str | None:
     """Return one local filename for setup, or None if the operator cancels."""
     output = _dialog(
         "--file-selection", "--title=Fission — Choose an image for setup",
-        "--file-filter=Images, machines and snapshots | *.img *.iso *.raw *.qcow2 *.IMG *.ISO *.RAW *.QCOW2 "
-        "machine.fission snapshot.fission",
+        "--file-filter=Images, machines, snapshots and archives | *.img *.iso *.raw *.qcow2 *.IMG *.ISO *.RAW *.QCOW2 "
+        "machine.fission snapshot.fission *.fission-archive *.FISSION-ARCHIVE",
         "--file-filter=All Files | *",
     )
     return _path(output)
@@ -56,19 +56,44 @@ def choose_machine() -> str | None:
 
 
 def choose_copy(source, *, restoring: bool) -> str | None:
-    """Suggest a sibling of the source bundle, even when opened through its marker."""
+    """Recover removable archives under Home by default. Keep local copies beside their source."""
     path = Path(source).absolute()
     suffix = ".fission" if restoring else ".fission-snapshot"
     marker = "snapshot.fission" if restoring else "machine.fission"
     if path.name == marker and path.parent.suffix == (".fission-snapshot" if restoring else ".fission"):
         path = path.parent
     title = "Restore a new machine" if restoring else "Save a snapshot"
-    default = path.with_name(path.stem + (" recovered" if restoring else " backup") + suffix)
+    folder = Path.home() if restoring and path.suffix.lower() == ".fission-archive" else path.parent
+    default = folder / (path.stem + (" recovered" if restoring else " backup") + suffix)
     output = _dialog("--file-selection", "--save", "--title=Fission — " + title, "--filename=" + str(default))
     selected = _path(output)
     if selected is None or selected.endswith(suffix):
         return selected
     return selected + suffix
+
+
+def choose_archive(source) -> str | None:
+    path = Path(source).absolute()
+    if ((path.name == "machine.fission" and path.parent.suffix == ".fission") or
+            (path.name == "snapshot.fission" and path.parent.suffix == ".fission-snapshot")):
+        path = path.parent
+    suffix = ".fission-archive"
+    selected = _path(_dialog("--file-selection", "--save", "--title=Fission — Save a portable archive",
+                             "--filename=" + str(path.with_suffix(suffix))))
+    if selected is None or selected.lower().endswith(suffix):
+        return selected
+    return selected + suffix
+
+
+def confirm_shared_archive(destination) -> bool:
+    """Ask separately for each readable destination, before writing any disk data."""
+    name = "".join(c if c.isprintable() else "\uFFFD" for c in os.fsdecode(destination))
+    reply = _dialog("--question", "--title=Fission — Shared storage", "--default-cancel", "--no-markup",
+                    "--ok-label=Save unencrypted copy", "--cancel-label=Cancel",
+                    "--text=Save an unencrypted copy of the entire disk?\n\n" + name +
+                    "\n\nThis drive cannot keep the file private. Other users may be able to read it. "
+                    "Continue only if you trust this drive.")
+    return reply == b""
 
 
 @contextmanager

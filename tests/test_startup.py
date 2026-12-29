@@ -19,6 +19,7 @@ loader = importlib.machinery.SourceFileLoader("launcher", str(ROOT / "fission"))
 host = importlib.util.module_from_spec(importlib.util.spec_from_loader("launcher", loader))
 loader.exec_module(host)
 
+from archives import ArchiveSelection, create_archive
 from machine import Snapshot, create_machine, create_snapshot, open_machine, open_snapshot
 from media import open_media
 from provider import Refused
@@ -80,7 +81,7 @@ class SettingsTests(unittest.TestCase):
     def test_remember_requires_new_machine_and_exact_resource_bounds(self):
         self.assertTrue(parse_setup(b"start 320 3 tcg 1 0 create 8 remember\n").remember)
         self.assertEqual(parse_setup(b"save 365 1 tcg 0 1 saved 8\n").memory, "365")
-        for mode in (b"saved", b"temporary", b"snapshot"):
+        for mode in (b"saved", b"temporary", b"snapshot", b"archive"):
             with self.assertRaises(Refused):
                 parse_setup(b"start 256 1 tcg 1 0 " + mode + b" 8 remember\n")
         for size in (b"63", b"4097", b"0128", b"+128", b"99999"):
@@ -144,6 +145,8 @@ class SettingsTests(unittest.TestCase):
                 (snapshot, "snapshot", "cdrom"), (snapshot, "snapshot", "snapshot"),
                 (saved, "saved", "restore"), (saved, "saved", "check"), (saved, "saved", "cdrom"),
                 (plain, "create", "snapshot"), (plain, "temporary", "check"),
+                (plain, "temporary", "archive"), (plain, "create", "archive"),
+                (saved, "archive", "restore"), (snapshot, "archive", "check"),
                 (snapshot, "snapshot", "save"), (snapshot, "snapshot", "reset"),
                 (plain, "create", "reset"), (plain, "temporary", "save"),
             ):
@@ -370,6 +373,74 @@ class SelectionTests(unittest.TestCase):
             create_snapshot(backup, disk)
         self.args.image = backup / "snapshot.fission"
         return backup
+
+    def make_archive(self):
+        snapshot = self.make_snapshot()
+        self.args.image = self.base / "Before.FISSION-ARCHIVE"
+        return create_archive(snapshot, self.args.image)
+
+    def test_archive_review_only_accepts_offline_actions_and_never_exposes_a_path(self):
+        info = self.make_archive()
+        with self.assertRaisesRegex(Refused, "Restore"):
+            host.selected_media(self.args.image)
+        with host.selected_media(self.args.image, setup=True) as media, patch("startup._display") as show:
+            for action in ("start", "cdrom", "usage", "save", "reset", "snapshot", "archive", "allow-shared"):
+                show.return_value = f"{action} 256 1 tcg 1 0 archive 8\n".encode()
+                with self.subTest(action=action), self.assertRaises(Refused):
+                    review_machine([], self.base, self.args.image, media, self.planner.return_value, False, True)
+            for action in ("choose", "check", "restore"):
+                show.return_value = f"{action} 256 1 tcg 1 0 archive 8\n".encode()
+                selected = review_machine([], self.base, self.args.image, media, self.planner.return_value, False, True)
+                self.assertEqual(selected.action, action)
+            fields = show.call_args.args[2]
+            self.assertEqual(len(fields), 18)
+            self.assertEqual((fields[4], fields[5], fields[10]), (self.args.image.name, "0.5 KiB", "archive"))
+            self.assertNotIn(str(self.base), str(fields))
+            self.assertEqual("".join(fields[14:16]), info.digest)
+            self.assertEqual(fields[17], f"{info.archive_bytes / 1024:.1f} KiB")
+
+    def test_archive_recovery_requires_a_new_start_decision_even_without_qemu(self):
+        self.make_archive()
+        copy = self.base / "Recovered.fission"
+        review = Choice("restore", "256", "1", "tcg", True, True, "archive")
+        selected = []
+
+        def respond(commands, scratch, path, media, plan, kvm, assistant, previous, **options):
+            if isinstance(media, ArchiveSelection):
+                selected.append(media)
+                return review
+            self.assertTrue(selected[0].owner.closed)
+            self.assertEqual((previous.dark, previous.storage, path), (True, "saved", copy))
+            with self.assertRaisesRegex(ValueError, "in use"), open_machine(copy):
+                self.fail("Restored disk was unlocked")
+            return None
+
+        with patch("startup.review_machine", side_effect=respond), patch("chooser.choose_copy", return_value=copy), \
+                patch("chooser.disk_progress"):
+            host.open_graphical(self.args, None, self.base, None, Mock())
+        self.run_desk.assert_not_called()
+        self.assertEqual((copy / "disk.img").read_bytes(), self.disk.read_bytes())
+
+    def test_changed_archive_cannot_be_restored_after_a_successful_check(self):
+        self.make_archive()
+        target = self.base / "Other.fission"
+
+        def damage(path, *, restoring):
+            self.assertTrue(restoring)
+            with path.open("ab") as output:
+                output.write(b"changed")
+            return target
+
+        check = Choice("check", "256", "1", "tcg", True, False, "archive")
+        with patch("startup.review_machine", side_effect=[check, check._replace(action="restore"), None]) as review, \
+                patch("chooser.choose_copy", side_effect=damage), patch("chooser.disk_progress"), \
+                patch("chooser.show_error") as error:
+            self.launch()
+        self.assertIn("matched", review.call_args_list[1].kwargs["notice"])
+        self.assertNotIn("notice", review.call_args_list[2].kwargs)
+        self.assertIn("changed", error.call_args.args[0])
+        self.assertFalse(target.exists())
+        self.run_desk.assert_not_called()
 
     def test_restore_holds_the_new_machine_for_a_fresh_preboot_review(self):
         backup = self.make_snapshot()

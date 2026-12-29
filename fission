@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT / "code"))
 # A staged prefix has an explicit runtime and contains no source project.
 RUNTIME = None if (ROOT / "nil.project.nildata").is_file() else ROOT / "runtime"
 
+from archives import ArchiveSelection, export_archive, open_archive, restore_archive, verify_archive
 from machine import (Snapshot, capacity_bytes, create_machine, create_snapshot, open_machine,
                      open_snapshot, restore_snapshot, verify_snapshot)
 from media import MediaChanged, check_source, open_media
@@ -126,7 +127,7 @@ def parse_args():
             part.set_defaults(image=None, assistant=None, requests=False, record=None)
         if name == "open":
             recording_option(part)
-            part.add_argument("image", nargs="?", help="optional local image, machine or snapshot")
+            part.add_argument("image", nargs="?", help="optional local image, machine, snapshot or archive")
             part.add_argument("--assistant", type=Path, metavar="MODEL.gguf", help="enable offline suggestions")
             part.set_defaults(requests=False)
     usage = commands.add_parser("storage", help="inspect or limit the virtual disk capacity in one folder")
@@ -157,7 +158,7 @@ def parse_args():
     for command in (verify, recover):
         command.add_argument("archive", type=Path, help="NAME.fission-archive file")
     recover.add_argument("destination", type=Path, help="new NAME.fission directory on a Linux filesystem")
-    setup = commands.add_parser("open", help="review a local image, saved machine or disk snapshot")
+    setup = commands.add_parser("open", help="review a local image, saved machine, disk snapshot or archive")
     setup.add_argument("image", nargs="?", help="skip the file picker with a local image")
     setup.add_argument("--assistant", type=Path, metavar="MODEL.gguf",
                        help="enable offline suggestions in the guest controls")
@@ -266,6 +267,10 @@ def interactive(session, act, emit):
 
 def selected_media(path, *, setup=False):
     target = Path(path)
+    if target.suffix.lower() == ".fission-archive":
+        if not setup:
+            raise Refused("Restore this disk archive to a new machine before booting it.")
+        return open_archive(path)
     if target.suffix == ".fission-snapshot" or (
             target.name == "snapshot.fission" and target.parent.suffix == ".fission-snapshot"):
         if not setup:
@@ -291,7 +296,8 @@ def installer(stack, media, path):
 
 
 def open_graphical(args, sdk, scratch, executable, emit, *, registration=None):
-    from chooser import choose_copy, choose_image, choose_installer, choose_machine, disk_progress, show_error
+    from chooser import (choose_archive, choose_copy, choose_image, choose_installer, choose_machine,
+                         confirm_shared_archive, disk_progress, show_error)
     from desk import run_desk
     from startup import desktop_commands, review_folder, review_machine
 
@@ -364,21 +370,40 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None):
                     choice = choice._replace(memory=str(suggested["memory_mib"]), cores=str(suggested["cpus"]),
                                              engine=suggested["accelerator"])
                     continue
-                if choice.action in ("snapshot", "check", "restore"):
+                if choice.action in ("snapshot", "archive", "check", "restore"):
                     notice = ""
                     try:
+                        if choice.action == "archive":
+                            destination = choose_archive(image)
+                            if destination is not None:
+                                result = export_archive(media, destination, confirm_shared=confirm_shared_archive,
+                                                        progress=disk_progress, recheck=recheck if registration else None)
+                                if result is not None:
+                                    notice = "Archive saved and verified."
+                            continue
+                        archive = isinstance(media, ArchiveSelection)
                         if choice.action == "check":
-                            with disk_progress("Checking the snapshot against its recorded SHA-256…"):
-                                verify_snapshot(media)
-                            notice = "Snapshot checksum matched."
+                            if registration:
+                                recheck()
+                            if archive:
+                                with disk_progress("Checking the archive and the disk inside it…"):
+                                    verify_archive(media)
+                                notice = "Archive and disk checksums matched."
+                            else:
+                                with disk_progress("Checking the snapshot against its recorded SHA-256…"):
+                                    verify_snapshot(media)
+                                notice = "Snapshot checksum matched."
                             continue
                         restoring = choice.action == "restore"
                         destination = choose_copy(image, restoring=restoring)
                         if destination is None:
                             continue
+                        if registration:
+                            recheck()
                         if restoring:
+                            recover = restore_archive if archive else restore_snapshot
                             with disk_progress("Copying and checking the recovered machine…"):
-                                restored = disks.enter_context(restore_snapshot(destination, media))
+                                restored = disks.enter_context(recover(destination, media))
                             selected.close()
                             # Keep the new disk pinned. Require another setup
                             # decision before any provider or assistant starts.
@@ -402,7 +427,7 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None):
                             cdrom = installer(optical, media, cd_path)
                     continue
 
-                if choice.action != "start" or isinstance(media, Snapshot):
+                if choice.action != "start" or isinstance(media, (Snapshot, ArchiveSelection)):
                     raise Refused("Choose a machine before starting a guest.")
                 if not executable:
                     raise Refused("Install qemu-system-x86_64 to run a guest.")
