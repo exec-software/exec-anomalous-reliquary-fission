@@ -42,6 +42,9 @@
 - The CLI and Ny setup window capture offline disk snapshots, check
   SHA-256 and restore into a new machine. Verified raw and qcow2 rollback
   inside independent TCG guests and restored an Anomalous disk graphically.
+- [Portable archives](adr/0031-portable-archives.md) carry an offline
+  disk in one compressed file on removable storage. Recovery verifies
+  a new private machine under the existing folder limit.
 - Dimension's Studio palette lists the profile, layout and both guest
   cards. Its native and interpreted tests place the two cards together
   in a compatible tile and reject stale and partial placements.
