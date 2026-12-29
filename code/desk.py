@@ -31,7 +31,8 @@ INPUT_FRAME_MS = 1_000
 DRAG_LIMIT_MS = 15_000
 STREAMING = ("live", "pull")
 POINTER_VIEWS = ("trackpad", "drag", *STREAMING)
-INPUT_VIEWS = ("keys", "typing", *POINTER_VIEWS)
+TYPING_VIEWS = ("typing", "physical")
+INPUT_VIEWS = ("keys", *TYPING_VIEWS, *POINTER_VIEWS)
 AUTOMATIC = ("watch", *INPUT_VIEWS)
 PROPOSALS = ("status", "pause", "resume", "shutdown")
 _DELTA = rb"(0|-?[1-9][0-9]{0,2}) (0|-?[1-9][0-9]{0,2})"
@@ -137,7 +138,7 @@ class Desk:
         # Reinstalling the same build must never reconnect a previous session.
         # Leave any operator power confirmation intact.
         self.withdrawn = True
-        if self.view == "typing":
+        if self.view in TYPING_VIEWS:
             self.stop_typing(failed=True)
         elif self.view in POINTER_VIEWS:
             self.change_input_controls()
@@ -423,8 +424,11 @@ class Desk:
     def type_press(self, button):
         # The display emits one numbered keydown, never a text buffer.
         # Losing a character must also block a trailing Enter in that batch.
-        match = re.fullmatch(rb"press ([1-9][0-9]{0,17}) ([1-9][0-9]{0,17}) ([1-9][0-9]{0,9}) ([01])", button)
-        if not match or self.input_frame is None:
+        mode = self.view
+        verb, _, args = button.partition(b" ")
+        expected = b"position" if mode == "physical" else b"press"
+        match = re.fullmatch(rb"([1-9][0-9]{0,17}) ([1-9][0-9]{0,17}) ([1-9][0-9]{0,9}) ([01])", args)
+        if verb != expected or not match or self.input_frame is None:
             self.stop_typing(failed=True)
             return
         revision, number, deadline = self.input_frame
@@ -436,7 +440,7 @@ class Desk:
         owner = self.image_owner
 
         def current(before):
-            return (before == "running" and self.view == "typing" and self.revision == revision
+            return (before == "running" and self.view == mode and self.revision == revision
                     and self.image_owner == owner and self.watch_current()
                     and self.preview.is_file() and now_ms() < min(deadline, self.watch_until))
 
@@ -444,7 +448,8 @@ class Desk:
             self.stop_typing(failed=True)
             return
         try:
-            self.guest.type_key(int(match[3]), match[4] == b"1", guard=current)
+            send = self.guest.type_position if mode == "physical" else self.guest.type_key
+            send(int(match[3]), match[4] == b"1", guard=current)
         except MonitorError:
             raise
         except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
@@ -607,9 +612,21 @@ class Desk:
                 # The window has already selected Live drag. If its frame
                 # expired in transit, retire both sides of that selection.
                 self.finish_drag("Drag not confirmed")
-            elif self.view == "typing" and button in (b"done", b"missed"):
+            elif self.view in TYPING_VIEWS and button.startswith(b"physical"):
+                # The same integer can mean different keys in the two modes.
+                # A stale switch must not let the rest of a word through.
+                if (self.view != "typing" or self.input_frame is None
+                        or button != f"physical {self.input_frame[1]}".encode()
+                        or now_ms() >= self.input_frame[2]):
+                    self.stop_typing(failed=True)
+                else:
+                    self.change_input_controls()
+                    self.view = "physical"
+                    self.input_after = self.captures
+                    self.input_notice = "-"
+            elif self.view in TYPING_VIEWS and button in (b"done", b"missed"):
                 self.stop_typing(failed=button == b"missed")
-            elif self.view == "typing" and button.startswith(b"press"):
+            elif self.view in TYPING_VIEWS and button.startswith((b"press", b"position")):
                 self.type_press(button)
             elif self.view == "pull" and button == b"release" and self.drag_handle is not None:
                 self.finish_drag("Sent drag")
@@ -654,7 +671,7 @@ class Desk:
         if not line and self.view == "pull":
             self.screen_input(b"done")
             return
-        if not line and self.view == "typing":
+        if not line and self.view in TYPING_VIEWS:
             self.stop_typing(failed=True)
             return
         revision, _, button = line.partition(b" ")
@@ -899,7 +916,7 @@ def _control_loop(desk, display, path, plan):
                 desk.input(line)
             # A burst can keep this descriptor readable for several frames.
             # Process exits in the batch before servicing a due capture.
-            if desk.view == "typing" or desk.view in STREAMING:
+            if desk.view in TYPING_VIEWS or desk.view in STREAMING:
                 desk.poll_watch()
             continue
         if caller and caller.fd in ready:

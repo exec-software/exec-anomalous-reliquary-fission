@@ -151,6 +151,12 @@
   the Memory card moved from y=264 to 238, 188 and 213 during a single
   hold. It stayed at 213 after release and a 90-pixel cursor move.
 
+- [Physical keys](adr/0029-physical-keys.md) lets a guest apply its
+  own layout to keyboard positions. Standard typing remains available
+  on earlier focus-aware displays. [NIL Display #14](https://github.com/exec-software/exec-nilf-display/pull/14)
+  exposes keyboard positions alongside host symbols. Tested German and
+  French host layouts against a US BIOS and ran `help` in Anomalous.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
@@ -160,6 +166,6 @@
 2. **Install into the direct Lambda guest.** Add verified Fission
    registration to the installed host, which currently accepts Monitor
    and Signal. A general interactive console inside Fission still needs
-   a streaming display path and more keyboard layouts.
+   a streaming display path, AltGr support and composed text input.
 3. **Ship on Anomalous.** Replace the Linux development adapter with a native
    provider, sign a Reliquary and verify normal installation and execution.

@@ -246,9 +246,20 @@ fn pointer_view(p: panel) -> bool
   return p.view == "trackpad" or streaming(p) or p.view == "drag"
 end fn
 
-fn automatic(p: panel) -> bool
-  return p.view == "watch" or p.view == "keys" or p.view == "typing" or pointer_view(p)
+fn typing_view(p: panel) -> bool
+  return p.view == "typing" or p.view == "physical"
 end fn
+
+fn automatic(p: panel) -> bool
+  return p.view == "watch" or p.view == "keys" or typing_view(p) or pointer_view(p)
+end fn
+
+struct keyboard
+  available: bool
+  physical: bool
+  selected: text
+  sequence: i64
+end struct
 
 # A stroke is a relative displacement, never a location on the scaled guest.
 # Only the local window sees absolute positions. Live movement spends at
@@ -379,9 +390,9 @@ fn key_row(c: canvas, enabled: bool)
   end for
 end fn
 
-fn show_screen(output: i64, p: panel, dark: bool, hover: text, image: i32, can_type: bool, blocked: bool,
+fn show_screen(output: i64, p: panel, dark: bool, hover: text, image: i32, keys: keyboard, blocked: bool,
                pad: trackpad) -> text
-  let typing = p.view == "typing"
+  let typing = typing_view(p)
   let live = p.view == "live"
   let drop = p.view == "drag"
   let pull = p.view == "pull"
@@ -390,7 +401,8 @@ fn show_screen(output: i64, p: panel, dark: bool, hover: text, image: i32, can_t
   let watching = automatic(p)
   if typing then
     c.page = ring(c.page, depth_surface, role_accent, 428, 50, 7, true)
-    label(c, 446, 37, if p.notice == "pending" then "WAITING FOR FRAME" else "TYPING IN GUEST" end if,
+    let mode = if p.view == "physical" then "PHYSICAL KEYS" else "TYPING IN GUEST" end if
+    label(c, 446, 37, if p.notice == "pending" then "WAITING FOR FRAME" else mode end if,
           text_ambient, role_accent)
   else if pointing then
     c.page = ring(c.page, depth_surface, role_accent, 428, 50, 7, true)
@@ -411,7 +423,7 @@ fn show_screen(output: i64, p: panel, dark: bool, hover: text, image: i32, can_t
     if status != "-" then label(c, 551, 37, status, text_label, role_display) end if
   else
     label(c, 434, 37, "GUEST SCREEN", text_ambient, role_ink)
-    if p.view == "watch" and can_type then label(c, 575, 37, "Auto refresh on", text_label, role_display) end if
+    if p.view == "watch" and keys.available then label(c, 575, 37, "Auto refresh on", text_label, role_display) end if
   end if
   c.page = corner_marks(c.page, depth_surface, if typing or pointing then role_accent else role_line end if, 35, 118, 930, 664, 12)
   if image > 0 then
@@ -429,11 +441,18 @@ fn show_screen(output: i64, p: panel, dark: bool, hover: text, image: i32, can_t
   let caption = if image > 0 then prefix + p.frame_number + "   /   " + p.captured else "No image" end if
   let state = if p.state == "paused" then "Guest paused" else "Guest running" end if
   if typing then
-    label(c, 43, 829, if p.notice == "pending" then "Wait before typing" else "Keyboard connected to guest" end if,
-          text_reading, role_display)
+    let status = if p.view == "physical" then "Sending key positions" else "Keyboard connected" end if
+    label(c, 43, 829, if p.notice == "pending" then "Wait before typing" else status end if, text_reading, role_display)
+    if p.view == "typing" and keys.physical then
+      let ready = image > 0 and p.notice == "-"
+      sized_button(c, 347, 808, 166, if ready then "physical" else "" end if, "Physical keys", "", false)
+    end if
     button(c, 543, 808, "done", "Stop typing", "ESC", true)
     label(c, 43, 945, "Guest " + p.target + "   /   " + caption, text_label, role_ink)
-    label(c, 543, 945, "Esc or switching windows releases the keyboard.", text_label, role_ink)
+    let mut hint = "Esc or switching windows releases the keyboard."
+    if keys.physical then hint = "Choose Physical keys to use the guest layout." end if
+    if p.view == "physical" then hint = "The guest applies its layout. Esc stops typing." end if
+    label(c, 543, 945, hint, text_label, role_ink)
   else if live or drop or pull then
     label(c, 43, 833, if live then "Movement only" else "Left button" end if, text_reading, role_display)
     sized_button(c, 230, 808, 166, "trackpad", if drop then "Cancel drag" else "Switch to trackpad" end if, "", false)
@@ -462,7 +481,7 @@ fn show_screen(output: i64, p: panel, dark: bool, hover: text, image: i32, can_t
     let hint = if pad.wheel then "Drag to move. Use the wheel over the screen to scroll." else
                "Drag to move. Use Up or Down to scroll." end if
     label(c, 543, 945, hint, text_label, role_ink)
-  else if p.view == "watch" and can_type and image > 0 then
+  else if p.view == "watch" and keys.available and image > 0 then
     if not pad.available then button(c, 43, 808, "typing", "Type in guest", "", false) end if
     label(c, 43, 945, "Guest " + p.target + "   /   " + caption, text_label, role_ink)
     if blocked then
@@ -518,7 +537,7 @@ fn paint(output: i64, p: panel, edge: i32, dark: bool, hover: text, entry: compo
   return present_desk(output, c.page, c.words)
 end fn
 
-fn hit(p: panel, edge: i32, x: i32, y: i32, can_view: bool, image: i32, can_type: bool, pad: trackpad) -> text
+fn hit(p: panel, edge: i32, x: i32, y: i32, can_view: bool, image: i32, keys: keyboard, pad: trackpad) -> text
   if x >= 842 and x <= 966 and y >= 16 and y <= 84 then return "theme" end if
   if p.view != "desk" then
     # A repaint can encounter a retired slot just before the next panel
@@ -557,11 +576,13 @@ fn hit(p: panel, edge: i32, x: i32, y: i32, can_view: bool, image: i32, can_type
         return ""
       end if
       if x >= 765 and x <= 957 then return "back" end if
-      if p.view == "typing" then
+      if typing_view(p) then
         if x >= 543 and x <= 735 then return "done" end if
+        if p.view == "typing" and keys.selected == "typing" and keys.physical and image > 0 and p.notice == "-" and
+           x >= 347 and x <= 513 then return "physical" end if
         return ""
       end if
-      if p.view == "watch" and can_type and image > 0 and x >= 43 and x <= 235 then return "typing" end if
+      if p.view == "watch" and keys.available and image > 0 and x >= 43 and x <= 235 then return "typing" end if
       if p.view == "keys" then
         if x >= 543 and x <= 735 then return "done" end if
         if image > 0 and p.notice != "pending" and x >= 46 and x <= 514 then
@@ -635,18 +656,26 @@ end fn
 
 # Only a physical click starts typing. Ignore repeats and host chords,
 # then let the host's fixed key table validate each numbered press.
-fn guest_press(output: i64, handle: i64, key: i64, p: panel, image: i32, number: i64) -> text
+fn guest_press(output: i64, handle: i64, key: i64, p: panel, image: i32, keys: keyboard, switching: bool) -> text
   if key == 27 then return "done" end if
   let mods = dp_event_field(handle, "modifiers").unwrap_or(-1)
   let age = dp_event_field(handle, "key_age_ms").unwrap_or(-1)
   if key >= 1073742048 and key <= 1073742055 then return "" end if
   if (mods / 64) % 64 != 0 or (mods / 16384) % 2 != 0 then return "" end if
-  if mods < 0 or dp_event_field(handle, "key_repeat").unwrap_or(-1) != 0 or age < 0 or age >= 500 or image <= 0 or
-     p.view != "typing" or p.notice != "-" or dp_output_field(output, "keyboard_focus").unwrap_or(0) != 1 then
+  # A letter during a held layout click has no unambiguous mapping.
+  if switching or mods < 0 or dp_event_field(handle, "key_repeat").unwrap_or(-1) != 0 or age < 0 or age >= 500 or image <= 0 or
+     p.view != keys.selected or p.notice != "-" or dp_output_field(output, "keyboard_focus").unwrap_or(0) != 1 then
     return "missed"
   end if
+  let physical = p.view == "physical"
+  let value = if physical then dp_event_field(handle, "key_position").unwrap_or(-1) else key end if
+  if physical and value == 41 then return "done" end if
+  if physical and value >= 224 and value <= 231 then return "" end if
+  if value <= 0 then return "missed" end if
   let shift = if mods % 4 != 0 then "1" else "0" end if
-  return "press " + Convert.i64_to_text(number) + " " + p.frame_number + " " + Convert.i64_to_text(key) + " " + shift
+  let verb = if physical then "position " else "press " end if
+  keys.sequence = keys.sequence + 1
+  return verb + Convert.i64_to_text(keys.sequence) + " " + p.frame_number + " " + Convert.i64_to_text(value) + " " + shift
 end fn
 
 fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dark: bool) -> text
@@ -670,8 +699,10 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
     active: false, selected: "", dragging: false, carrying: false, buttons: 0, start_x: 0, start_y: 0, x: 0, y: 0,
     sent_x: 0, sent_y: 0, source: "", spent: ""
   }
-  let mut armed = false
-  let mut sequence: i64 = 0
+  let keys = keyboard {
+    available: can_type, selected: "", sequence: 0,
+    physical: pad.available and dp_output_field(output, "physical_keys").unwrap_or(0) == 1
+  }
   let mut block_shortcuts = false
   let mut image: i32 = 0
   let mut loaded = ""
@@ -699,14 +730,14 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
       if suspended and automatic(p) then
         writeln(p.revision + " back")
         flush()
-      else if (p.view == "typing" and not armed) or (p.view == "trackpad" and not pad.active) or
+      else if (typing_view(p) and keys.selected != p.view) or (p.view == "trackpad" and not pad.active) or
               ((streaming(p) or p.view == "drag") and not (pad.active and pad.selected == p.view)) then
         writeln(p.revision + " done")
         flush()
-      else if armed and p.view != "typing" then
+      else if keys.selected != "" and not typing_view(p) then
         # A pause or a missed key can cut a word in half. Keep its
         # remaining letters out of the desk's power and review shortcuts.
-        armed = false
+        keys.selected = ""
         block_shortcuts = true
       end if
       # A fresh observation (including a change in the separate console)
@@ -737,11 +768,11 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
           image = dp_output_field(output, "preview_image").unwrap_or(0) as i32
           loaded = p.frame_number
         end if
-        issue = show_screen(output, p, dark, hover, image, can_type, block_shortcuts, pad)
+        issue = show_screen(output, p, dark, hover, image, keys, block_shortcuts, pad)
         if issue != "" and image > 0 then
           # A replacement can retire the handle between input and submit.
           image = 0
-          issue = show_screen(output, p, dark, hover, image, can_type, block_shortcuts, pad)
+          issue = show_screen(output, p, dark, hover, image, keys, block_shortcuts, pad)
         end if
       end if
       if issue != "" or once then return issue end if
@@ -803,10 +834,10 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
         if suspended or focus == 0 then pad.buttons = 0 end if
         if suspended and automatic(p) then
           action = "back"
-          if armed then block_shortcuts = true end if
-        else if (armed or pad.active) and focus == 0 then
+          if keys.selected != "" then block_shortcuts = true end if
+        else if (keys.selected != "" or pad.active) and focus == 0 then
           action = "done"
-          if armed then block_shortcuts = true end if
+          if keys.selected != "" then block_shortcuts = true end if
         end if
         pad.dragging = false
         pressed = ""
@@ -816,14 +847,14 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
         if kind == ND_POINTER_SCROLLED then
           # Use the position attached to this event, never the last hover.
           # A wheel during a held gesture cancels both actions.
-          if pad_target(pressed) or (pad.active and pressed != "") then
+          if pad_target(pressed) or pressed == "physical" or (pad.active and pressed != "") then
             pressed = ""
             pad.dragging = false
             dirty = true
           else if p.view == "trackpad" and pad.active and pad.wheel and pad.buttons == 0 then
             let x = dp_event_field(handle, "x_thousandths").unwrap_or(-1) as i32
             let y = dp_event_field(handle, "y_thousandths").unwrap_or(-1) as i32
-            if hit(p, edge, x, y, can_view, image, can_type, pad) == "move" then
+            if hit(p, edge, x, y, can_view, image, keys, pad) == "move" then
               action = wheel_step(output, handle, p.frame_number)
             end if
           end if
@@ -832,7 +863,7 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
           if kind == ND_POINTER_RELEASED and pad.buttons > 0 then pad.buttons = pad.buttons - 1 end if
           let x = dp_event_field(handle, "x_thousandths").unwrap_or(-1) as i32
           let y = dp_event_field(handle, "y_thousandths").unwrap_or(-1) as i32
-          let target = hit(p, edge, x, y, can_view, image, can_type, pad)
+          let target = hit(p, edge, x, y, can_view, image, keys, pad)
           if target != hover then
             # The pad has no hover treatment. Paint a stroke with the next
             # guest frame. A local repaint during a quick press and release
@@ -843,7 +874,7 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
           let primary = dp_event_field(handle, "button").unwrap_or(0) == ND_BUTTON_LEFT
           # Leaving the original control, a second button or a delayed
           # event cancels the gesture, even if the cursor comes back.
-          if pad_target(pressed) then
+          if pad_target(pressed) or pressed == "physical" then
             if pressed != target or not fresh_pointer(output, handle) or
                (kind != ND_POINTER_MOVED and not primary) then
               pressed = ""
@@ -860,7 +891,7 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
               if block_shortcuts then dirty = true end if
               block_shortcuts = false
               pressed = target
-              if pad_target(target) then
+              if pad_target(target) or target == "physical" then
                 if pad.buttons != 1 or not fresh_pointer(output, handle) then
                   pressed = ""
                 else if target == "move" then
@@ -880,10 +911,11 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
                 action = target
                 if pad_target(target) then
                   action = release_pad(pad, output, target, x, y, p)
-                else if target == "typing" then
+                else if target == "typing" or target == "physical" then
                   if dp_output_field(output, "keyboard_focus").unwrap_or(0) == 1 then
-                    armed = true
-                    sequence = 0
+                    keys.selected = target
+                    keys.sequence = 0
+                    if target == "physical" then action = target + " " + p.frame_number end if
                   else
                     action = ""
                   end if
@@ -911,16 +943,15 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
               action = "theme"
               held = key
             end if
-          else if armed then
-            action = guest_press(output, handle, key, p, image, sequence + 1)
-            if starts_with(action, "press ") then sequence = sequence + 1 end if
+          else if keys.selected != "" then
+            action = guest_press(output, handle, key, p, image, keys, pressed == "physical")
             if action == "missed" then block_shortcuts = true end if
             if key == 27 then held = key end if
-          else if p.view == "typing" or block_shortcuts then
+          else if typing_view(p) or block_shortcuts then
             if key == 27 then
               block_shortcuts = false
               dirty = true
-              if p.view != "desk" and p.view != "typing" then action = "back" end if
+              if p.view != "desk" and not typing_view(p) then action = "back" end if
             end if
           else if p.view != "desk" then
             if held == 0 then
@@ -982,7 +1013,7 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
         dirty = true
       else if action != "" then
         if action == "back" or action == "done" or action == "missed" then
-          armed = false
+          keys.selected = ""
           pad.active = false
           pad.selected = ""
           pad.dragging = false

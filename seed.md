@@ -226,8 +226,10 @@ The tested development revisions are
 [Dimension 62e8453](https://github.com/exec-software/exec-anomalous-dimension/tree/62e8453fe9e7b731ad8f5d57ce3574ed3cc2a566)
 from `sdk/dimension-v1-rc.1`,
 [Lambda c6ee778](https://github.com/exec-software/exec-lambda/tree/c6ee7786690390bcf22a93077cc0bc7623dc1ece),
-and [NIL Display 56b8eba](https://github.com/exec-software/exec-nilf-display/tree/56b8eba7928360429e4d75e9a85bbe8ccb727752)
-from `codex/display-pointer-modifiers`. The earlier trackpad provider
+and [NIL Display 2f525cd](https://github.com/exec-software/exec-nilf-display/tree/2f525cd17b613f78cc637f696468b6b287aee6ed)
+from `codex/display-physical-keys`. Display
+[56b8eba](https://github.com/exec-software/exec-nilf-display/tree/56b8eba7928360429e4d75e9a85bbe8ccb727752)
+supports standard typing and wheel input. The earlier trackpad provider
 `46c99cd` supports scrolling with the on-screen buttons. The focus-aware
 [7c5b0bc](https://github.com/exec-software/exec-nilf-display/tree/7c5b0bcae1891b5fab28e70c51dfe189b3c06f58)
 supports typing without the trackpad. The earlier
@@ -391,6 +393,7 @@ FISSION_TEST_SETUP=1 FISSION_TEST_SAVED=1 tests/desk-smoke.sh
 FISSION_TEST_MEDIA=1 tests/desk-smoke.sh
 FISSION_TEST_PREVIEW=1 tests/desk-smoke.sh
 FISSION_TEST_TYPING=1 tests/desk-smoke.sh
+FISSION_TEST_PHYSICAL_KEYS=1 tests/desk-smoke.sh
 FISSION_TEST_POINTER=1 tests/desk-smoke.sh
 FISSION_TEST_WHEEL=1 tests/desk-smoke.sh
 FISSION_TEST_LIVE_POINTER=1 tests/desk-smoke.sh
@@ -455,6 +458,26 @@ queue only. The host independently checks the last confirmed capture's
 one-second deadline at dispatch and the sequence within the active
 revision. No key data goes into the panel, assistant history or receipts.
 See [ADR 0023](docs/adr/0023-guest-typing.md).
+
+The [physical keyboard test](tests/physical_keys_smoke.py) needs
+`setxkbmap`, `xkbcomp` and US, German and French XKB layouts. It changes
+only the private Xvfb keymap and restores it after each case. Sending
+German Y and Z produced `yz` in standard mode and `zy` in the US BIOS
+by position. French A and Z produced `az` and `qw`. On this BIOS the
+extra ISO key and ANSI backslash both print the same characters. Check
+the scan byte as well. The extra key produced 0x56 instead of 0x2b.
+
+Use different private messages and revisions for symbols and positions.
+For example, 27 is the Escape symbol and the physical X position. The
+viewer keeps Escape local. The host refuses an unexpected representation
+and stops the sequence before a later Enter. Reuse the same paired
+QEMU press and release with the existing typing plan. See
+[ADR 0029](docs/adr/0029-physical-keys.md).
+
+Guard the switch from button-down. Waiting until button-up allowed
+a letter typed during the click to use the previous mapping. The
+private test holds the layout button, presses Y and Enter, then checks
+that neither key reached the BIOS before releasing the button.
 
 The [trackpad test](tests/pointer_smoke.py) uses the same Pillow setup.
 The [PS/2 guest](tests/pointer_guest.s) draws coordinates and button
