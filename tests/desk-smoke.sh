@@ -87,7 +87,8 @@ if [[ ${FISSION_TEST_TYPING:-0} == 1 ]]; then
     cmp "$work/typing-original.img" "$work/typing.img"
 fi
 
-if [[ ${FISSION_TEST_POINTER:-0} == 1 || ${FISSION_TEST_LIVE_POINTER:-0} == 1 || ${FISSION_TEST_DRAG:-0} == 1 ]]; then
+if [[ ${FISSION_TEST_POINTER:-0} == 1 || ${FISSION_TEST_LIVE_POINTER:-0} == 1 ||
+      ${FISSION_TEST_DRAG:-0} == 1 || ${FISSION_TEST_LIVE_DRAG:-0} == 1 ]]; then
     as --32 "$root/tests/pointer_guest.s" -o "$work/pointer.o"
     ld -m elf_i386 -Ttext 0x7c00 --oformat binary -o "$work/pointer.img" "$work/pointer.o"
     truncate -s 1M "$work/pointer.img"
@@ -106,6 +107,11 @@ fi
 
 if [[ ${FISSION_TEST_DRAG:-0} == 1 ]]; then
     python3 -I -B "$root/tests/drag_pointer_smoke.py" "$launcher" "$work"
+    cmp "$work/pointer-original.img" "$work/pointer.img"
+fi
+
+if [[ ${FISSION_TEST_LIVE_DRAG:-0} == 1 ]]; then
+    python3 -I -B "$root/tests/live_drag_smoke.py" "$launcher" "$work"
     cmp "$work/pointer-original.img" "$work/pointer.img"
 fi
 

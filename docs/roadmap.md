@@ -147,7 +147,9 @@
 
 - [Live drag](adr/0028-live-drag.md) lets the operator adjust a drop
   while watching the guest. The first movement presses the left button.
-  Releasing ends the drag at the last delivered position.
+  Releasing ends the drag at the last delivered position. On Lambda,
+  the Memory card moved from y=264 to 238, 188 and 213 during a single
+  hold. It stayed at 213 after release and a 90-pixel cursor move.
 
 ## Remaining release work
 

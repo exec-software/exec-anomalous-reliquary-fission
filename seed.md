@@ -395,6 +395,7 @@ FISSION_TEST_POINTER=1 tests/desk-smoke.sh
 FISSION_TEST_WHEEL=1 tests/desk-smoke.sh
 FISSION_TEST_LIVE_POINTER=1 tests/desk-smoke.sh
 FISSION_TEST_DRAG=1 FISSION_TEST_WHEEL=1 tests/desk-smoke.sh
+FISSION_TEST_LIVE_DRAG=1 tests/desk-smoke.sh
 # Or use a trusted offline image in place of the fixture.
 tests/desk-smoke.sh /path/to/an/offline.img
 ```
@@ -509,6 +510,19 @@ Even at 254, forcing another packet into the queue immediately beforehand
 could lose the release. Waiting 250 ms after the previous movement gave
 the test guest time to drain it under KVM and TCG. Never chain gestures
 without waiting for the window. See [ADR 0027](docs/adr/0027-guest-drag.md).
+
+The [Live drag test](tests/live_drag_smoke.py) reverses a stroke all
+the way to its origin while the local button stays down. A zero net
+displacement still needs a release. Remember whether the window sent
+any movement. Discard unsent motion on interruption. The host must
+release without another image, plan or mouse query. A broken monitor
+ends the session without another write.
+
+The guest reports eight left presses, eight releases and eleven held
+movements, including six interruptions and the 15-second limit. A
+correction five seconds into the timed drag must leave the original
+deadline intact. The private test reads the guest counters before the
+local button comes up. See [ADR 0028](docs/adr/0028-live-drag.md).
 
 The [wheel test](tests/wheel_smoke.py) boots a separate
 [IntelliMouse guest](tests/wheel_guest.s). The guest enables four-byte

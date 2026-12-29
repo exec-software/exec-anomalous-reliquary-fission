@@ -383,8 +383,8 @@ running. Press **Esc** or choose **Back** to stop watching, clear the image
 and return to the controls. **P** on the controls pauses the guest.
 
 Auto refresh waits for the window to show the previous frame. It normally
-captures up to four frames per second. **Live move** can request an earlier
-frame after moving the cursor. If the display reports suspension or stops
+captures up to four frames per second. **Live move** and **Live drag** can
+request an earlier frame after moving the cursor. If the display reports suspension or stops
 confirming frames, automatic refresh stops. Reopen the viewer to start again.
 
 The viewer starts read-only. Fission keeps the image in the private
@@ -463,10 +463,24 @@ relative move and a release, then returns to **Trackpad**. A drag moves
 half as far as an ordinary trackpad stroke. A tap sends nothing.
 
 Leaving the preview, turning the wheel or pressing a second button
-cancels an unfinished stroke. **Cancel drag** returns to **Trackpad**.
-After a drop, check the guest before trying again. **Sent drag** means
+cancels an unfinished **Drag once** stroke. **Cancel drag** returns to **Trackpad**.
+
+To correct the destination as you go, choose **Live drag** in the
+**Drag once** row. Wait for **Ready**, then hold the left button inside
+the preview and move. The first movement presses the guest button.
+Watch the object, adjust your direction and release when it reaches
+the target. Fission drops the object at the last movement sent and
+returns to **Trackpad**. A tap has no effect.
+
+Leaving the preview, turning the wheel, pressing another button or
+resizing the window ends a live drag. The guest button also comes up
+after 15 seconds, even if you keep moving. Stopping a drag cannot undo
+changes the guest has already made.
+
+After either kind of drop, check the guest before trying again. **Sent drag** means
 QEMU accepted the gesture. A busy guest can miss input. If the movement
-failed after the press, the guest may have received a click.
+failed after the press, the guest may have received a click. If Fission
+loses contact with QEMU or cannot confirm release, it ends the session.
 
 Press **Esc** or choose **Done** to return to read-only watching.
 Switching windows also ends mouse input. Older display providers omit
