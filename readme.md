@@ -180,8 +180,8 @@ snapshots and private settings on a filesystem with Unix permissions.
 The first three commands require only the launcher and Python. They
 never boot a guest. You can replace `Lab.fission` with a
 `.fission-snapshot` directory. The archive contains the disk alone.
-Checking compares every decompressed byte against the recorded SHA-256
-without saving a second disk. Restore checks the new disk again and
+Checking verifies both the compressed file and the decompressed disk
+using SHA-256 without saving a second disk. Restore checks the new disk again and
 applies the destination folder's limit to its full virtual capacity.
 Keep the source until you have checked your copy and tested recovery.
 Only restore trusted files. The checksum cannot authenticate the sender.

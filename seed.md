@@ -115,6 +115,11 @@ booting either. Use both a sparse raw disk and a qcow2 disk. Confirm that
 a case-only change of destination name cannot replace the first backup.
 See [ADR 0031](docs/adr/0031-portable-archives.md).
 
+A single changed bit in our 16 MiB BIOS fixture's compressed stream
+left the decompressed bytes identical. Test both levels independently.
+The file checksum includes the header and the compressed bytes exactly
+once, even if a decompressor returns part of the input for a later call.
+
 ### Verify folder storage
 
 ```sh

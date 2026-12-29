@@ -20,6 +20,7 @@ from media import QCOW_METADATA_BYTES, validate_layout
 
 _BLOCK = 1024 ** 2
 _INPUT = 64 * 1024  # Bound copies of the compressed tail on highly sparse disks.
+_TRAILER = hashlib.sha256().digest_size
 _SUFFIX = ".fission-archive"
 _HEADER = re.compile(rb"fission\.archive\.v1 (raw|qcow2) ([1-9][0-9]{0,10}) ([1-9][0-9]{0,10}) ([0-9a-f]{64})\n")
 
@@ -46,7 +47,7 @@ def _header(fd):
             or info.length > info.capacity + QCOW_METADATA_BYTES):
         raise ValueError("Archive length disagrees with the disk capacity.")
     # Allow deflate overhead even for small or incompressible disks.
-    if not 0 < info.archive_bytes - fields.end() <= info.length + info.length // 100 + 4096:
+    if not 0 < info.archive_bytes - fields.end() - _TRAILER <= info.length + info.length // 100 + 4096:
         raise ValueError("Invalid compressed disk length.")
     return info
 
@@ -56,14 +57,19 @@ def _expand(fd, info, target=None):
     stream = zlib.decompressobj()
     digest = hashlib.sha256()
     prefix = bytearray()
-    pos = len(info.header())
+    header = info.header()
+    packed = hashlib.sha256(header)
+    pos = len(header)
+    end = info.archive_bytes - _TRAILER
     written = 0
     while not stream.eof:
         data = stream.unconsumed_tail
         if not data:
-            data = os.pread(fd, min(_INPUT, info.archive_bytes - pos), pos)
+            data = os.pread(fd, min(_INPUT, end - pos), pos)
             if not data:
                 raise ValueError("Truncated disk archive.")
+            # Hash each input byte once, even when the inflater retains a tail.
+            packed.update(data)
             pos += len(data)
         try:
             block = stream.decompress(data, min(_BLOCK, info.length - written + 1))
@@ -78,10 +84,12 @@ def _expand(fd, info, target=None):
             if os.pwrite(target, block, written) != len(block):
                 raise OSError("Incomplete disk recovery.")
         written += len(block)
-    if stream.unused_data or pos != info.archive_bytes or written != info.length:
+    if stream.unused_data or pos != end or written != info.length:
         raise ValueError("Extra or missing data in disk archive.")
+    if os.pread(fd, _TRAILER, end) != packed.digest():
+        raise ValueError("Archive file checksum mismatch.")
     if digest.hexdigest() != info.digest:
-        raise ValueError("Archive checksum mismatch.")
+        raise ValueError("Archived disk checksum mismatch.")
     validate_layout(info.kind, info.capacity, written, lambda n, offset: prefix[offset:offset + n])
     if target is not None:
         os.ftruncate(target, written)
@@ -106,6 +114,7 @@ def _write_archive(source, fd):
         digest = _digest(source.fd)
     header = Archive(source.kind, source.size, before[0], digest, 0).header()
     compressor = zlib.compressobj(level=1)
+    packed = hashlib.sha256(header)
     with os.fdopen(fd, "wb", closefd=False) as output:
         output.write(header)
         pos = 0
@@ -113,9 +122,14 @@ def _write_archive(source, fd):
             block = os.pread(source.fd, min(_BLOCK, before[0] - pos), pos)
             if not block:
                 raise ValueError("Disk truncated during archive creation.")
-            output.write(compressor.compress(block))
+            data = compressor.compress(block)
+            packed.update(data)
+            output.write(data)
             pos += len(block)
-        output.write(compressor.flush())
+        data = compressor.flush()
+        packed.update(data)
+        output.write(data)
+        output.write(packed.digest())
     os.fsync(fd)
     saved = _version(fd)
     info = _header(fd)

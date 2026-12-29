@@ -23,9 +23,13 @@ The first line is ASCII with one space between fields and an LF ending.
 fission.archive.v1 <raw|qcow2> <virtual-bytes> <file-bytes> <sha256>
 ```
 
-One zlib stream follows. It must end at EOF and produce exactly the
-recorded file length. The lowercase SHA-256 covers the original disk
-bytes, counting holes as zeroes. Keep virtual capacity separate from
+One zlib stream follows. It must produce exactly the recorded file
+length. The lowercase SHA-256 covers the original disk bytes, counting
+holes as zeroes. The final 32 bytes are the binary SHA-256 of the entire
+header (including LF) and compressed stream. No other bytes are allowed.
+The first prototype checked only disk bytes. A one-bit change in a test
+file on exFAT still yielded the same disk. The file checksum covers such
+changes and the recorded geometry. Keep virtual capacity separate from
 the length of a qcow2 file. There are no stored paths, permissions,
 configuration, attachments or approvals.
 

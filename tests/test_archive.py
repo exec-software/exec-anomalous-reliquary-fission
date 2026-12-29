@@ -24,6 +24,10 @@ from storage import GIB, StorageError, storage
 from test_media import bios_disk, qcow_header
 
 
+def sealed(data):
+    return data + hashlib.sha256(data).digest()
+
+
 class ArchiveTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -58,7 +62,8 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(result.digest, hashlib.sha256(data).hexdigest())
         header, payload = self.output.read_bytes().split(b"\n", 1)
         self.assertEqual(header, f"fission.archive.v1 raw {len(data)} {len(data)} {result.digest}".encode())
-        self.assertEqual(zlib.decompress(payload), data)
+        self.assertEqual(payload[-32:], hashlib.sha256(header + b"\n" + payload[:-32]).digest())
+        self.assertEqual(zlib.decompress(payload[:-32]), data)
         with patch("archives._create_bundle", side_effect=AssertionError("verification tried to stage a disk")):
             self.assertEqual(read_archive(self.output), result)
         self.assertEqual(read_archive(self.output, destination=self.target), result)
@@ -89,8 +94,24 @@ class ArchiveTests(unittest.TestCase):
                     header.replace(b"raw 512", b"raw 1024") + body,
                     header.replace(b"v1", b"v2") + body, header + zlib.compress(bytes(512))):
             with self.subTest(size=len(bad), prefix=bad[:34]):
-                self.output.write_bytes(bad)
+                self.output.write_bytes(sealed(bad))
                 self.refuse()
+
+    def test_file_damage_even_when_disk_bytes_are_identical(self):
+        data = bios_disk()
+        self.save(data)
+        create_archive(self.source, self.output)
+        original = self.output.read_bytes()
+        header = original.split(b"\n", 1)[0] + b"\n"
+        # Stored deflate blocks have ignored alignment bits in the first
+        # block header. A bit flip there never changes the recovered disk.
+        payload = zlib.compress(data, level=0)
+        padded = bytearray(sealed(header + payload))
+        padded[len(header) + 2] ^= 0x80
+        self.assertEqual(zlib.decompress(padded[len(header):-32]), data)
+        for changed in (padded, original[:-32], original[:-1] + bytes([original[-1] ^ 1])):
+            self.output.write_bytes(changed)
+            self.refuse()
 
     def test_qcow2_layout_checked_even_if_digest_matches(self):
         for change in ("backing", "geometry", "extension"):
@@ -103,7 +124,7 @@ class ArchiveTests(unittest.TestCase):
                 data[28] = 2
             digest = hashlib.sha256(data).hexdigest()
             line = f"fission.archive.v1 qcow2 {1 << 24} {len(data)} {digest}\n"
-            self.output.write_bytes(line.encode() + zlib.compress(data))
+            self.output.write_bytes(sealed(line.encode() + zlib.compress(data)))
             self.refuse()
 
     def test_busy_source_and_damaged_snapshot_cannot_be_archived(self):
@@ -157,7 +178,8 @@ class ArchiveTests(unittest.TestCase):
         data[36:40] = (2).to_bytes(4, "big")
         data.extend(bytes(8))
         digest = hashlib.sha256(data).hexdigest()
-        self.output.write_bytes(f"fission.archive.v1 qcow2 {GIB} {len(data)} {digest}\n".encode() + zlib.compress(data))
+        line = f"fission.archive.v1 qcow2 {GIB} {len(data)} {digest}\n".encode()
+        self.output.write_bytes(sealed(line + zlib.compress(data)))
         self.assertEqual(read_archive(self.output).capacity, GIB)
         with patch("archives._expand") as expand, self.assertRaises(StorageError):
             read_archive(self.output, destination=target / "Copy.fission")
