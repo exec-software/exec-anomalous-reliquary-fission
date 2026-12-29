@@ -345,6 +345,7 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None, l
                 # A library row hands its checked, locked descriptor directly to setup.
                 source = library.open(row) if row else selected_media(image, setup=True)
                 media = selected.enter_context(source)
+                defaults = resources.read(media)
             except (OSError, ValueError) as exc:
                 if library is None:
                     raise
@@ -357,7 +358,6 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None, l
                 planner = session_planner(sdk, scratch)
                 commands = commands or desktop_commands(ROOT, sdk, scratch, RUNTIME)
             kvm = has_kvm()
-            defaults = resources.read(media)
             suggested = defaults.plan(planner, media.kind, kvm)
             if defaults.customized:
                 notice = "Using saved defaults."

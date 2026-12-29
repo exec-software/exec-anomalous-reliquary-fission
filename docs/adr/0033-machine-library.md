@@ -21,6 +21,9 @@ A listing is a point-in-time observation. Release guest locks while the
 operator browses. Keep the directory and the observed identities in the
 host. The window sees bounded labels and metadata. It can request a row
 from the current filtered page, refresh, open the usual picker or close.
+Reserve unique labels across pages. When names of the same type look
+alike, add a number and ask the operator to confirm the exact escaped
+filename before opening the item. A refusal returns to the list.
 Recheck the selected folder and disk before transferring the locked
 selection to setup. A replacement or a changed disk requires a new
 review. Check and Restore still verify the full disk. Only setup can
@@ -30,9 +33,10 @@ start a VM. No assistant gains a new command.
 
 An explicit refresh keeps background I/O off removable media. The view
 is limited to 256 candidates to bound the review record. Large collections
-can use separate folders. A ready row means setup was available during
-the scan. It says nothing about who created the disk or whether its
-contents are safe to boot. The CLI retains the exact filename in JSON.
+can use separate folders. A ready row means the disk passed the opening
+checks during the scan. Read saved preferences only on selection and
+return to the library on failure. The scan cannot tell who created the
+disk or whether its contents are safe to boot. JSON retains exact names.
 
 ## Verification
 

@@ -69,8 +69,10 @@ def exercise(launcher, base):
 
     def review(selected, storage, category="all", page=1):
         record("setup")
-        setup(desk, base, selected, storage)
-        xdo("key", "Escape")
+        screen = setup(desk, base, selected, storage)
+        # The library and setup use separate SDL processes. Wait for focus
+        # on the new window before releasing the key that returns to the list.
+        xdo("windowfocus", "--sync", screen, "key", "--delay", "100", "Escape")
         return library(category, page)
 
     lock = os.open(busy, os.O_RDONLY | os.O_DIRECTORY)

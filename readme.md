@@ -80,7 +80,10 @@ Fission lists up to 256 items directly inside the selected folder.
 It ignores unrelated files and does not search subfolders. The text
 and JSON commands need only Python and the launcher. JSON retains the
 full filenames. The desktop shortens long names and replaces unsupported
-characters. Check the name and disk details in setup before starting.
+characters. When two labels look alike, the library numbers them and
+asks you to confirm the full, escaped filename before setup. A damaged
+preferences file leaves the other entries available. Check the name and
+disk details in setup before starting.
 
 ## Keep a machine
 

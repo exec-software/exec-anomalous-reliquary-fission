@@ -49,6 +49,14 @@ def choose_library() -> str | None:
     return _path(_dialog("--file-selection", "--directory", "--title=Fission — Open machine library"))
 
 
+def confirm_library_item(label: str, name: str) -> bool:
+    """Confirm a visually ambiguous label using the exact, escaped basename."""
+    return _dialog("--question", "--title=Fission — Check library name", "--default-cancel", "--no-markup",
+                   "--ok-label=Review", "--cancel-label=Back",
+                   "--text=Several items look alike in the library. Review this one?\n\n" +
+                   label + "\n\nFull filename\n" + ascii(name)) == b""
+
+
 def choose_machine(directory=None) -> str | None:
     """Choose a name for a new directory. Existing machines are never replaced."""
     default = Path("New machine.fission")

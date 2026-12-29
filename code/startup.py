@@ -3,6 +3,7 @@
 
 """Operator-only, pre-boot review. The picker and display never receive a guest."""
 
+from collections import Counter
 import os
 from pathlib import Path
 import re
@@ -12,6 +13,7 @@ from typing import NamedTuple
 from admission import build_admission
 from archives import ArchiveSelection
 from bundle import folder_path
+from chooser import confirm_library_item
 from machine import Snapshot
 from provider import Refused
 from storage import StorageError, enclosing_folder, folder_usage
@@ -163,14 +165,35 @@ def _library_rows(rows, category):
     return [row for row in rows if category == "all" or row.category == category]
 
 
+def _library_labels(rows):
+    """Disambiguate even across pages and reserve the literal names already present."""
+    labels = [image_label(Path(row.name).stem).strip() or "(unnamed)" for row in rows]
+    counts = Counter((row.category, label.casefold()) for row, label in zip(rows, labels))
+    aliases = {}
+    for index, (row, label) in enumerate(zip(rows, labels)):
+        if counts[row.category, label.casefold()] < 2:
+            continue
+        number = 1
+        while True:
+            suffix = f" [{number}]"
+            candidate = label[:42 - len(suffix)] + suffix
+            key = (row.category, candidate.casefold())
+            if key not in counts:
+                counts[key] = 1
+                aliases[row] = labels[index] = candidate
+                break
+            number += 1
+    return labels, aliases
+
+
 def review_library(command, scratch, directory, rows, available, view):
     """Translate one visible slot into the host's original, still-bound row."""
     count = len(_library_rows(rows, view.category))
     page = min(view.page, max(1, (count + 5) // 6))
     folder = image_label(Path(directory).absolute()) or "/"
     lines = [f"{folder}|{_amount(available)}|{view.category}|{page}|{int(view.dark)}"]
-    for row in rows:
-        label = image_label(Path(row.name).stem) or "(unnamed)"
+    labels, aliases = _library_labels(rows)
+    for row, label in zip(rows, labels):
         size = _amount(row.capacity) if row.capacity else "-"
         lines.append(f"{row.category}|{label}|{row.kind or '-'}|{size}|{row.state}")
     reply = _display(command, scratch, ("\n".join(lines),), "library")
@@ -190,7 +213,10 @@ def review_library(command, scratch, directory, rows, available, view):
     offset = (view.page - 1) * 6 + int(action[-1]) - 1
     if offset >= len(visible) or visible[offset].state != "ready":
         raise Refused("The selected library item is unavailable.")
-    return view, "review", visible[offset]
+    row = visible[offset]
+    if row in aliases and not confirm_library_item(aliases[row], row.name):
+        return view, "refresh", None
+    return view, "review", row
 
 
 def review_machine(command, scratch, image, media, plan, kvm, assistant, previous=None, *, cdrom=None, notice="",
