@@ -524,6 +524,12 @@ correction five seconds into the timed drag must leave the original
 deadline intact. The private test reads the guest counters before the
 local button comes up. See [ADR 0028](docs/adr/0028-live-drag.md).
 
+The window selects Live drag locally before the host sees the request.
+If the frame expires on the way, silently ignoring the request leaves
+the window expecting Live drag while the host still shows Drag once.
+Retire that revision and restore the trackpad so either choice works
+again on the next confirmed image.
+
 The [wheel test](tests/wheel_smoke.py) boots a separate
 [IntelliMouse guest](tests/wheel_guest.s). The guest enables four-byte
 packets and checks mouse ID 3 before publishing counters and a highlighted

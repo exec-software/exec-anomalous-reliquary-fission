@@ -603,6 +603,10 @@ class Desk:
                 self.change_input_controls()
                 self.input_after = self.captures
                 self.input_notice = "-"
+            elif self.view == "drag" and button == b"pull":
+                # The window has already selected Live drag. If its frame
+                # expired in transit, retire both sides of that selection.
+                self.finish_drag("Drag not confirmed")
             elif self.view == "typing" and button in (b"done", b"missed"):
                 self.stop_typing(failed=button == b"missed")
             elif self.view == "typing" and button.startswith(b"press"):

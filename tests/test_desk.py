@@ -564,14 +564,32 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(self.desk.view, "trackpad")
         self.press("drag")
         self.press("pull")
-        self.assertEqual(self.desk.view, "drag")
+        self.assertEqual(self.desk.view, "trackpad")
         self.advance_watch(250)
         self.press("shown 3")
+        self.arm_input("drag")
         self.press("pull")
         self.assertEqual(self.desk.view, "pull")
-        self.press("carry 2 3 3 3")
+        self.press("carry 2 3 4 4")
         self.assertEqual(self.desk.view, "watch")
-        self.assertEqual(self.sent, ["screendump"] * 3)
+        self.assertEqual(self.sent, ["screendump"] * 4)
+
+    def test_expired_live_drag_selection_restores_the_trackpad_and_allows_a_retry(self):
+        self.begin_watch()
+        self.arm_input("trackpad")
+        self.arm_input("drag")
+        revision = self.desk.revision
+        self.clock += INPUT_FRAME_MS
+        self.press("pull")
+        self.assertEqual(self.desk.revision, revision + 1)
+        self.assertEqual(self.desk.input_notice, "Drag not confirmed")
+        self.desk.input(f"{revision} drop 2 4 3".encode())
+        self.rearm_drag()
+        number = self.arm_input("pull")
+        self.assertEqual(self.sent, ["screendump"] * number)
+        self.press(f"carry 2 4 {number} {number}")
+        self.press("release")
+        self.assertEqual(self.sent[number:], [("left", True), ("move", 2, 4), ("left", False)])
 
     def test_live_drag_can_reverse_and_release_before_the_next_display_ack(self):
         history = self.record_session()
