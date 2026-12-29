@@ -51,6 +51,11 @@
   reviewed disk locked and asks before exporting to shared storage.
   Tested cancellation and export of both a machine and a snapshot
   on exFAT. Recovery returned to a powered-off copy in setup.
+- The [machine library](adr/0033-machine-library.md) lists one folder
+  on the desktop and in the CLI. Tested filtering, paging, locked items
+  and return from setup on a removable ext4 volume. The pinned NIL SDK
+  needs indexed traversal for this vector field. A newer NIL compiler
+  handles the direct loop on both the VM and native paths.
 - Dimension's Studio palette lists the profile, layout and both guest
   cards. Its native and interpreted tests place the two cards together
   in a compatible tile and reject stale and partial placements.

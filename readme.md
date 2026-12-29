@@ -18,6 +18,9 @@ and check one-use approvals for a single guest. A packaged build can also
 [open both cards through a personal catalogue](#use-a-personal-catalogue)
 and [launch that overview from Lambda Reactor](#launch-from-lambda-reactor).
 
+[Browse a machine library](#browse-a-machine-library) to see saved
+machines, snapshots and portable archives together.
+
 [Support Execute Software on Ko-fi](https://ko-fi.com/execsoftware)
 
 ## Open a virtual machine
@@ -41,6 +44,46 @@ a CPU, **A** for KVM or TCG when hardware acceleration is available, **V**
 for the console, **T** for the theme, **O** to change the image and **S**
 to start. The file chooser's Enter key cannot start a guest. The theme
 carries over to the controls for that session.
+
+## Browse a machine library
+
+Use **Open Machine Library** in the Linux desktop launcher's actions
+menu, or pass a folder to the unpacked `Fission` launcher. You can also
+choose a folder with `./fission library --window`.
+
+```sh
+./fission library ./Machines --window
+./fission library ./Machines
+./fission --json library ./Machines
+```
+
+The window shows one folder's contents, disk capacities and free space.
+Click a row or press **1–6** to review it. Machines open in setup.
+Snapshots and archives open in recovery. **Esc** in setup returns to the
+library. Starting a guest always requires a separate decision.
+
+| Key | Action |
+| --- | --- |
+| **M**, **B**, **E**, **0** | Show machines, snapshots, archives or all items. |
+| **N**, **P** | Next or previous page. |
+| **R** | Refresh the folder after adding files or closing a machine. |
+| **O** | Open an image. **Save machine** suggests a name in the library. |
+| **T**, **Esc** | Toggle the theme or close the library. |
+
+**In use** means the file or machine was locked during the scan.
+**Unavailable** means Fission could not safely open it. Check ownership,
+permissions and the disk format. If the folder moves, reopen it. If a
+disk changes, refresh and review the new entry. Listing reads metadata.
+Use **Check disk** to verify a backup before relying on it.
+
+Fission lists up to 256 items directly inside the selected folder.
+It ignores unrelated files and does not search subfolders. The text
+and JSON commands need only Python and the launcher. JSON retains the
+full filenames. The desktop shortens long names and replaces unsupported
+characters. When two labels look alike, the library numbers them and
+asks you to confirm the full, escaped filename before setup. A damaged
+preferences file leaves the other entries available. Check the name and
+disk details in setup before starting.
 
 ## Keep a machine
 

@@ -168,6 +168,16 @@ def check(prefix, work):
     saved = offline("archive", "Test.fission", "Test.fission-archive")
     if saved["sha256"] != digest or offline("check-archive", "Test.fission-archive")["sha256"] != digest:
         raise RuntimeError("The packaged archive failed to verify.")
+    listing = offline("library", ".")
+    items = listing["items"]
+    if ([item["category"] for item in items] != ["snapshot", "machine", "machine", "archive"]
+            or any(item["state"] != "ready" or item["capacity"] != 512 for item in items)):
+        raise RuntimeError("The packaged machine library did not list the expected disks.")
+    panel = work / "library"
+    for rows in ([], items):
+        labels = [f"{item['category']}|{Path(item['name']).stem}|raw|0.5 KiB|ready" for item in rows]
+        panel.write_text("\n".join(["Library|1.5 TiB|all|1|0", *labels]), encoding="ascii")
+        run("desk.native", runtime / "linux-nested.so", declaration, panel, "--library-once")
     setup = work / "setup"
     setup.write_text(f"anomalous|256|1|tcg|Test.fission-archive|0.5 KiB|0|0|1|0|archive|8|-|-|"
                      f"{digest[:32]}|{digest[32:]}|0|{saved['archive_bytes'] / 1024:.1f} KiB", encoding="ascii")

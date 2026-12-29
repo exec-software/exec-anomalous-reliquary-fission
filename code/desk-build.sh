@@ -57,7 +57,7 @@ sources=(
     "$lambda"/src/host/{manifest,catalogue,permission,surface}.ny
     "$lambda"/src/surface/{layout,scene,chrome,desktop,calendar,monitor,instruments}.ny
     "$lambda"/platform/linux/display.ny
-    "$code"/{desk-layout,desk-widgets,desk-storage,desk-setup,desk-catalogue,desk-history,desk}.ny
+    "$code"/{desk-layout,desk-widgets,desk-storage,desk-setup,desk-catalogue,desk-history,desk-library,desk}.ny
 )
 if grep -q "^import lambda.host.wiring" "$lambda/src/surface/instruments.ny"; then
     sources+=("$lambda/src/host/wiring.ny" "$lambda/src/surface/peak.ny")

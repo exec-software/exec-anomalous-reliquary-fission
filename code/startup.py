@@ -3,6 +3,7 @@
 
 """Operator-only, pre-boot review. The picker and display never receive a guest."""
 
+from collections import Counter
 import os
 from pathlib import Path
 import re
@@ -12,6 +13,7 @@ from typing import NamedTuple
 from admission import build_admission
 from archives import ArchiveSelection
 from bundle import folder_path
+from chooser import confirm_library_item
 from machine import Snapshot
 from provider import Refused
 from storage import StorageError, enclosing_folder, folder_usage
@@ -86,6 +88,8 @@ def parse_setup(reply):
 
 
 def _amount(size):
+    if size >= 1024 ** 4:
+        return f"{size / 1024 ** 4:.1f} TiB"
     if size >= 1024 ** 3:
         return f"{size / 1024 ** 3:.1f} GiB"
     if size >= 1024 ** 2:
@@ -93,7 +97,7 @@ def _amount(size):
     return f"{size / 1024:.1f} KiB"
 
 
-def _settings(image, media, plan, kvm, assistant, previous, *, cdrom=None, notice=""):
+def _settings(image, media, plan, kvm, assistant, previous, *, cdrom=None, notice="", initial_dark=False):
     label = Path(image)
     snapshot = isinstance(media, Snapshot)
     archive = isinstance(media, ArchiveSelection)
@@ -116,7 +120,7 @@ def _settings(image, media, plan, kvm, assistant, previous, *, cdrom=None, notic
     fields = (plan["profile"], previous.memory if previous else plan["memory_mib"],
               previous.cores if previous else plan["cpus"], previous.engine if previous else plan["accelerator"],
               image_label(label), _amount(media.size), int(kvm), int(assistant),
-              int(previous.console if previous else True), int(previous.dark if previous else False),
+              int(previous.console if previous else True), int(previous.dark if previous else initial_dark),
               previous.storage if previous else storage, previous.capacity if previous else "8",
               image_label(cdrom) if cdrom is not None else "-", notice or "-",
               digest[:32] or "-", digest[32:] or "-", int(bool(previous and previous.remember)))
@@ -134,7 +138,7 @@ def _display(command, scratch, fields, mode="setup"):
         display = subprocess.run([*command, path, "--" + mode], stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, env=dict(os.environ, SDL_APP_NAME="Fission"))
         if display.returncode:
-            label = "the catalogue" if mode == "catalogue" else "the machine settings"
+            label = {"catalogue": "the catalogue", "library": "the machine library"}.get(mode, "the machine settings")
             raise Refused(f"Fission could not open {label}.")
         return display.stdout
     finally:
@@ -151,8 +155,74 @@ def review_catalogue(command, scratch, selection):
     return reply == b"open\n"
 
 
-def review_machine(command, scratch, image, media, plan, kvm, assistant, previous=None, *, cdrom=None, notice=""):
-    storage, fields = _settings(image, media, plan, kvm, assistant, previous, cdrom=cdrom, notice=notice)
+class LibraryView(NamedTuple):
+    category: str = "all"
+    page: int = 1
+    dark: bool = False
+
+
+def _library_rows(rows, category):
+    return [row for row in rows if category == "all" or row.category == category]
+
+
+def _library_labels(rows):
+    """Disambiguate even across pages and reserve the literal names already present."""
+    labels = [image_label(Path(row.name).stem).strip() or "(unnamed)" for row in rows]
+    counts = Counter((row.category, label.casefold()) for row, label in zip(rows, labels))
+    aliases = {}
+    for index, (row, label) in enumerate(zip(rows, labels)):
+        if counts[row.category, label.casefold()] < 2:
+            continue
+        number = 1
+        while True:
+            suffix = f" [{number}]"
+            candidate = label[:42 - len(suffix)] + suffix
+            key = (row.category, candidate.casefold())
+            if key not in counts:
+                counts[key] = 1
+                aliases[row] = labels[index] = candidate
+                break
+            number += 1
+    return labels, aliases
+
+
+def review_library(command, scratch, directory, rows, available, view):
+    """Translate one visible slot into the host's original, still-bound row."""
+    count = len(_library_rows(rows, view.category))
+    page = min(view.page, max(1, (count + 5) // 6))
+    folder = image_label(Path(directory).absolute()) or "/"
+    lines = [f"{folder}|{_amount(available)}|{view.category}|{page}|{int(view.dark)}"]
+    labels, aliases = _library_labels(rows)
+    for row, label in zip(rows, labels):
+        size = _amount(row.capacity) if row.capacity else "-"
+        lines.append(f"{row.category}|{label}|{row.kind or '-'}|{size}|{row.state}")
+    reply = _display(command, scratch, ("\n".join(lines),), "library")
+    if reply == b"cancel\n":
+        return None
+    match = re.fullmatch(rb"(refresh|choose|review [1-6]) (all|machine|snapshot|archive) ([1-9][0-9]?) ([01])\n",
+                         reply)
+    if not match:
+        raise Refused("The library did not confirm a valid selection.")
+    action = match[1].decode("ascii")
+    view = LibraryView(match[2].decode("ascii"), int(match[3]), match[4] == b"1")
+    visible = _library_rows(rows, view.category)
+    if view.page > max(1, (len(visible) + 5) // 6):
+        raise Refused("The selected library page is unavailable.")
+    if action in ("refresh", "choose"):
+        return view, action, None
+    offset = (view.page - 1) * 6 + int(action[-1]) - 1
+    if offset >= len(visible) or visible[offset].state != "ready":
+        raise Refused("The selected library item is unavailable.")
+    row = visible[offset]
+    if row in aliases and not confirm_library_item(aliases[row], row.name):
+        return view, "refresh", None
+    return view, "review", row
+
+
+def review_machine(command, scratch, image, media, plan, kvm, assistant, previous=None, *, cdrom=None, notice="",
+                   initial_dark=False):
+    storage, fields = _settings(image, media, plan, kvm, assistant, previous, cdrom=cdrom, notice=notice,
+                                initial_dark=initial_dark)
     choice = parse_setup(_display(command, scratch, fields))
     actions = {
         "temporary": {"choose", "start"},
