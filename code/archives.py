@@ -3,9 +3,11 @@
 
 """A single compressed disk for transfers across filesystems. Never a live VM."""
 
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 import fcntl
 import hashlib
+from io import FileIO
 import os
 from pathlib import Path
 import re
@@ -14,8 +16,9 @@ import tempfile
 import zlib
 
 from bundle import _capacity, _directory, _private, _publish, folder_path
-from machine import Snapshot, _create_bundle, _digest, _version, open_machine, open_snapshot, verify_snapshot
-from media import QCOW_METADATA_BYTES, validate_layout
+from machine import (Machine, Snapshot, _check_snapshot, _create_bundle, _digest, _version,
+                     open_machine, open_snapshot, verify_snapshot)
+from media import QCOW_METADATA_BYTES, _check_drive, validate_layout
 
 
 _BLOCK = 1024 ** 2
@@ -95,14 +98,22 @@ def _expand(fd, info, target=None):
         os.ftruncate(target, written)
 
 
-def _output_access(fd, allow_shared):
+def _output_access(fd):
     info = os.fstat(fd)
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
             or info.st_nlink != 1 or info.st_mode & 0o022):
         raise ValueError("Choose an archive location that other users cannot modify.")
-    if not allow_shared and info.st_mode & 0o077:
-        raise ValueError("This drive cannot keep the disk private. Use --allow-shared only on trusted storage. "
-                         "The archive is unencrypted.")
+    return info.st_mode
+
+
+def _check_export(disk):
+    if isinstance(disk, Machine) and disk.persistent:
+        _check_drive(disk)
+    elif isinstance(disk, Snapshot):
+        _check_snapshot(disk)
+    else:
+        raise ValueError("Choose a saved machine or a disk snapshot to archive.")
+    _private(disk.directory, directory=True)
 
 
 def _write_archive(source, fd):
@@ -136,7 +147,7 @@ def _write_archive(source, fd):
     if info.header() != header:
         raise ValueError("Archive header changed during creation.")
     _expand(fd, info)
-    if before != _version(source.fd) or saved != _version(fd):
+    if before != _version(source.fd) or saved != _version(fd) or os.pread(fd, len(header), 0) != header:
         raise ValueError("Disk or archive changed during creation.")
     _private(source.fd)
     return info
@@ -144,15 +155,23 @@ def _write_archive(source, fd):
 
 def create_archive(source, destination, *, allow_shared=False):
     """Export one locked machine or snapshot. Verify before reserving the final name."""
-    path = Path(destination)
-    if path.suffix.lower() != _SUFFIX:
-        raise ValueError("Choose a new .fission-archive filename.")
     source = Path(source)
     snapshot = source.suffix == ".fission-snapshot" or (
         source.name == "snapshot.fission" and source.parent.suffix == ".fission-snapshot")
     opener = open_snapshot if snapshot else open_machine
-    with opener(source) as disk, _directory(path.parent) as parent:
-        folder_path(parent)
+    with opener(source) as disk:
+        return export_archive(disk, destination, allow_shared=allow_shared)
+
+
+def export_archive(disk, destination, *, confirm_shared=None, progress=None, recheck=None, allow_shared=False):
+    """Keep the reviewed disk and the empty output pinned across any consent dialog."""
+    path = Path(destination)
+    if path.suffix.lower() != _SUFFIX:
+        raise ValueError("Choose a new .fission-archive filename.")
+    _check_export(disk)
+    source_version = _version(disk.fd)
+    with _directory(path.parent) as parent:
+        location = folder_path(parent)
         try:
             os.stat(path.name, dir_fd=parent, follow_symlinks=False)
         except FileNotFoundError:
@@ -162,14 +181,35 @@ def create_archive(source, destination, *, allow_shared=False):
         fd, temp = tempfile.mkstemp(prefix=".fission-transfer-", dir=f"/proc/self/fd/{parent}")
         staging = Path(temp).name
         try:
-            _output_access(fd, allow_shared)
-            info = _write_archive(disk, fd)
-            _output_access(fd, allow_shared)
-            if not os.path.samestat(os.fstat(fd), os.stat(staging, dir_fd=parent, follow_symlinks=False)):
-                raise ValueError("Staged archive was replaced.")
-            _publish(parent, staging, path.name)
-            os.fsync(parent)
-            return info
+            mode = _output_access(fd)
+            empty = _version(fd)
+            if mode & 0o044 and not allow_shared:
+                if confirm_shared is None:
+                    raise ValueError("This drive cannot keep the disk private. Use --allow-shared only on "
+                                     "trusted storage. The archive is unencrypted.")
+                if confirm_shared(destination) is not True:
+                    return None
+
+            def check_transfer():
+                _check_export(disk)
+                if source_version != _version(disk.fd):
+                    raise ValueError("Disk changed during archive creation.")
+                if folder_path(parent) != location or _output_access(fd) != mode:
+                    raise ValueError("The archive destination changed.")
+                if not os.path.samestat(os.fstat(fd), os.stat(staging, dir_fd=parent, follow_symlinks=False)):
+                    raise ValueError("Staged archive was replaced.")
+
+            with progress("Compressing and checking the disk archive…") if progress else nullcontext():
+                if recheck:
+                    recheck()
+                check_transfer()
+                if _version(fd) != empty:
+                    raise ValueError("Staged archive changed before export.")
+                info = _write_archive(disk, fd)
+                check_transfer()
+                _publish(parent, staging, path.name)
+                os.fsync(parent)
+                return info
         finally:
             try:
                 if os.path.samestat(os.fstat(fd), os.stat(staging, dir_fd=parent, follow_symlinks=False)):
@@ -180,8 +220,53 @@ def create_archive(source, destination, *, allow_shared=False):
                 os.close(fd)
 
 
-def read_archive(path, *, destination=None):
-    """Verify without a scratch disk or restore to one newly admitted private machine."""
+@dataclass(frozen=True)
+class ArchiveSelection:
+    """Keep the open file object so reusing a descriptor cannot revive a closed review."""
+
+    owner: FileIO
+    info: Archive
+    version: tuple
+
+    @property
+    def fd(self):
+        if self.owner.closed:
+            raise ValueError("Choose the archive again. Its review has expired.")
+        return self.owner.fileno()
+
+    @property
+    def kind(self):
+        return self.info.kind
+
+    @property
+    def size(self):
+        return self.info.capacity
+
+    @property
+    def digest(self):
+        return self.info.digest
+
+    @property
+    def archive_bytes(self):
+        return self.info.archive_bytes
+
+    def recheck(self):
+        # Removable filesystems can assign the same timestamp to two writes.
+        # The inflater hashes the recorded header, so also check the actual bytes.
+        header = self.info.header()
+        if (_version(self.fd) != self.version or os.fstat(self.fd).st_nlink != 1
+                or os.pread(self.fd, len(header), 0) != header):
+            raise ValueError("Archive changed during verification. Choose it again.")
+
+    def unpack(self, target):
+        self.recheck()
+        _expand(self.fd, self.info, target)
+        self.recheck()
+
+
+@contextmanager
+def open_archive(path):
+    """Pin the archive and its recorded details. Full verification happens on check or restore."""
     path = Path(path)
     if path.suffix.lower() != _SUFFIX:
         raise ValueError("Choose a .fission-archive file.")
@@ -194,19 +279,33 @@ def read_archive(path, *, destination=None):
             fd = os.open(f"/proc/self/fd/{ref}", os.O_RDONLY | os.O_CLOEXEC)
         finally:
             os.close(ref)
-    with os.fdopen(fd, "rb"):
+    with os.fdopen(fd, "rb", buffering=0) as owner:
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         before = _version(fd)
-        archive = _header(fd)
+        selection = ArchiveSelection(owner, _header(fd), before)
+        selection.recheck()
+        yield selection
 
-        def unpack(target):
-            _expand(fd, archive, target)
-            if _version(fd) != before:
-                raise ValueError("Archive changed during verification.")
 
+def verify_archive(selection):
+    """Verify both checksums without staging a scratch disk."""
+    selection.unpack(None)
+    return selection.info
+
+
+@contextmanager
+def restore_archive(destination, selection):
+    """Publish a verified private machine and keep it locked for its own setup review."""
+    selection.recheck()
+    with _create_bundle(destination, selection, selection.kind, selection.size, unpack=selection.unpack,
+                        initialize=lambda machine: selection.recheck()) as (directory, fd, _):
+        yield Machine(fd, selection.kind, selection.size, persistent=True, directory=directory)
+
+
+def read_archive(path, *, destination=None):
+    """Verify without a scratch disk or restore to one newly admitted private machine."""
+    with open_archive(path) as selection:
         if destination is None:
-            unpack(None)
-        else:
-            with _create_bundle(destination, archive, archive.kind, archive.capacity, unpack=unpack):
-                pass
-        return archive
+            return verify_archive(selection)
+        with restore_archive(destination, selection):
+            return selection.info

@@ -9,7 +9,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
-from chooser import choose_copy, choose_image, choose_installer, choose_machine, show_error
+from chooser import (choose_archive, choose_copy, choose_image, choose_installer, choose_machine,
+                     confirm_shared_archive, show_error)
 
 
 class ChooserTests(unittest.TestCase):
@@ -36,11 +37,36 @@ class ChooserTests(unittest.TestCase):
         self.assertNotIn("--multiple", args)
         self.assertNotIn(path, args)
         self.assertIn("setup", " ".join(args))
-        for suffix in ("img", "iso", "raw", "qcow2"):
+        for suffix in ("img", "iso", "raw", "qcow2", "fission-archive", "FISSION-ARCHIVE"):
             self.assertIn("*." + suffix, " ".join(args))
         self.assertIn("--file-filter=All Files | *", args)
         self.assertIs(self.run.call_args.kwargs["stdin"], subprocess.DEVNULL)
         self.assertFalse(self.run.call_args.kwargs.get("shell"))
+
+    def test_archive_defaults_keep_exports_outside_bundles_and_recover_to_home(self):
+        for source in ("Lab.fission/machine.fission", "Lab.fission-snapshot/snapshot.fission", "Lab.fission"):
+            self.reply(output=b"/media/Portable disk/Lab\n")
+            self.assertEqual(choose_archive(Path("/tmp") / source), "/media/Portable disk/Lab.fission-archive")
+            self.assertIn("--filename=/tmp/Lab.fission-archive", self.run.call_args.args[0])
+        path = "/media/Portable disk/Lab.FISSION-ARCHIVE"
+        self.reply(output=os.fsencode(path) + b"\n")
+        self.assertEqual(choose_archive("/tmp/Lab.fission"), path)
+        self.reply(1)
+        self.assertIsNone(choose_archive("/tmp/Lab.fission"))
+        with patch("chooser.Path.home", return_value=Path("/home/operator")):
+            self.assertIsNone(choose_copy(path, restoring=True))
+        self.assertIn("--filename=/home/operator/Lab recovered.fission", self.run.call_args.args[0])
+
+    def test_only_clean_confirmation_allows_one_shared_export(self):
+        path = "/media/Portable disk/<Lab> & tools.fission-archive"
+        for status, data, accepted in ((1, b"", False), (0, b"yes\n", False), (0, b"", True), (1, b"", False)):
+            self.reply(status, data)
+            self.assertIs(confirm_shared_archive(path), accepted)
+            args = self.run.call_args.args[0]
+            for option in ("--question", "--no-markup", "--default-cancel"):
+                self.assertIn(option, args)
+            self.assertIn(path, next(arg for arg in args if arg.startswith("--text=")))
+        self.assertEqual(self.run.call_count, 4)
 
     def test_saved_machine_and_installation_pickers(self):
         self.reply(0, b"/tmp/Copy one\n")

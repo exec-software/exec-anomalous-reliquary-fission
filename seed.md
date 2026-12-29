@@ -120,6 +120,20 @@ left the decompressed bytes identical. Test both levels independently.
 The file checksum includes the header and the compressed bytes exactly
 once, even if a decompressor returns part of the input for a later call.
 
+Run `FISSION_TEST_ARCHIVE=1 tests/desk-smoke.sh` on a private display.
+Set `FISSION_TEST_ARCHIVE_DIR` to a mounted directory to check actual
+file modes on that drive. The [desktop test](tests/archive_smoke.py)
+uses a fresh subdirectory and a generated BIOS fixture. It scripts the
+file dialogs and drives the native setup window by key and pointer.
+On a shared volume, a cancelled confirmation must leave the directory
+empty and the next export must ask again. Test the actual Zenity question
+separately. On Linux, both Enter and Escape cancelled by default.
+
+Setup keeps the archive open across a human decision. The inflater
+hashes the header recorded at selection time. Compare the file's actual
+header too, even when filesystem timestamps appear unchanged. See
+[ADR 0032](docs/adr/0032-desktop-archives.md).
+
 ### Verify folder storage
 
 ```sh
