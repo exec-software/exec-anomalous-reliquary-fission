@@ -1,6 +1,6 @@
 # 0033 · Browse a machine folder before setup
 
-Proposed for the hosted Linux desktop on 2026-12-28.
+Accepted for the hosted Linux desktop on 2026-12-28.
 
 ## Problem
 

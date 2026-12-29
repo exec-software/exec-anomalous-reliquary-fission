@@ -134,6 +134,22 @@ hashes the header recorded at selection time. Compare the file's actual
 header too, even when filesystem timestamps appear unchanged. See
 [ADR 0032](docs/adr/0032-desktop-archives.md).
 
+### Browse a folder before boot
+
+Run `FISSION_TEST_LIBRARY=1 tests/desk-smoke.sh` to drive six visible
+slots across two pages of a private library. The test checks the actual
+setup record after filtering and detects any accidental QEMU launch.
+The [inventory tests](tests/test_library.py) also replace the selected
+disk, marker and parent directory between scan and review. Check the
+CLI on a recovery host without a configured SDK.
+
+On NIL Framework `7666887`, a minimal `for line in v.rows` loop over
+a `vec<text>` field silently skipped both rows in the strict VM and
+emitted an undefined `__ritual_iter` call for the native assembler.
+The indexed `vec_get` form visited both rows on both paths. A newer
+SDK handled the two forms. When advancing the pin, check the actual
+displayed selection in addition to a successful assembly.
+
 ### Verify folder storage
 
 ```sh
