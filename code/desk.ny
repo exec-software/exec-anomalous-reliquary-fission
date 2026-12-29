@@ -656,13 +656,14 @@ end fn
 
 # Only a physical click starts typing. Ignore repeats and host chords,
 # then let the host's fixed key table validate each numbered press.
-fn guest_press(output: i64, handle: i64, key: i64, p: panel, image: i32, keys: keyboard) -> text
+fn guest_press(output: i64, handle: i64, key: i64, p: panel, image: i32, keys: keyboard, switching: bool) -> text
   if key == 27 then return "done" end if
   let mods = dp_event_field(handle, "modifiers").unwrap_or(-1)
   let age = dp_event_field(handle, "key_age_ms").unwrap_or(-1)
   if key >= 1073742048 and key <= 1073742055 then return "" end if
   if (mods / 64) % 64 != 0 or (mods / 16384) % 2 != 0 then return "" end if
-  if mods < 0 or dp_event_field(handle, "key_repeat").unwrap_or(-1) != 0 or age < 0 or age >= 500 or image <= 0 or
+  # A letter during a held layout click has no unambiguous mapping.
+  if switching or mods < 0 or dp_event_field(handle, "key_repeat").unwrap_or(-1) != 0 or age < 0 or age >= 500 or image <= 0 or
      p.view != keys.selected or p.notice != "-" or dp_output_field(output, "keyboard_focus").unwrap_or(0) != 1 then
     return "missed"
   end if
@@ -943,7 +944,7 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
               held = key
             end if
           else if keys.selected != "" then
-            action = guest_press(output, handle, key, p, image, keys)
+            action = guest_press(output, handle, key, p, image, keys, pressed == "physical")
             if action == "missed" then block_shortcuts = true end if
             if key == 27 then held = key end if
           else if typing_view(p) or block_shortcuts then

@@ -407,7 +407,7 @@ viewer. Choose **Done** or press **K** to return to read-only watching.
 ### Type in the guest
 
 Press **V**, then **A** and click **Type in guest**. Wait for
-**Keyboard connected to guest**. You can now type a command such as
+**Keyboard connected**. You can now type a command such as
 `help` and press **Enter**. Fission shortcuts like **P** and **Q**
 go to the guest as letters. The button appears only on a display that
 reports keyboard focus.
@@ -418,10 +418,25 @@ If a key is refused or the screen falls behind, typing stops. Check
 what reached the guest before you click **Type in guest** again. After
 an interruption, a click or **Esc** restores Fission shortcuts.
 
-Fission sends single US-layout key presses with optional Shift, including
-punctuation, arrows, Tab, Backspace and Enter. The guest applies its own
-layout and lock settings. Held-key repeats, Ctrl, Alt, Meta and clipboard
-paste stay out of the guest. A guest can display or save what you type.
+Standard typing sends individual keys using a US keyboard map. It supports
+Shift, punctuation, arrows, Tab, Backspace and Enter. The guest applies
+its own layout and lock settings. A guest can display or save what you type.
+
+#### Use the guest keyboard layout
+
+If letters come out swapped, choose **Physical keys** after connecting
+the keyboard. Wait for **Sending key positions** before typing. The
+guest now interprets the position of each key. For example, the sixth
+letter key to the right of Tab produces Y in a US guest and Z in a
+German guest, regardless of the host layout. This leaves the guest's
+keyboard settings unchanged.
+
+Press **Esc** to stop. Choosing **Type in guest** again starts in
+standard mode. Earlier display providers omit **Physical keys**.
+Neither mode sends Ctrl, Alt, AltGr, Meta, held-key repeats or clipboard
+paste. Physical keys supports the extra ISO key next to left Shift.
+An unsupported key such as a function key stops typing. Use the separate
+GTK console for other keys or input methods.
 
 ### Use the guest mouse
 
@@ -484,8 +499,8 @@ loses contact with QEMU or cannot confirm release, it ends the session.
 
 Press **Esc** or choose **Done** to return to read-only watching.
 Switching windows also ends mouse input. Older display providers omit
-the trackpad. Use the separate GTK console for drawing along a path,
-timed button holds or other keyboard layouts.
+the trackpad. Use the separate GTK console for drawing along a path
+or timed button holds.
 
 ### Ask Fission with an offline model
 

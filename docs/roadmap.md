@@ -153,7 +153,9 @@
 
 - [Physical keys](adr/0029-physical-keys.md) lets a guest apply its
   own layout to keyboard positions. Standard typing remains available
-  on earlier focus-aware displays.
+  on earlier focus-aware displays. [NIL Display #14](https://github.com/exec-software/exec-nilf-display/pull/14)
+  exposes keyboard positions alongside host symbols. Tested German and
+  French host layouts against a US BIOS and ran `help` in Anomalous.
 
 ## Remaining release work
 

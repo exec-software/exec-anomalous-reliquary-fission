@@ -78,12 +78,23 @@ if [[ ${FISSION_TEST_PREVIEW:-0} == 1 ]]; then
     cmp "$work/preview-original.img" "$work/preview.img"
 fi
 
-if [[ ${FISSION_TEST_TYPING:-0} == 1 ]]; then
+if [[ ${FISSION_TEST_TYPING:-0} == 1 || ${FISSION_TEST_PHYSICAL_KEYS:-0} == 1 ]]; then
     as --32 "$root/tests/typing_guest.s" -o "$work/typing.o"
     ld -m elf_i386 -Ttext 0x7c00 --oformat binary -o "$work/typing.img" "$work/typing.o"
     truncate -s 1M "$work/typing.img"
     cp -- "$work/typing.img" "$work/typing-original.img"
+fi
+
+if [[ ${FISSION_TEST_TYPING:-0} == 1 ]]; then
     python3 -I -B "$root/tests/typing_smoke.py" "$launcher" "$work"
+    cmp "$work/typing-original.img" "$work/typing.img"
+fi
+
+if [[ ${FISSION_TEST_PHYSICAL_KEYS:-0} == 1 ]]; then
+    for tool in setxkbmap xkbcomp; do
+        command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }
+    done
+    python3 -I -B "$root/tests/physical_keys_smoke.py" "$launcher" "$work"
     cmp "$work/typing-original.img" "$work/typing.img"
 fi
 
