@@ -157,6 +157,10 @@
   exposes keyboard positions alongside host symbols. Tested German and
   French host layouts against a US BIOS and ran `help` in Anomalous.
 
+- [AltGr](adr/0030-guest-altgr.md) can be enabled inside Physical keys.
+  Each character carries its own right Alt press and release. The
+  guest chooses how to interpret its keyboard layout.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
@@ -166,6 +170,6 @@
 2. **Install into the direct Lambda guest.** Add verified Fission
    registration to the installed host, which currently accepts Monitor
    and Signal. A general interactive console inside Fission still needs
-   a streaming display path, AltGr support and composed text input.
+   a streaming display path and composed text input.
 3. **Ship on Anomalous.** Replace the Linux development adapter with a native
    provider, sign a Reliquary and verify normal installation and execution.
