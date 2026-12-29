@@ -7,7 +7,8 @@ changes in an independent copy or install an OS from a BIOS ISO.
 Before making a change you may want to undo, take an
 [offline disk snapshot](#take-and-restore-a-snapshot). Use
 [Folder usage](#manage-folder-storage) to see how much virtual disk
-capacity the machines and snapshots share.
+capacity the machines and snapshots share. Choose [Archive](#back-up-a-disk-to-a-usb-drive)
+to take a compressed disk copy to another drive.
 
 This pre-alpha runs on Linux. Ny chooses the machine profile and checks
 each state transition. A Python host adapter drives QEMU with KVM or
@@ -158,10 +159,22 @@ Only restore snapshots from trusted sources.
 
 ## Back up a disk to a USB drive
 
-Use the Linux CLI to carry a powered-off machine or an offline snapshot
-in one compressed `.fission-archive` file. Shut down normally and close
-the machine's setup window first. Choose a new filename on a mounted
-drive and restore to a new directory on a Linux filesystem.
+1. Shut the guest down normally. In Fission, open **machine.fission**
+   or **snapshot.fission** and choose **Archive** (**E**) in setup.
+2. Choose a new filename on the mounted drive. Fission adds
+   `.fission-archive` if needed. If others could read the file, confirm
+   **Save unencrypted copy** only on a trusted drive. Cancel leaves
+   the disk in setup. Wait for **Archive saved and verified**.
+3. Open the archive in Fission. **Check disk** (**C**) verifies both
+   checksums without saving another disk. Compare the recorded disk
+   SHA-256 with a trusted value if you have one.
+4. Choose **Restore** (**R**) and a new name on a private Linux filesystem.
+   Fission suggests your home folder and verifies the copy again. Review
+   settings before choosing **Start guest**. You can cancel setup to
+   leave the recovered machine powered off.
+
+You can also use the Linux CLI. Close the source's setup window first
+to release the disk lock.
 
 ```sh
 ./fission archive Lab.fission /mnt/backup/Lab.fission-archive
@@ -170,8 +183,8 @@ drive and restore to a new directory on a Linux filesystem.
 ./fission open Recovered.fission
 ```
 
-**The disk is unencrypted.** If the drive cannot enforce private file
-permissions, Fission stops before writing disk contents. For a trusted
+**The disk is unencrypted.** If others can read the file, the CLI
+stops before writing disk contents by default. For a trusted
 exFAT drive where you accept that others can read the file, use
 `./fission archive --allow-shared Lab.fission /mnt/backup/Lab.fission-archive`.
 This option applies only to the archive. Keep running machines, ordinary
@@ -188,7 +201,7 @@ Only restore trusted files. The checksum cannot authenticate the sender.
 
 ## Manage folder storage
 
-Open a saved machine or a snapshot and choose **Folder usage** (**U**).
+Choose **Usage** on a saved machine or **Folder usage** on a snapshot (**U**).
 The page shows how much virtual disk capacity the machines and snapshots
 use in that folder. It also shows how much physical space the filesystem
 has left. These numbers can differ substantially for sparse disks.

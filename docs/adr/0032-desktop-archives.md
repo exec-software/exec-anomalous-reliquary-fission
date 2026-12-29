@@ -1,6 +1,6 @@
 # 0032 · Back up and recover disks in desktop setup
 
-Proposed for the Linux development build on 2026-12-28.
+Accepted for the Linux development build on 2026-12-28.
 
 ## Problem
 

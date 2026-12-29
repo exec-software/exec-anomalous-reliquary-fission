@@ -5,7 +5,7 @@
 Type=Application
 Name=Fission
 GenericName=Virtual Machine Host
-Comment=Open a disk image in a temporary virtual machine
+Comment=Run a virtual machine or recover a disk from an archive
 Exec=fission open %f
 Icon=org.anomalous.fission
 Terminal=false
