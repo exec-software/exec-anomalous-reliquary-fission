@@ -51,6 +51,9 @@
   reviewed disk locked and asks before exporting to shared storage.
   Tested cancellation and export of both a machine and a snapshot
   on exFAT. Recovery returned to a powered-off copy in setup.
+- A [machine library](adr/0033-machine-library.md) is in progress for
+  browsing one folder and choosing a machine or recovery source before
+  opening the existing setup screen.
 - Dimension's Studio palette lists the profile, layout and both guest
   cards. Its native and interpreted tests place the two cards together
   in a compatible tile and reject stale and partial placements.
