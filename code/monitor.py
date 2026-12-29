@@ -1,12 +1,14 @@
 # Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
 # SPDX-License-Identifier: MIT
 
-"""One synchronous QMP conversation over a Linux guest's dedicated stdio pipes."""
+"""One synchronous QMP conversation over a guest's private pipes or socket pair."""
 
+from array import array
 import json
 import math
 import os
 import select
+import socket
 import time
 
 
@@ -68,7 +70,31 @@ class Monitor:
     def execute(self, command, arguments=None, timeout=3.0):
         return self._execute(command, arguments, _deadline(timeout))
 
-    def _execute(self, command, arguments, deadline):
+    def connect_display(self):
+        """Pass only a freshly created, connected endpoint to this QEMU."""
+        if (self.reader is not self.writer or not isinstance(self.writer, socket.socket)
+                or self.writer.family != socket.AF_UNIX):
+            raise MonitorError("The display requires a private Unix monitor.")
+        local, peer = socket.socketpair()
+        try:
+            deadline = _deadline(1.0)
+            with peer:
+                self._execute("getfd", {"fdname": "screen"}, deadline, peer=peer)
+            try:
+                self._execute("add_client", {"protocol": "vnc", "fdname": "screen"}, deadline)
+            except CommandError:
+                # QEMU may already have consumed the name before declining.
+                try:
+                    self._execute("closefd", {"fdname": "screen"}, deadline)
+                except CommandError:
+                    pass
+                raise
+            return local
+        except BaseException:
+            local.close()
+            raise
+
+    def _execute(self, command, arguments, deadline, *, peer=None):
         if not isinstance(command, str) or not command:
             raise MonitorError("Expected a QMP command name")
         if arguments is not None and not isinstance(arguments, dict):
@@ -88,7 +114,13 @@ class Monitor:
             try:
                 fd = self.writer.fileno()
                 _wait(fd, select.POLLOUT, deadline)
-                sent = os.write(fd, pending)
+                if peer is None:
+                    sent = os.write(fd, pending)
+                else:
+                    rights = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array("i", [peer.fileno()]))]
+                    sent = self.writer.sendmsg([pending], rights)
+                    # A short successful write already transferred the FD.
+                    peer = None
             except BlockingIOError:
                 continue
             except (OSError, ValueError) as exc:
