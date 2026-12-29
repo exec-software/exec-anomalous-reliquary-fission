@@ -172,6 +172,10 @@
   press and release bytes for all 49 supported positions with and
   without Shift on both KVM and TCG.
 
+- [Local screen streaming](adr/0034-local-screen-stream.md) is in
+  development for the hosted desk. Test it against the same operator
+  and frame boundaries as the original still viewer.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
