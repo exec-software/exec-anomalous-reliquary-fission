@@ -1,0 +1,347 @@
+# Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
+# SPDX-License-Identifier: MIT
+
+module fission_library_view
+
+import nil.std.core
+import nil.std.collections
+import nil.std.io
+import nil.std.text
+import lambda.surface.scene
+import lambda.linux.display
+import nildisplay
+import fission_widgets
+import fission_present
+
+const per_page: i32 = 6
+
+# Only display data crosses this boundary. A selection is a visible slot
+# in one bounded list. The host resolves it against its own observations.
+struct shelf
+  folder: text
+  free: text
+  category: text
+  page: i32
+  dark: bool
+  rows: vec<text>
+  visible: vec<text>
+end struct
+
+fn category_name(name: text) -> bool
+  return name == "machine" or name == "snapshot" or name == "archive"
+end fn
+
+fn valid_item(line: text) -> bool
+  let fields = split(line, "|")
+  if vec_length(fields) != 5 or not category_name(vec_get(fields, 0).unwrap()) then return false end if
+  let name = vec_get(fields, 1).unwrap()
+  let kind = vec_get(fields, 2).unwrap()
+  let size = vec_get(fields, 3).unwrap()
+  let state = vec_get(fields, 4).unwrap()
+  if name.len() < 1 or name.len() > 42 then return false end if
+  if state == "ready" then
+    return (kind == "raw" or kind == "qcow2") and size.len() >= 3 and size.len() <= 16
+  end if
+  return (state == "busy" or state == "unavailable") and kind == "-" and size == "-"
+end fn
+
+fn last_page(v: shelf) -> i32
+  let total = vec_length(v.visible)
+  return if total == 0 then 1 else (total + per_page - 1) / per_page end if
+end fn
+
+fn select_filter(v: shelf, name: text)
+  v.category = name
+  v.page = 1
+  v.visible = vec_new<text>()
+  let mut index: i32 = 0
+  while index < vec_length(v.rows)
+    let line = vec_get(v.rows, index).unwrap()
+    if name == "all" or vec_get(split(line, "|"), 0).unwrap() == name then
+      let _ = vec_push(v.visible, line)
+    end if
+    index = index + 1
+  end while
+end fn
+
+fn number(n: i32) -> text
+  return Convert.i64_to_text(n as i64)
+end fn
+
+fn select_slot(v: shelf, slot: i32) -> text
+  let index = (v.page - 1) * per_page + slot
+  if slot < 0 or slot >= per_page or index >= vec_length(v.visible) then return "" end if
+  let row = split(vec_get(v.visible, index).unwrap(), "|")
+  if vec_get(row, 4).unwrap() != "ready" then return "" end if
+  return "review " + number(slot + 1)
+end fn
+
+fn tab(c: canvas, left: i32, width: i32, name: text, title: text, key: text, selected: text)
+  let current = selected == name
+  let ink = if current or c.hover == name then role_display else role_ink end if
+  label(c, left + 8, 233, title, text_label, ink)
+  label(c, left + width - 21, 237, key, text_ambient, ink)
+  if current or c.hover == name then
+    let mark = if current then role_accent else role_ink end if
+    c.page = fill(c.page, depth_surface, mark, left, 278, width, 4)
+  end if
+end fn
+
+fn item_icon(c: canvas, kind: text, y: i32, ink: i32)
+  let x = 87
+  if kind == "machine" then
+    stroke(c, x, y - 10, x + 16, y - 10, ink)
+    stroke(c, x, y - 10, x, y + 6, ink)
+    stroke(c, x + 16, y - 10, x + 16, y + 6, ink)
+    stroke(c, x, y + 6, x + 16, y + 6, ink)
+    stroke(c, x + 8, y + 6, x + 8, y + 12, ink)
+    stroke(c, x + 3, y + 12, x + 13, y + 12, ink)
+  else if kind == "snapshot" then
+    c.page = ring(c.page, depth_surface, ink, x + 8, y, 9, false)
+    stroke(c, x + 8, y - 8, x + 8, y, ink)
+    stroke(c, x + 8, y, x + 12, y + 4, ink)
+  else
+    stroke(c, x + 8, y - 12, x + 8, y + 5, ink)
+    stroke(c, x + 2, y - 4, x + 8, y + 5, ink)
+    stroke(c, x + 14, y - 4, x + 8, y + 5, ink)
+    stroke(c, x, y + 11, x + 16, y + 11, ink)
+  end if
+end fn
+
+fn draw_item(c: canvas, top: i32, row: i32, fields: vec<text>)
+  let category = vec_get(fields, 0).unwrap()
+  let state = vec_get(fields, 4).unwrap()
+  let active = state == "ready" and c.hover == "review " + number(row + 1)
+  let ink = if state == "ready" then role_display else role_ink end if
+  let mark = if state == "ready" then role_accent else role_ink_dim end if
+  let y = top + 20
+  if active then c.page = fill(c.page, depth_surface, role_accent, 43, top + 9, 3, 50) end if
+  stroke(c, 43, top, 957, top, role_line)
+  if state == "ready" then label(c, 58, y + 3, number(row + 1), text_ambient, role_ink) end if
+  item_icon(c, category, top + 34, mark)
+  label(c, 120, y, vec_get(fields, 1).unwrap(), text_label, ink)
+  label(c, 512, y, capitalize(category), text_label, role_ink)
+  let kind = vec_get(fields, 2).unwrap()
+  let format = if kind == "raw" then "Raw" else if kind == "qcow2" then "QCOW2" else "-" end if
+  label(c, 642, y, format, text_label, role_ink)
+  label(c, 736, y, vec_get(fields, 3).unwrap(), text_label, role_ink)
+  if state == "ready" then
+    label(c, 870, y, if category == "machine" then "Setup" else "Review" end if, text_label,
+          if active then role_accent else role_display end if)
+    stroke(c, 942, y + 5, 947, y + 13, mark)
+    stroke(c, 947, y + 13, 942, y + 21, mark)
+  else
+    label(c, 870, y, if state == "busy" then "In use" else "Unavailable" end if, text_label, role_ink)
+  end if
+end fn
+
+fn draw_library(output: i64, v: shelf, hover: text) -> text
+  let c = desk_chrome(0, v.dark, hover, true)
+  label(c, 43, 138, "Machine library", text_reading, role_display)
+  label(c, 256, 151, v.folder, text_label, role_ink)
+  button(c, 765, 127, "choose", "Open image", "O", true)
+  stroke(c, 43, 280, 957, 280, role_line)
+  tab(c, 43, 77, "all", "All", "0", v.category)
+  tab(c, 138, 118, "machine", "Machines", "M", v.category)
+  tab(c, 274, 120, "snapshot", "Snapshots", "B", v.category)
+  tab(c, 412, 114, "archive", "Archives", "E", v.category)
+  label(c, 813, 233, v.free + " free", text_label, role_ink)
+  label(c, 120, 301, "NAME", text_ambient, role_ink)
+  label(c, 512, 301, "TYPE", text_ambient, role_ink)
+  label(c, 642, 301, "FORMAT", text_ambient, role_ink)
+  label(c, 736, 301, "CAPACITY", text_ambient, role_ink)
+  let total = vec_length(v.visible)
+  let offset = (v.page - 1) * per_page
+  let mut row: i32 = 0
+  while row < per_page and row + offset < total
+    draw_item(c, 338 + row * 70, row, split(vec_get(v.visible, row + offset).unwrap(), "|"))
+    row = row + 1
+  end while
+  if total == 0 then
+    stroke(c, 43, 338, 957, 338, role_line)
+    c.page = corner_marks(c.page, depth_surface, role_line, 55, 394, 137, 205, 12)
+    stroke(c, 82, 470, 110, 470, role_accent)
+    stroke(c, 110, 470, 122, 487, role_accent)
+    stroke(c, 122, 487, 165, 487, role_accent)
+    stroke(c, 165, 487, 165, 549, role_accent)
+    stroke(c, 165, 549, 82, 549, role_accent)
+    stroke(c, 82, 549, 82, 470, role_accent)
+    let empty = vec_length(v.rows) == 0
+    label(c, 232, 434, if empty then "No saved items yet" else "No matching items" end if, text_reading, role_display)
+    label(c, 232, 516, if empty then "Open an image and choose Save machine to keep a copy here."
+          else "Choose All to see the rest of this folder." end if, text_label, role_ink)
+  end if
+  let pages = last_page(v)
+  let back = if v.page > 1 then "previous" else "" end if
+  let ahead = if v.page < pages then "next" else "" end if
+  sized_button(c, 43, 792, 140, back, "Previous", "P", false)
+  sized_button(c, 200, 792, 140, ahead, "Next", "N", false)
+  label(c, 373, 815, "Page " + number(v.page) + " of " + number(pages), text_label, role_ink)
+  sized_button(c, 627, 792, 155, "refresh", "Refresh", "R", false)
+  sized_button(c, 802, 792, 155, "close", "Close", "ESC", false)
+  let suffix = if total == 1 then " item" else " items" end if
+  let count = if v.category == "all" then number(total) + suffix + " in folder"
+              else number(total) + " of " + number(vec_length(v.rows)) + " items" end if
+  label(c, 43, 945, count, text_label, role_ink)
+  let tip = if total > 0 then "Choose a row or press 1-6 to review before boot."
+            else "Refresh after adding a machine or a backup." end if
+  label(c, 576, 945, tip, text_label, role_ink)
+  return present_desk(output, c.page, c.words)
+end fn
+
+fn library_target(v: shelf, x: i32, y: i32) -> text
+  if x >= 842 and x <= 966 and y >= 16 and y <= 84 then return "theme" end if
+  if x < 43 or x > 957 then return "" end if
+  if x >= 765 and y >= 127 and y <= 203 then return "choose" end if
+  if y >= 215 and y <= 282 then
+    if x <= 120 then return "all" end if
+    if x >= 138 and x <= 256 then return "machine" end if
+    if x >= 274 and x <= 394 then return "snapshot" end if
+    if x >= 412 and x <= 526 then return "archive" end if
+  end if
+  if y >= 338 and y < 758 then return select_slot(v, (y - 338) / 70) end if
+  if y >= 792 and y <= 868 then
+    if x <= 183 and v.page > 1 then return "previous" end if
+    if x >= 200 and x <= 340 and v.page < last_page(v) then return "next" end if
+    if x >= 627 and x <= 782 then return "refresh" end if
+    if x >= 802 then return "close" end if
+  end if
+  return ""
+end fn
+
+fn library_key(v: shelf, key: i64) -> text
+  if key == 27 then return "close" end if
+  if key == 116 then return "theme" end if
+  if key == 114 then return "refresh" end if
+  if key == 111 then return "choose" end if
+  if key == 110 and v.page < last_page(v) then return "next" end if
+  if key == 112 and v.page > 1 then return "previous" end if
+  if key == 48 then return "all" end if
+  if key == 109 then return "machine" end if
+  if key == 98 then return "snapshot" end if
+  if key == 101 then return "archive" end if
+  if key >= 49 and key <= 54 then return select_slot(v, (key - 49) as i32) end if
+  return ""
+end fn
+
+pub fn show_library(session: i64, output: i64, edge: i32, path: text, once: bool) -> text
+  let read = read_regular_bytes(path, 32768)
+  if read.is_error() then return "Cannot read the machine library." end if
+  let rows = vec_new<text>()
+  let mut header = ""
+  let mut line = ""
+  for ch in read.unwrap()
+    let code = ch as i64
+    if code == 10 then
+      if header == "" then
+        if line == "" then return "Empty library header." end if
+        header = line
+      else
+        if vec_length(rows) >= 256 or not valid_item(line) then return "Invalid library item." end if
+        let _ = vec_push(rows, line)
+      end if
+      line = ""
+    else
+      if code < 32 or code > 126 or line.len() >= 100 then return "Invalid library record." end if
+      line = line + from_byte(code)
+    end if
+  end for
+  if header == "" then
+    header = line
+  else
+    if vec_length(rows) >= 256 or not valid_item(line) then return "Invalid library item." end if
+    let _ = vec_push(rows, line)
+  end if
+  let fields = split(header, "|")
+  if edge != 500 or vec_length(fields) != 5 then return "Invalid library header." end if
+  let category = vec_get(fields, 2).unwrap()
+  let page = Convert.try_to_i64(vec_get(fields, 3).unwrap()).unwrap_or(0)
+  let theme = vec_get(fields, 4).unwrap()
+  let v = shelf {
+    folder: vec_get(fields, 0).unwrap(), free: vec_get(fields, 1).unwrap(), category: category,
+    page: 1, dark: theme == "1", rows: rows, visible: vec_new<text>()
+  }
+  if (category != "all" and not category_name(category)) or (theme != "0" and theme != "1") or
+     v.folder.len() < 1 or v.folder.len() > 42 or v.free.len() < 3 or v.free.len() > 16 then
+    return "Invalid library header."
+  end if
+  select_filter(v, category)
+  if page < 1 or page > (last_page(v) as i64) then return "Invalid library page." end if
+  v.page = page as i32
+  let mut hover = ""
+  let mut pressed = ""
+  let mut held: i64 = 0
+  let mut dirty = true
+  let mut suspended = false
+  while true
+    if dirty and not suspended then
+      let themed = set_theme(output, v.dark)
+      if themed != "" then return themed end if
+      let issue = draw_library(output, v, hover)
+      if issue != "" or once then return issue end if
+      dirty = false
+    end if
+    let event = dp_wait(session, 250)
+    if event.is_error() then return event.unwrap_error() end if
+    let handle = event.unwrap()
+    if handle == 0 then continue end if
+    let kind = dp_event_field(handle, "kind").unwrap_or(-1)
+    let mut action = ""
+    if kind == ND_CLOSE_REQUESTED then
+      action = "close"
+    else if kind == ND_SESSION_SUSPENDED or kind == ND_SESSION_RESUMED or kind == ND_OUTPUT_CHANGED then
+      if kind != ND_OUTPUT_CHANGED then suspended = kind == ND_SESSION_SUSPENDED end if
+      pressed = ""
+      held = 0
+      dirty = true
+    else if not suspended then
+      if kind == ND_POINTER_MOVED or kind == ND_POINTER_PRESSED or kind == ND_POINTER_RELEASED then
+        let x = dp_event_field(handle, "x_thousandths").unwrap_or(-1) as i32
+        let y = dp_event_field(handle, "y_thousandths").unwrap_or(-1) as i32
+        let target = library_target(v, x, y)
+        if target != hover then
+          hover = target
+          dirty = true
+        end if
+        if dp_event_field(handle, "button").unwrap_or(0) == ND_BUTTON_LEFT then
+          if kind == ND_POINTER_PRESSED then pressed = target end if
+          if kind == ND_POINTER_RELEASED then
+            if pressed == target then action = target end if
+            pressed = ""
+          end if
+        end if
+      else if kind == ND_KEY_PRESSED or kind == ND_KEY_RELEASED then
+        let key = dp_event_field(handle, "keycode").unwrap_or(0)
+        if kind == ND_KEY_RELEASED then
+          if held == key then held = 0 end if
+        else if held == 0 and dp_event_field(handle, "modifiers").unwrap_or(0) % 4096 == 0 then
+          held = key
+          action = library_key(v, key)
+        end if
+      end if
+    end if
+    let released = dp_release_event(handle)
+    if released.is_error() then return released.unwrap_error() end if
+    if action == "" then continue end if
+    if action == "close" then
+      writeln("cancel")
+      return ""
+    else if action == "theme" then
+      v.dark = not v.dark
+    else if action == "all" or category_name(action) then
+      select_filter(v, action)
+    else if action == "previous" then
+      v.page = v.page - 1
+    else if action == "next" then
+      v.page = v.page + 1
+    else
+      writeln(action + " " + v.category + " " + number(v.page) + if v.dark then " 1" else " 0" end if)
+      return ""
+    end if
+    # A pointer press on the old page cannot select a new row on release.
+    pressed = ""
+    hover = ""
+    dirty = true
+  end while
+  return ""
+end fn

@@ -102,7 +102,8 @@ class Library:
                     items.append((entry.name, category))
         rows = []
         bindings = {}
-        for name, category in sorted(items, key=lambda item: (item[0].casefold(), item[0])):
+        # Match the displayed names. The machine "Lab" belongs before "Lab backup".
+        for name, category in sorted(items, key=lambda item: (Path(item[0]).stem.casefold(), item[0])):
             try:
                 with _OPENERS[category](self._path / name) as media:
                     binding = _binding(self._parent, name, category, media)

@@ -94,6 +94,10 @@ def parse_args():
     parser.add_argument("--json", action="store_true", help="write one JSON object per observation")
     commands = parser.add_subparsers(dest="mode", required=True)
     commands.add_parser("status", help="check host prerequisites without opening any disk")
+    library = commands.add_parser("library", help="browse machines, snapshots and portable archives in one folder")
+    library.add_argument("directory", type=Path, nargs="?", help="existing folder, optional with --window")
+    library.add_argument("--window", action="store_true", help="review a selection in the Fission desktop")
+    library.set_defaults(image=None, assistant=None, requests=False, record=None)
     history = commands.add_parser("history", help="read a private file of assistant reviews without a guest")
     history.add_argument("file", type=Path)
     history.add_argument("--window", action="store_true", help="show the read-only Lambda viewer")
@@ -204,6 +208,10 @@ def parse_args():
         parser.error("--record requires --assistant or --requests.")
     if args.mode == "history" and args.json and args.window:
         parser.error("Choose either --json or --window for history.")
+    if args.mode == "library" and args.json and args.window:
+        parser.error("Choose either --json or --window for the library.")
+    if args.mode == "library" and args.directory is None and not args.window:
+        parser.error("Choose a library directory or open the folder picker with --window.")
     if args.mode == "storage" and args.limit is not None:
         if not re.fullmatch(r"[1-9][0-9]{0,4}", args.limit) or int(args.limit) > MAX_GIB:
             parser.error("Choose a storage limit of 1 to 65536 whole GiB.")
@@ -295,11 +303,11 @@ def installer(stack, media, path):
     return cd
 
 
-def open_graphical(args, sdk, scratch, executable, emit, *, registration=None):
+def open_graphical(args, sdk, scratch, executable, emit, *, registration=None, library=None):
     from chooser import (choose_archive, choose_copy, choose_image, choose_installer, choose_machine,
                          confirm_shared_archive, disk_progress, show_error)
     from desk import run_desk
-    from startup import desktop_commands, review_folder, review_machine
+    from startup import LibraryView, desktop_commands, review_folder, review_library, review_machine
 
     if not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
         raise Refused("Select a graphical session to open Fission.")
@@ -310,13 +318,39 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None):
         commands = desktop_commands(ROOT, sdk, scratch, RUNTIME)
         if not review_catalogue(commands[0], scratch, registration.edition):
             return
-    image = args.image or choose_image()
+    view = LibraryView()
+    if library is not None:
+        commands = desktop_commands(ROOT, sdk, scratch, RUNTIME)
+        image = None
+    else:
+        image = args.image or choose_image()
     resources = Resources(ROOT, sdk, scratch, RUNTIME)
-    while image is not None:
+    while image is not None or library is not None:
+        row = None
+        if image is None:
+            rows = library.scan()
+            result = review_library(commands[0], scratch, args.directory, rows, library.available_bytes, view)
+            if result is None:
+                return
+            view, action, row = result
+            if action == "refresh":
+                continue
+            image = args.directory / row.name if row else choose_image()
+            if image is None:
+                continue
         with ExitStack() as selected, ExitStack() as disks, ExitStack() as optical:
             if registration:
                 recheck()
-            media = selected.enter_context(selected_media(image, setup=True))
+            try:
+                # A library row hands its checked, locked descriptor directly to setup.
+                source = library.open(row) if row else selected_media(image, setup=True)
+                media = selected.enter_context(source)
+            except (OSError, ValueError) as exc:
+                if library is None:
+                    raise
+                show_error(str(exc), title="Cannot open library item")
+                image = None
+                continue
             cdrom = cd_path = None
             notice = ""
             if planner is None:
@@ -330,11 +364,16 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None):
             choice = None
             while True:
                 options = {"cdrom": cd_path} if cd_path else {}
+                if view.dark:
+                    options["initial_dark"] = True
                 if notice:
                     options["notice"] = notice
                 choice = review_machine(commands[0], scratch, image, media, suggested, kvm,
                                         args.assistant is not None, choice, **options)
                 if choice is None:
+                    if library is not None:
+                        image = None
+                        break
                     return
                 if choice.action == "choose":
                     replacement = choose_image()
@@ -440,7 +479,7 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None):
                         check_source(cdrom)
                     creating = choice.storage == "create"
                     if creating:
-                        destination = choose_machine()
+                        destination = choose_machine(args.directory) if library is not None else choose_machine()
                         if destination is None:
                             continue
                     installing = creating and media.kind == "iso"
@@ -500,6 +539,34 @@ def main(args):
             os.write(sys.stdout.fileno(), (line + "\n").encode("ascii"))
         else:
             print(line, flush=True)
+
+    if args.mode == "library":
+        from library import open_library
+        if args.directory is None:
+            from chooser import choose_library
+            selected = choose_library()
+            if selected is None:
+                return 0
+            args.directory = Path(selected)
+        with open_library(args.directory) as library:
+            if args.window:
+                with tempfile.TemporaryDirectory(prefix="fission-ny-") as scratch:
+                    sdk = sdk_path(ROOT) if RUNTIME is None else None
+                    open_graphical(args, sdk, Path(scratch).resolve(), shutil.which("qemu-system-x86_64"),
+                                   emit, library=library)
+            else:
+                rows = library.scan()
+                available = library.available_bytes
+                if args.json:
+                    emit("library", available_bytes=available, items=[asdict(row) for row in rows])
+                else:
+                    from startup import _amount
+                    suffix = "item" if len(rows) == 1 else "items"
+                    print(f"{len(rows)} {suffix}    {_amount(available)} free")
+                    for row in rows:
+                        capacity = _amount(row.capacity) if row.capacity else "-"
+                        print(f"{row.category:<10} {row.state:<12} {row.kind or '-':<6} {capacity:>10}  {ascii(row.name)}")
+        return 0
 
     if args.mode == "history":
         from history import read_history
@@ -699,12 +766,15 @@ if __name__ == "__main__":
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"Fission: {exc}", file=sys.stderr)
         from_menu = args.mode == "cards" and args.operation == "launch"
-        if (from_menu or args.mode == "open") and (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+        graphical = from_menu or args.mode == "open" or (args.mode == "library" and args.window)
+        if graphical and (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
             from chooser import show_error
             try:
                 if from_menu:
                     show_error(f"{exc}\n\nReview the catalogue and pin the overview again.",
                                title="Overview unavailable")
+                elif args.mode == "library":
+                    show_error(str(exc), title="Library unavailable")
                 else:
                     show_error(str(exc))
             except (RuntimeError, OSError, subprocess.SubprocessError):

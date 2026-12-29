@@ -45,10 +45,17 @@ def choose_image() -> str | None:
     return _path(output)
 
 
-def choose_machine() -> str | None:
+def choose_library() -> str | None:
+    return _path(_dialog("--file-selection", "--directory", "--title=Fission — Open machine library"))
+
+
+def choose_machine(directory=None) -> str | None:
     """Choose a name for a new directory. Existing machines are never replaced."""
+    default = Path("New machine.fission")
+    if directory is not None:
+        default = Path(directory).absolute() / default
     output = _dialog("--file-selection", "--save", "--title=Fission — Save a new machine",
-                     "--filename=New machine.fission")
+                     "--filename=" + str(default))
     path = _path(output)
     if path is None or path.endswith(".fission"):
         return path
