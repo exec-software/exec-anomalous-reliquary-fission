@@ -46,7 +46,8 @@ def choose_image() -> str | None:
 
 
 def choose_library() -> str | None:
-    return _path(_dialog("--file-selection", "--directory", "--title=Fission — Open machine library"))
+    output = _dialog("--file-selection", "--directory", "--title=Fission — Open machine library")
+    return _path(output, directory=True)
 
 
 def confirm_library_item(label: str, name: str) -> bool:
@@ -135,13 +136,15 @@ def choose_installer() -> str | None:
                          "--file-filter=BIOS installer | *.iso *.ISO", "--file-filter=All Files | *"))
 
 
-def _path(output: bytes | None) -> str | None:
+def _path(output: bytes | None, *, directory=False) -> str | None:
     if output is None:
         return None
     # Discard only Zenity's record terminator. Spaces are part of the filename.
     path = output.removesuffix(b"\n")
-    if (not path.startswith(b"/") or path.startswith(b"//") or path.endswith(b"/")
+    if (not path.startswith(b"/") or path.startswith(b"//") or (not directory and path.endswith(b"/"))
             or any(c in path for c in b"\r\n\0")):
+        if directory:
+            raise RuntimeError("Zenity did not return a single local folder.")
         raise RuntimeError("Zenity did not return a single local image path.")
     return os.fsdecode(path)
 

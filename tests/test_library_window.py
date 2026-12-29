@@ -85,6 +85,16 @@ class LibraryWindowTests(unittest.TestCase):
             self.assertIn("--filename=" + str(self.folder / "New machine.fission"), dialog.call_args.args)
             self.assertIsNone(choose_library())
 
+    def test_library_picker_accepts_root_and_trailing_slashes_only_on_local_directories(self):
+        with patch("chooser._dialog") as dialog:
+            for path in ("/", "/Volumes/External disk/"):
+                dialog.return_value = os.fsencode(path) + b"\n"
+                self.assertEqual(choose_library(), path)
+            for output in (b"//server/\n", b"relative/\n", b"/one/\n/two/\n", b"/one\0/"):
+                dialog.return_value = output
+                with self.assertRaisesRegex(RuntimeError, "folder"):
+                    choose_library()
+
     def test_ambiguous_labels_require_confirmation_of_the_original_filename(self):
         first = Row("Foo|A.fission", "machine", "raw", 512, "ready")
         second = Row("Foo\nA.fission", "machine", "raw", 512, "ready")
