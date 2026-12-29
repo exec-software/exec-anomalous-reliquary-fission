@@ -148,6 +148,54 @@ class GuestKeyTests(unittest.TestCase):
         self.guard.assert_called_once_with("running")
         self.send.assert_not_called()
 
+    def test_altgr_wraps_each_printable_position_and_optional_shift_in_one_command(self):
+        letters = dict(enumerate("abcdefghijklmnopqrstuvwxyz1234567890", start=4))
+        punctuation = dict(enumerate((
+            "minus", "equal", "bracket_left", "bracket_right", "backslash", "backslash",
+            "semicolon", "apostrophe", "grave_accent", "comma", "dot", "slash",
+        ), start=45))
+        for position, code in {**letters, **punctuation, 100: "less"}.items():
+            for shift in (False, True):
+                with self.subTest(position=position, shift=shift):
+                    self.send.reset_mock()
+                    self.guest.type_altgr(position, shift, guard=self.guard)
+                    keys = ["alt_r", "shift", code] if shift else ["alt_r", code]
+                    self.send.assert_called_once_with("input-send-event", {"events": [
+                        {"type": "key", "data": {"key": {"type": "qcode", "data": name}, "down": down}}
+                        for down, order in ((True, keys), (False, reversed(keys))) for name in order
+                    ]})
+
+    def test_altgr_rejects_whitespace_navigation_modifiers_and_raw_values_before_planning(self):
+        forbidden = [*range(4), *range(40, 45), *range(57, 100), *range(101, 256),
+                     -1, 256, 4.0, True, None, "q", "ctrl", "alt_r", b"4", [4], {"type": "number", "data": 4}]
+        for key in forbidden:
+            with self.subTest(key=key), self.assertRaises(Refused):
+                self.guest.type_altgr(key, False, guard=self.guard)
+        for shift in (1, 0, "true", "ctrl", None):
+            with self.subTest(shift=shift), self.assertRaises(Refused):
+                self.guest.type_altgr(20, shift, guard=self.guard)
+        with self.assertRaises(Refused):
+            self.guest.type_altgr(20, False, guard=None)
+        self.guest.state.assert_not_called()
+        self.guest.planner.assert_not_called()
+        self.guard.assert_not_called()
+        self.send.assert_not_called()
+
+    def test_altgr_requires_the_typing_plan_and_last_moment_guard_before_any_modifier(self):
+        self.guest._drag = object()
+        with self.assertRaises(Refused):
+            self.guest.type_altgr(20, False, guard=self.guard)
+        self.guest._drag = None
+        self.guest.planner.side_effect = [{"expected": "paused"}, {"expected": "running"}, {"expected": "running"}]
+        self.guest.state.side_effect = ["paused", "running", "running", "paused", "running", "running"]
+        self.guard.return_value = False
+        for _ in range(4):
+            with self.assertRaises(Refused):
+                self.guest.type_altgr(20, True, guard=self.guard)
+        self.assertEqual(self.guest.planner.call_args_list, [call("transition", "running", "guest-type")] * 3)
+        self.guard.assert_called_once_with("running")
+        self.send.assert_not_called()
+
     def test_shift_is_pressed_and_released_in_the_same_checked_command(self):
         trace = Mock()
         trace.attach_mock(self.guest.state, "state")
@@ -202,7 +250,7 @@ class GuestKeyTests(unittest.TestCase):
         self.send.assert_not_called()
 
     def test_typed_key_refusal_and_monitor_loss_never_retry_an_event(self):
-        for send, key in ((self.guest.type_key, 97), (self.guest.type_position, 100)):
+        for send, key in ((self.guest.type_key, 97), (self.guest.type_position, 100), (self.guest.type_altgr, 20)):
             with self.subTest(key=key):
                 self.send.reset_mock()
                 self.send.side_effect = [CommandError("declined"), MonitorError("disconnected")]

@@ -267,15 +267,25 @@ class Session:
         """Send a keyboard position for the guest's own layout to interpret."""
         self._type_checked(position, shift, guard, physical=True)
 
-    def _type_checked(self, key, shift, guard, *, physical):
-        """Pair one key and optional Shift with their releases in one QMP call."""
+    def type_altgr(self, position, shift, *, guard):
+        """Pair right Alt with one printable position, never a standalone modifier."""
+        self._type_checked(position, shift, guard, physical=True, altgr=True)
+
+    def _type_checked(self, key, shift, guard, *, physical, altgr=False):
+        """Pair one key and its modifiers with their releases in one QMP call."""
         keys = _TYPING_POSITIONS if physical else _TYPING_KEYS
         if type(key) is not int or key not in keys or type(shift) is not bool:
             raise Refused("Unsupported guest typing key.")
+        # Exclude navigation, editing and whitespace even if ordinary typing
+        # accepts them. Right Alt can act as a shortcut in some guest layouts.
+        if altgr and (not physical or not (4 <= key <= 39 or 45 <= key <= 56 or key == 100)):
+            raise Refused("AltGr needs a printable guest key position.")
         code = keys[key]
         events = [_key_event(code, True), _key_event(code, False)]
         if shift:
             events = [_key_event("shift", True), *events, _key_event("shift", False)]
+        if altgr:
+            events = [_key_event("alt_r", True), *events, _key_event("alt_r", False)]
         try:
             self._check_input("guest-type", guard)
             self.monitor.execute("input-send-event", {"events": events})

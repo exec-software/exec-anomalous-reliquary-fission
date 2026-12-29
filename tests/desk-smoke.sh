@@ -90,12 +90,24 @@ if [[ ${FISSION_TEST_TYPING:-0} == 1 ]]; then
     cmp "$work/typing-original.img" "$work/typing.img"
 fi
 
-if [[ ${FISSION_TEST_PHYSICAL_KEYS:-0} == 1 ]]; then
+if [[ ${FISSION_TEST_PHYSICAL_KEYS:-0} == 1 || ${FISSION_TEST_ALTGR:-0} == 1 ]]; then
     for tool in setxkbmap xkbcomp; do
         command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }
     done
+fi
+
+if [[ ${FISSION_TEST_PHYSICAL_KEYS:-0} == 1 ]]; then
     python3 -I -B "$root/tests/physical_keys_smoke.py" "$launcher" "$work"
     cmp "$work/typing-original.img" "$work/typing.img"
+fi
+
+if [[ ${FISSION_TEST_ALTGR:-0} == 1 ]]; then
+    as --32 "$root/tests/altgr_guest.s" -o "$work/altgr.o"
+    ld -m elf_i386 -Ttext 0x7c00 --oformat binary -o "$work/altgr.img" "$work/altgr.o"
+    truncate -s 1M "$work/altgr.img"
+    cp -- "$work/altgr.img" "$work/altgr-original.img"
+    python3 -I -B "$root/tests/altgr_smoke.py" "$launcher" "$work"
+    cmp "$work/altgr-original.img" "$work/altgr.img"
 fi
 
 if [[ ${FISSION_TEST_POINTER:-0} == 1 || ${FISSION_TEST_LIVE_POINTER:-0} == 1 ||

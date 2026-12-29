@@ -31,7 +31,12 @@ INPUT_FRAME_MS = 1_000
 DRAG_LIMIT_MS = 15_000
 STREAMING = ("live", "pull")
 POINTER_VIEWS = ("trackpad", "drag", *STREAMING)
-TYPING_VIEWS = ("typing", "physical")
+TYPING_VIEWS = ("typing", "physical", "altgr")
+_TYPING_SWITCHES = {
+    ("typing", b"physical"): "physical",
+    ("physical", b"altgr"): "altgr",
+    ("altgr", b"plain"): "physical",
+}
 INPUT_VIEWS = ("keys", *TYPING_VIEWS, *POINTER_VIEWS)
 AUTOMATIC = ("watch", *INPUT_VIEWS)
 PROPOSALS = ("status", "pause", "resume", "shutdown")
@@ -421,14 +426,35 @@ class Desk:
         self.typing_stopped = failed
         self.view = "watch"
 
+    def switch_typing(self, button):
+        # Never reinterpret the rest of a word after an expired mode click.
+        verb, _, frame = button.partition(b" ")
+        target = _TYPING_SWITCHES.get((self.view, verb))
+        if (target is None or self.input_frame is None or self.input_frame[0] != self.revision
+                or frame != str(self.input_frame[1]).encode() or now_ms() >= self.input_frame[2]):
+            self.stop_typing(failed=True)
+            return
+        self.change_input_controls()
+        self.view = target
+        self.input_after = self.captures
+        self.input_notice = "-"
+
     def type_press(self, button):
         # The display emits one numbered keydown, never a text buffer.
         # Losing a character must also block a trailing Enter in that batch.
         mode = self.view
         verb, _, args = button.partition(b" ")
-        expected = b"position" if mode == "physical" else b"press"
+        # One sequence spans ordinary keys and AltGr combinations. The
+        # window cannot request a modifier outside an individual stroke.
+        send = None
+        if mode == "typing" and verb == b"press":
+            send = self.guest.type_key
+        elif mode in ("physical", "altgr") and verb == b"position":
+            send = self.guest.type_position
+        elif mode == "altgr" and verb == b"level3":
+            send = self.guest.type_altgr
         match = re.fullmatch(rb"([1-9][0-9]{0,17}) ([1-9][0-9]{0,17}) ([1-9][0-9]{0,9}) ([01])", args)
-        if verb != expected or not match or self.input_frame is None:
+        if send is None or not match or self.input_frame is None:
             self.stop_typing(failed=True)
             return
         revision, number, deadline = self.input_frame
@@ -448,7 +474,6 @@ class Desk:
             self.stop_typing(failed=True)
             return
         try:
-            send = self.guest.type_position if mode == "physical" else self.guest.type_key
             send(int(match[3]), match[4] == b"1", guard=current)
         except MonitorError:
             raise
@@ -612,21 +637,11 @@ class Desk:
                 # The window has already selected Live drag. If its frame
                 # expired in transit, retire both sides of that selection.
                 self.finish_drag("Drag not confirmed")
-            elif self.view in TYPING_VIEWS and button.startswith(b"physical"):
-                # The same integer can mean different keys in the two modes.
-                # A stale switch must not let the rest of a word through.
-                if (self.view != "typing" or self.input_frame is None
-                        or button != f"physical {self.input_frame[1]}".encode()
-                        or now_ms() >= self.input_frame[2]):
-                    self.stop_typing(failed=True)
-                else:
-                    self.change_input_controls()
-                    self.view = "physical"
-                    self.input_after = self.captures
-                    self.input_notice = "-"
+            elif self.view in TYPING_VIEWS and button.startswith((b"physical", b"altgr", b"plain")):
+                self.switch_typing(button)
             elif self.view in TYPING_VIEWS and button in (b"done", b"missed"):
                 self.stop_typing(failed=button == b"missed")
-            elif self.view in TYPING_VIEWS and button.startswith((b"press", b"position")):
+            elif self.view in TYPING_VIEWS and button.startswith((b"press", b"position", b"level3")):
                 self.type_press(button)
             elif self.view == "pull" and button == b"release" and self.drag_handle is not None:
                 self.finish_drag("Sent drag")

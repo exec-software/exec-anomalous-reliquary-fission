@@ -431,12 +431,24 @@ letter key to the right of Tab produces Y in a US guest and Z in a
 German guest, regardless of the host layout. This leaves the guest's
 keyboard settings unchanged.
 
-Press **Esc** to stop. Choosing **Type in guest** again starts in
-standard mode. Earlier display providers omit **Physical keys**.
-Neither mode sends Ctrl, Alt, AltGr, Meta, held-key repeats or clipboard
-paste. Physical keys supports the extra ISO key next to left Shift.
-An unsupported key such as a function key stops typing. Use the separate
-GTK console for other keys or input methods.
+Physical keys supports the extra ISO key next to left Shift. Earlier
+display providers omit **Physical keys**. An unsupported key such as a
+function key stops typing. Use the separate GTK console for Ctrl, left
+Alt, Meta, held-key repeats, clipboard paste or composed text.
+
+#### Type with AltGr
+
+If the guest uses Right Alt for text, click **Enable AltGr** in
+**Physical keys**. Wait for **AltGr enabled**, then hold Right Alt and
+press a letter, number or punctuation key. You can also hold Shift.
+On a German guest layout, Right Alt with Q types `@` and Right Alt
+with E types `€`. Other guests may run shortcuts instead.
+
+Fission sends a complete press and release for each combination. You
+can keep holding Right Alt for the next character. Ctrl with left Alt
+doesn't substitute for Right Alt. Click **Disable AltGr** to keep typing
+by position, or press **Esc** to stop. Reconnecting always starts in
+standard mode with AltGr off.
 
 ### Use the guest mouse
 
