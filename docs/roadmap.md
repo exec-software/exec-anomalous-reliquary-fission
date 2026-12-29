@@ -159,7 +159,9 @@
 
 - [AltGr](adr/0030-guest-altgr.md) can be enabled inside Physical keys.
   Each character carries its own right Alt press and release. The
-  guest chooses how to interpret its keyboard layout.
+  guest chooses how to interpret its keyboard layout. Verified the
+  press and release bytes for all 49 supported positions with and
+  without Shift on both KVM and TCG.
 
 ## Remaining release work
 

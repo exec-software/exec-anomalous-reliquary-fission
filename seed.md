@@ -394,6 +394,7 @@ FISSION_TEST_MEDIA=1 tests/desk-smoke.sh
 FISSION_TEST_PREVIEW=1 tests/desk-smoke.sh
 FISSION_TEST_TYPING=1 tests/desk-smoke.sh
 FISSION_TEST_PHYSICAL_KEYS=1 tests/desk-smoke.sh
+FISSION_TEST_ALTGR=1 tests/desk-smoke.sh
 FISSION_TEST_POINTER=1 tests/desk-smoke.sh
 FISSION_TEST_WHEEL=1 tests/desk-smoke.sh
 FISSION_TEST_LIVE_POINTER=1 tests/desk-smoke.sh
@@ -478,6 +479,19 @@ Guard the switch from button-down. Waiting until button-up allowed
 a letter typed during the click to use the previous mapping. The
 private test holds the layout button, presses Y and Enter, then checks
 that neither key reached the BIOS before releasing the button.
+
+The [AltGr test](tests/altgr_smoke.py) uses the same private XKB setup
+and libXtst to press the physical right Alt key. On US, German and
+French layouts the display reports position 230 and modifier bit 512.
+Those fields cannot tell us whether the guest will type a symbol or
+run a shortcut. Require a new press after enabling AltGr. See
+[ADR 0030](docs/adr/0030-guest-altgr.md).
+
+The [guest](tests/altgr_guest.s) records raw PS/2 bytes in its VGA image.
+While the operator still holds Right Alt, Q must already have produced
+`e0 38 10 90 e0 b8`. A BIOS text buffer would hide the missing release
+if the last two bytes were lost. The test also checks Shift, focus loss,
+held keys across a mode switch and rejection through the request pipe.
 
 The [trackpad test](tests/pointer_smoke.py) uses the same Pillow setup.
 The [PS/2 guest](tests/pointer_guest.s) draws coordinates and button
