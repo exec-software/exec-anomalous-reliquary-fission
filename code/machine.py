@@ -207,7 +207,7 @@ def restore_snapshot(destination, snapshot: Snapshot) -> Iterator[Machine]:
 
 
 @contextmanager
-def _create_bundle(destination, source, kind, capacity, *, snapshot=False, initialize=None):
+def _create_bundle(destination, source, kind, capacity, *, snapshot=False, initialize=None, unpack=None):
     path = Path(destination)
     suffix = ".fission-snapshot" if snapshot else ".fission"
     if path.suffix != suffix:
@@ -230,7 +230,10 @@ def _create_bundle(destination, source, kind, capacity, *, snapshot=False, initi
             fd = os.open(_DISKS[kind], _CREATE | os.O_RDWR, 0o600, dir_fd=directory)
             held.callback(os.close, fd)
             _lock(fd)
-            if source.kind == "iso":
+            if unpack is not None:
+                # Stream directly into the quota-approved, unpublished disk.
+                unpack(fd)
+            elif source.kind == "iso":
                 os.ftruncate(fd, capacity)
             else:
                 _copy_disk(source, fd)
@@ -245,7 +248,7 @@ def _create_bundle(destination, source, kind, capacity, *, snapshot=False, initi
                 _verify(fd, digest)
                 data = f"fission.snapshot.v1 {kind} {capacity} {digest}\n".encode("ascii")
             else:
-                if isinstance(source, Snapshot):
+                if isinstance(source, Snapshot) or unpack is not None:
                     _verify(fd, source.digest)
                 data = f"fission.machine.v1 {kind} {capacity}\n".encode("ascii")
             name = _SNAPSHOT if snapshot else _MARKER

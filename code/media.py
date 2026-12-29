@@ -39,7 +39,7 @@ class _Selection(Media):
     original: os.stat_result
 
 
-def _check_qcow2(fd: int, header: bytes, size: int) -> None:
+def _check_qcow2(header: bytes, size: int, read) -> None:
     # Only self-contained, clean images. Never follow a backing chain or a
     # data-file reference, even when its name looks local.
     if len(header) < 104:
@@ -73,7 +73,7 @@ def _check_qcow2(fd: int, header: bytes, size: int) -> None:
             raise ValueError("unsupported qcow2 header extension")
     # The feature name table is descriptive. Reject all other extensions,
     # including references whose corresponding feature flag is absent.
-    extensions = os.pread(fd, cluster - start, start)
+    extensions = read(cluster - start, start)
     offset = 0
     while offset + 8 <= len(extensions):
         tag, length = struct.unpack_from(">II", extensions, offset)
@@ -106,8 +106,10 @@ def _check_iso(fd: int, size: int) -> None:
 
 def _identify(fd: int, size: int) -> str:
     header = os.pread(fd, 512, 0)
+    if header.startswith(b"fission.archive."):
+        raise ValueError("Use restore-archive to create a machine before booting this archive.")
     if header.startswith(b"QFI\xfb"):
-        _check_qcow2(fd, header, size)
+        _check_qcow2(header, size, lambda length, offset: os.pread(fd, length, offset))
         return "qcow2"
     # A hybrid ISO can also carry a valid hard disk boot signature.
     if os.pread(fd, 7, 16 * 2048) == b"\x01CD001\x01":
@@ -124,6 +126,8 @@ def open_media(path: str) -> Iterator[Media]:
     # The graphical picker can show the internal disk beside its marker.
     # Do not mistake it for an ordinary image and skip snapshot verification.
     target = Path(path).absolute()
+    if target.suffix.lower() == ".fission-archive":
+        raise ValueError("Use restore-archive to create a machine before booting this archive.")
     if target.parent.suffix == ".fission-snapshot" and target.name in ("disk.img", "disk.qcow2"):
         raise ValueError("Select snapshot.fission to verify and restore this disk.")
     # O_PATH allows us to reject devices, FIFOs and symlinks before opening
@@ -174,20 +178,24 @@ def check_source(image: Media) -> os.stat_result:
 
 def validate_disk(fd: int, kind: str, capacity: int) -> None:
     """Recheck saved geometry on open and again at the end of setup."""
+    validate_layout(kind, capacity, os.fstat(fd).st_size, lambda length, offset: os.pread(fd, length, offset))
+
+
+def validate_layout(kind: str, capacity: int, size: int, read) -> None:
+    """Validate disk geometry using at most the first qcow2 cluster (2 MiB)."""
     if (kind not in ("raw", "qcow2") or type(capacity) is not int
             or not 512 <= capacity <= MAX_DISK_BYTES or capacity % 512):
         raise ValueError("invalid saved disk capacity or format")
-    size = os.fstat(fd).st_size
     if kind == "raw":
         # A blank installer target need not have a boot signature yet.
         if size != capacity:
             raise ValueError("The raw disk size differs from its saved capacity.")
     else:
-        header = os.pread(fd, 512, 0)
+        header = read(512, 0)
         if (header[:4] != b"QFI\xfb" or size > capacity + QCOW_METADATA_BYTES
                 or int.from_bytes(header[24:32], "big") != capacity):
             raise ValueError("The qcow2 disk does not match its saved geometry.")
-        _check_qcow2(fd, header, size)
+        _check_qcow2(header, size, read)
 
 
 def _check_drive(media: Media) -> os.stat_result:

@@ -97,6 +97,29 @@ the snapshot proves both rollback and independence. The [desktop test](tests/sna
 checks cancellation, checksum review and recovery without a guest. Run it
 with `FISSION_TEST_SNAPSHOT=1 tests/desk-smoke.sh` or as part of the package test.
 
+### Check a removable disk transfer
+
+Run `python3 -I -B -m unittest discover -s tests -p 'test_archive*.py'`.
+The [archive tests](tests/test_archive.py) simulate non-private file
+modes, unavailable quota, changed data and publication races. The
+[guest tests](tests/test_archive_session.py) run the three offline commands
+with only Python on PATH. They remove the source before restoring and
+remove the archive before the second boot.
+
+On a mounted exFAT volume we measured 0755 for a newly created directory
+and file even with a private umask. Check the actual open descriptor
+before writing any guest data. With a disposable machine, try a normal
+export first, then explicitly allow a shared file. Check and restore it
+on a private filesystem. Compare the restored disk to the original before
+booting either. Use both a sparse raw disk and a qcow2 disk. Confirm that
+a case-only change of destination name cannot replace the first backup.
+See [ADR 0031](docs/adr/0031-portable-archives.md).
+
+A single changed bit in our 16 MiB BIOS fixture's compressed stream
+left the decompressed bytes identical. Test both levels independently.
+The file checksum includes the header and the compressed bytes exactly
+once, even if a decompressor returns part of the input for a later call.
+
 ### Verify folder storage
 
 ```sh

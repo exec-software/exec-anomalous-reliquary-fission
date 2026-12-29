@@ -146,6 +146,17 @@ def parse_args():
     for command in (check, restore):
         command.add_argument("snapshot", type=Path, help=".fission-snapshot directory or its snapshot.fission file")
     restore.add_argument("destination", type=Path, help="new NAME.fission directory")
+    archive = commands.add_parser("archive", help="compress an offline machine or snapshot into one disk archive",
+                                  allow_abbrev=False)
+    archive.add_argument("source", type=Path, help=".fission machine or .fission-snapshot directory or marker")
+    archive.add_argument("destination", type=Path, help="new NAME.fission-archive file")
+    archive.add_argument("--allow-shared", action="store_true",
+                         help="allow an unencrypted, readable copy on a trusted drive without private file modes")
+    verify = commands.add_parser("check-archive", help="check a portable disk archive without restoring it")
+    recover = commands.add_parser("restore-archive", help="restore a portable disk archive as a new private machine")
+    for command in (verify, recover):
+        command.add_argument("archive", type=Path, help="NAME.fission-archive file")
+    recover.add_argument("destination", type=Path, help="new NAME.fission directory on a Linux filesystem")
     setup = commands.add_parser("open", help="review a local image, saved machine or disk snapshot")
     setup.add_argument("image", nargs="?", help="skip the file picker with a local image")
     setup.add_argument("--assistant", type=Path, metavar="MODEL.gguf",
@@ -521,6 +532,16 @@ def main(args):
 
     # Offline recovery needs only the disk adapter. It never initializes
     # a session, builds the SDK or starts the provider.
+    if args.mode in ("archive", "check-archive", "restore-archive"):
+        from archives import create_archive, read_archive
+        if args.mode == "archive":
+            info = create_archive(args.source, args.destination, allow_shared=args.allow_shared)
+            event = "archived"
+        else:
+            info = read_archive(args.archive, destination=getattr(args, "destination", None))
+            event = "restored" if args.mode == "restore-archive" else "checked"
+        emit(event, media=info.kind, capacity=info.capacity, sha256=info.digest, archive_bytes=info.archive_bytes)
+        return 0
     if args.mode == "storage":
         usage = storage(args.directory, 0 if args.clear else args.limit)
         if args.json:
