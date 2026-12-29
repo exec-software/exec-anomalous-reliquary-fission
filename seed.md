@@ -493,6 +493,12 @@ While the operator still holds Right Alt, Q must already have produced
 if the last two bytes were lost. The test also checks Shift, focus loss,
 held keys across a mode switch and rejection through the request pipe.
 
+Give separate XTest strokes distinct timestamps. On the private X server,
+24 of 25 immediate right Alt release and press pairs became a single SDL
+repeat. With a 10 ms pause SDL reported all 25 as separate events.
+This matters after the pre-held AltGr check. A repeat cannot enable a
+modifier that was already held when the operator switched modes.
+
 The [trackpad test](tests/pointer_smoke.py) uses the same Pillow setup.
 The [PS/2 guest](tests/pointer_guest.s) draws coordinates and button
 transitions into the VGA image. The test reads the rendered window,

@@ -38,7 +38,11 @@ def keyboard(display):
         pressed = []
         try:
             for key in keys:
-                if not xtest.XTestFakeKeyEvent(connection, key, 1, 0):
+                # SDL's X11 repeat filter can combine a release and the
+                # next press in the same millisecond. Give each distinct
+                # stroke its own server timestamp, including denied chords.
+                delay_ms = 10 if not pressed else 0
+                if not xtest.XTestFakeKeyEvent(connection, key, 1, delay_ms):
                     raise RuntimeError(f"XTest refused key {key}.")
                 pressed.append(key)
             x11.XSync(connection, 0)
@@ -118,6 +122,7 @@ def exercise(launcher, base):
             choose(275, "altgr")
             tap(q)
             wait("altgr")
+        wait("altgr")  # Drain the pre-held key's release before the new press.
         state = fields()
         level = f"level3 1 {state[15]} 20 0"
         for line in (level, state[0] + " " + level, "plain " + state[15], "guest-type", "pause"):
