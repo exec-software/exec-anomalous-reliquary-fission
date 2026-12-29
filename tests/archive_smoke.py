@@ -48,7 +48,7 @@ esac
     probe.chmod(0o700)
     os.environ["PATH"] = str(base) + os.pathsep + os.environ["PATH"]
     with tempfile.NamedTemporaryFile(dir=volume) as trial:
-        shared = bool(os.fstat(trial.fileno()).st_mode & 0o077)
+        shared = bool(os.fstat(trial.fileno()).st_mode & 0o044)
 
     def act(action, destination=None, *, confirm=False):
         (base / "pick").write_text(str(destination) + "\n" if destination else "")

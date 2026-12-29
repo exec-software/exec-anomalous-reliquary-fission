@@ -75,6 +75,15 @@ class ArchiveSelectionTests(unittest.TestCase):
                 export_archive(disk, self.folder / "Damaged.fission-archive")
         self.assertEqual(list(self.folder.iterdir()), [self.archive])
 
+    def test_confirmation_depends_on_read_access(self):
+        with open_machine(self.machine) as disk:
+            for mode in (0o711, 0o640, 0o604):
+                with self.subTest(mode=oct(mode)), output_mode(mode):
+                    confirm = Mock(return_value=True)
+                    export_archive(disk, self.archive, confirm_shared=confirm)
+                    self.assertEqual(confirm.call_count, int(mode != 0o711))
+                    self.archive.unlink()
+
     def test_cancel_keeps_candidate_empty_and_permission_is_one_use(self):
         events = []
 
