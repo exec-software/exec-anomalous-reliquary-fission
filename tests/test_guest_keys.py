@@ -81,7 +81,7 @@ class GuestKeyTests(unittest.TestCase):
             self.guest.tap_key("right", guard=self.guard)
         self.assertEqual(self.send.call_count, 2)
 
-    def test_typing_maps_only_physical_keys_and_pairs_down_with_up(self):
+    def test_typing_maps_supported_logical_keycodes_and_pairs_down_with_up(self):
         expected = {ord(c): c for c in "abcdefghijklmnopqrstuvwxyz0123456789"}
         expected.update(zip(map(ord, "\b\t\r `-=[]\\;',./"), (
             "backspace", "tab", "ret", "spc", "grave_accent", "minus", "equal", "bracket_left",
@@ -97,21 +97,75 @@ class GuestKeyTests(unittest.TestCase):
                     for down in (True, False)
                 ]})
 
+    def test_physical_positions_follow_keyboard_rows_including_both_iso_keys(self):
+        rows = (
+            (range(4, 30), "abcdefghijklmnopqrstuvwxyz"),
+            (range(30, 40), "1234567890"),
+            ((40, 42, 43, 44), ("ret", "backspace", "tab", "spc")),
+            (range(45, 51), ("minus", "equal", "bracket_left", "bracket_right", "backslash", "backslash")),
+            (range(51, 57), ("semicolon", "apostrophe", "grave_accent", "comma", "dot", "slash")),
+            (range(79, 83), ("right", "left", "down", "up")),
+            ((100,), ("less",)),
+        )
+        for positions, codes in rows:
+            for position, code in zip(positions, codes, strict=True):
+                with self.subTest(position=position):
+                    self.send.reset_mock()
+                    self.guest.type_position(position, False, guard=self.guard)
+                    self.send.assert_called_once_with("input-send-event", {"events": [
+                        {"type": "key", "data": {"key": {"type": "qcode", "data": code}, "down": down}}
+                        for down in (True, False)
+                    ]})
+
+    def test_physical_position_rejects_escape_modifiers_keypad_and_raw_key_data_before_planning(self):
+        forbidden = [*range(4), 41, *range(57, 79), *range(83, 100), *range(101, 256),
+                     1073741903, -1, 256, 4.0, True, None, "4", b"4", [4], {"type": "number", "data": 4}]
+        for position in forbidden:
+            with self.subTest(position=position), self.assertRaises(Refused):
+                self.guest.type_position(position, False, guard=self.guard)
+        for shift in (1, 0, "true", "ctrl", None):
+            with self.subTest(shift=shift), self.assertRaises(Refused):
+                self.guest.type_position(4, shift, guard=self.guard)
+        with self.assertRaises(Refused):
+            self.guest.type_position(4, False, guard=None)
+        self.guest.state.assert_not_called()
+        self.guest.planner.assert_not_called()
+        self.guard.assert_not_called()
+        self.send.assert_not_called()
+
+    def test_physical_position_requires_an_attended_running_guest_and_no_active_drag(self):
+        self.guest._drag = object()
+        with self.assertRaises(Refused):
+            self.guest.type_position(4, False, guard=self.guard)
+        self.guest.planner.assert_not_called()
+        self.guest._drag = None
+        self.guest.state.side_effect = ["paused", "running", "paused", "running", "running"]
+        self.guard.return_value = False
+        for _ in range(3):
+            with self.assertRaises(Refused):
+                self.guest.type_position(4, False, guard=self.guard)
+        self.assertEqual(self.guest.planner.call_args_list, [call("transition", "running", "guest-type")] * 2)
+        self.guard.assert_called_once_with("running")
+        self.send.assert_not_called()
+
     def test_shift_is_pressed_and_released_in_the_same_checked_command(self):
         trace = Mock()
         trace.attach_mock(self.guest.state, "state")
         trace.attach_mock(self.guest.planner, "plan")
         trace.attach_mock(self.guard, "guard")
         trace.attach_mock(self.send, "send")
-        self.guest.type_key(ord("a"), True, guard=self.guard)
-        self.assertEqual(trace.mock_calls, [
-            call.state(), call.plan("transition", "running", "guest-type"),
-            call.state(), call.guard("running"),
-            call.send("input-send-event", {"events": [
-                {"type": "key", "data": {"key": {"type": "qcode", "data": code}, "down": down}}
-                for code, down in (("shift", True), ("a", True), ("a", False), ("shift", False))
-            ]}),
-        ])
+        for send, key in ((self.guest.type_key, ord("a")), (self.guest.type_position, 4)):
+            with self.subTest(key=key):
+                trace.reset_mock()
+                send(key, True, guard=self.guard)
+                self.assertEqual(trace.mock_calls, [
+                    call.state(), call.plan("transition", "running", "guest-type"),
+                    call.state(), call.guard("running"),
+                    call.send("input-send-event", {"events": [
+                        {"type": "key", "data": {"key": {"type": "qcode", "data": code}, "down": down}}
+                        for code, down in (("shift", True), ("a", True), ("a", False), ("shift", False))
+                    ]}),
+                ])
 
     def test_typing_rejects_escape_modifiers_text_and_noncanonical_values(self):
         for key in (27, 0, 10, 127, 65, 33, 1073742048, 1073742049, 1073742050, 1073742051,
@@ -148,10 +202,13 @@ class GuestKeyTests(unittest.TestCase):
         self.send.assert_not_called()
 
     def test_typed_key_refusal_and_monitor_loss_never_retry_an_event(self):
-        self.send.side_effect = [CommandError("declined"), MonitorError("disconnected")]
-        with self.assertRaises(Refused):
-            self.guest.type_key(97, True, guard=self.guard)
-        self.send.assert_called_once()
-        with self.assertRaisesRegex(MonitorError, "disconnected"):
-            self.guest.type_key(97, False, guard=self.guard)
-        self.assertEqual(self.send.call_count, 2)
+        for send, key in ((self.guest.type_key, 97), (self.guest.type_position, 100)):
+            with self.subTest(key=key):
+                self.send.reset_mock()
+                self.send.side_effect = [CommandError("declined"), MonitorError("disconnected")]
+                with self.assertRaises(Refused):
+                    send(key, True, guard=self.guard)
+                self.send.assert_called_once()
+                with self.assertRaisesRegex(MonitorError, "disconnected"):
+                    send(key, False, guard=self.guard)
+                self.assertEqual(self.send.call_count, 2)

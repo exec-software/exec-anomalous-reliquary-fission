@@ -34,6 +34,18 @@ _TYPING_KEYS = {
     (1 << 30) | 81: "down", (1 << 30) | 82: "up",
 }
 
+# USB keyboard page positions, independent of the host's active layout.
+# ANSI backslash and ISO hash share a PC scan code. The extra ISO key
+# beside left Shift has a distinct scan code, named "less" by QEMU.
+_TYPING_POSITIONS = {
+    **dict(enumerate("abcdefghijklmnopqrstuvwxyz1234567890", start=4)),
+    40: "ret", 42: "backspace", 43: "tab", 44: "spc",
+    45: "minus", 46: "equal", 47: "bracket_left", 48: "bracket_right",
+    49: "backslash", 50: "backslash", 51: "semicolon", 52: "apostrophe",
+    53: "grave_accent", 54: "comma", 55: "dot", 56: "slash",
+    79: "right", 80: "left", 81: "down", 82: "up", 100: "less",
+}
+
 
 def _key_event(code, down):
     return {"type": "key", "data": {"key": {"type": "qcode", "data": code}, "down": down}}
@@ -248,10 +260,19 @@ class Session:
             raise Refused("QEMU declined the guest key.") from exc
 
     def type_key(self, keycode, shift, *, guard):
+        """Type a logical SDL key using the US key map."""
+        self._type_checked(keycode, shift, guard, physical=False)
+
+    def type_position(self, position, shift, *, guard):
+        """Send a keyboard position for the guest's own layout to interpret."""
+        self._type_checked(position, shift, guard, physical=True)
+
+    def _type_checked(self, key, shift, guard, *, physical):
         """Pair one key and optional Shift with their releases in one QMP call."""
-        if type(keycode) is not int or keycode not in _TYPING_KEYS or type(shift) is not bool:
+        keys = _TYPING_POSITIONS if physical else _TYPING_KEYS
+        if type(key) is not int or key not in keys or type(shift) is not bool:
             raise Refused("Unsupported guest typing key.")
-        code = _TYPING_KEYS[keycode]
+        code = keys[key]
         events = [_key_event(code, True), _key_event(code, False)]
         if shift:
             events = [_key_event("shift", True), *events, _key_event("shift", False)]
