@@ -25,6 +25,7 @@ from provider import CaptureError, Refused, launch
 
 REVIEW_MS = 30_000
 WATCH_INTERVAL_MS = 250
+STREAM_INTERVAL_MS = 30
 MOTION_REFRESH_MS = 60
 WATCH_TIMEOUT_MS = 3_000
 INPUT_FRAME_MS = 1_000
@@ -65,6 +66,7 @@ class Desk:
         if requests and model is not None:
             raise Refused("Choose one source of assistant requests.")
         self.guest = guest
+        self.stream = getattr(guest, "stream_status", None) == "ready"
         self.saved = getattr(guest, "persistent", False) is True
         self.worker = worker
         self.receipt = emit
@@ -330,6 +332,8 @@ class Desk:
 
     def hide_screen(self):
         self.release_drag()
+        if self.stream:
+            self.guest.close_stream()
         if self.preview is not None:
             self.preview.unlink(missing_ok=True)
         self.image_owner = None
@@ -380,7 +384,10 @@ class Desk:
         staging = self.preview.with_suffix(".tmp")
         try:
             started = now_ms()
-            state = self.guest.act("screen", staging, guard=current)
+            transport = {}
+            if automatic and self.stream and self.guest.stream_status != "fallback":
+                transport["stream"] = True
+            state = self.guest.act("screen", staging, guard=current, **transport)
             if not current(state) or staging.stat().st_size > 16 * 1024 * 1024:
                 return
             staging.chmod(0o600)
@@ -404,6 +411,8 @@ class Desk:
             staging.unlink(missing_ok=True)
             if self.view == "unavailable":
                 self.release_drag()
+                if self.stream:
+                    self.guest.close_stream()
                 self.preview.unlink(missing_ok=True)
                 self.image_owner = None
                 self.input_frame = None
@@ -654,6 +663,8 @@ class Desk:
             elif self.view in ("keys", "trackpad") and button.startswith((b"tap ", b"click ", b"move ", b"scroll ")):
                 self.viewer_gesture(button)
             elif button == b"freeze" and self.view == "watch":
+                if self.stream:
+                    self.guest.close_stream()
                 self.typing_stopped = False
                 self.watch_due = None
                 self.view = "preview"
@@ -665,7 +676,8 @@ class Desk:
             elif button == f"shown {self.captures}".encode():
                 # Only the current submitted image can schedule another.
                 if self.watch_due is None:
-                    self.watch_due = now_ms() + WATCH_INTERVAL_MS
+                    fast = self.stream and self.guest.stream_status != "fallback"
+                    self.watch_due = now_ms() + (STREAM_INTERVAL_MS if fast else WATCH_INTERVAL_MS)
                 if self.view in INPUT_VIEWS and self.captures > self.input_after:
                     # Keep the last displayed frame valid while the next
                     # travels to the window. Repaints never extend its life.
@@ -795,6 +807,8 @@ class Desk:
                   plan["accelerator"], self.state, review, seconds, notice, channel,
                   self.target, self.generation, "saved" if self.saved else "temporary", self.view,
                   self.captured if self.image_owner else "-", self.captures)
+        if self.stream:
+            fields += (self.guest.stream_status,)
         return "|".join(map(str, fields))
 
 
@@ -964,7 +978,8 @@ def run_desk(commands, scratch, args, executable, media, plan, planner, emit, da
         command = [*command, path]
         if dark:
             command.append("--dark")
-        with launch(executable, media, plan, planner, args.window, cdrom=cdrom) as guest:
+        with launch(executable, media, plan, planner, args.window, cdrom=cdrom,
+                    stream=getattr(args, "stream", False)) as guest:
             supervise(command, guest, worker, model, args.requests, emit, path, plan, recorder,
                       registration if model is not None else None)
 

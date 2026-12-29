@@ -64,7 +64,7 @@ class Choice(NamedTuple):
     memory: str
     cores: str
     engine: str
-    console: bool
+    console: int  # 0 desk preview, 1 separate window, 2 local stream
     dark: bool
     storage: str = "temporary"
     capacity: str = "8"
@@ -75,14 +75,14 @@ def parse_setup(reply):
     if reply == b"cancel\n":
         return None
     match = re.fullmatch(rb"(start|choose|cdrom|snapshot|archive|check|restore|save|reset|usage) ([1-9][0-9]{1,3}) "
-                         rb"([1-4]) (kvm|tcg) ([01]) ([01]) (temporary|create|saved|snapshot|archive) "
+                         rb"([1-4]) (kvm|tcg) ([012]) ([01]) (temporary|create|saved|snapshot|archive) "
                          rb"(1|2|4|8|16|32)( remember)?\n",
                          reply)
     if (not match or not 64 <= int(match[2]) <= 4096
             or (match[9] and match[7] != b"create")):
         raise Refused("The setup window did not confirm a valid machine.")
     action, memory, cores, engine, console, dark, storage, capacity = (v.decode("ascii") for v in match.groups()[:8])
-    return Choice(action, memory, cores, engine, console == "1", dark == "1", storage, capacity, bool(match[9]))
+    return Choice(action, memory, cores, engine, int(console), dark == "1", storage, capacity, bool(match[9]))
 
 
 def _amount(size):

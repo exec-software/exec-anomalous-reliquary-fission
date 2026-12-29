@@ -37,6 +37,7 @@ struct panel
   view: text
   captured: text
   frame_number: text
+  transport: text
 end struct
 
 fn snapshot(parts: vec<text>) -> panel
@@ -48,7 +49,8 @@ fn snapshot(parts: vec<text>) -> panel
     notice: vec_get(parts, 8).unwrap(), pipe: vec_get(parts, 9).unwrap(),
     target: vec_get(parts, 10).unwrap(), generation: vec_get(parts, 11).unwrap(),
     saved: vec_get(parts, 12).unwrap() == "saved", view: vec_get(parts, 13).unwrap(),
-    captured: vec_get(parts, 14).unwrap(), frame_number: vec_get(parts, 15).unwrap()
+    captured: vec_get(parts, 14).unwrap(), frame_number: vec_get(parts, 15).unwrap(),
+    transport: vec_get(parts, 16).unwrap_or("-")
   }
 end fn
 
@@ -404,6 +406,10 @@ fn show_screen(output: i64, p: panel, dark: bool, hover: text, image: i32, keys:
   let pointing = pointer_view(p)
   let c = desk_chrome(0, dark, hover, not typing and not blocked)
   let watching = automatic(p)
+  let mut watch_label = "Auto refresh on"
+  if p.transport == "ready" then watch_label = "Starting stream" end if
+  if p.transport == "stream" then watch_label = "Streaming locally" end if
+  if p.transport == "fallback" then watch_label = "Using stills" end if
   if typing then
     c.page = ring(c.page, depth_surface, role_accent, 428, 50, 7, true)
     let mode = if p.view == "typing" then "TYPING IN GUEST" else "PHYSICAL KEYS" end if
@@ -432,7 +438,7 @@ fn show_screen(output: i64, p: panel, dark: bool, hover: text, image: i32, keys:
     if status != "-" then label(c, 551, 37, status, text_label, role_display) end if
   else
     label(c, 434, 37, "GUEST SCREEN", text_ambient, role_ink)
-    if p.view == "watch" and keys.available then label(c, 575, 37, "Auto refresh on", text_label, role_display) end if
+    if p.view == "watch" and keys.available then label(c, 575, 37, watch_label, text_label, role_display) end if
   end if
   c.page = corner_marks(c.page, depth_surface, if typing or pointing then role_accent else role_line end if, 35, 118, 930, 664, 12)
   if image > 0 then
@@ -446,7 +452,7 @@ fn show_screen(output: i64, p: panel, dark: bool, hover: text, image: i32, keys:
     label(c, 373, 417, "Screen unavailable", text_reading, role_display)
     label(c, 373, 485, "Refresh or return to the controls.", text_label, role_ink)
   end if
-  let prefix = if watching then "Frame " else "Still " end if
+  let prefix = if p.transport == "stream" then "Stream " else if watching then "Frame " else "Still " end if end if
   let caption = if image > 0 then prefix + p.frame_number + "   /   " + p.captured else "No image" end if
   let state = if p.state == "paused" then "Guest paused" else "Guest running" end if
   if typing then
@@ -514,7 +520,7 @@ fn show_screen(output: i64, p: panel, dark: bool, hover: text, image: i32, keys:
     label(c, 43, 945, "Guest " + p.target + "   /   " + caption, text_label, role_ink)
     label(c, 543, 945, "Click to send one key. Your keyboard stays local.", text_label, role_ink)
   else
-    label(c, 43, 833, caption + "   /   " + if watching then "Auto refresh on" else state end if,
+    label(c, 43, 833, caption + "   /   " + if watching then watch_label else state end if,
           text_label, role_display)
     label(c, 43, 945, "Guest " + p.target + "   /   Generation " + p.generation, text_label, role_ink)
     label(c, 543, 945, if blocked then "Click or press Esc for shortcuts." else "No input is sent to the guest." end if,
@@ -532,7 +538,7 @@ fn show_screen(output: i64, p: panel, dark: bool, hover: text, image: i32, keys:
     if image > 0 then button(c, 543, 808, "keys", "Guest keys", if blocked then "" else "K" end if, false) end if
   else if p.view != "keys" and not typing and not pointing then
     if image > 0 and watch_action(p) != "" then
-      button(c, 321, 808, "watch", "Auto refresh", "A", false)
+      button(c, 321, 808, "watch", if p.transport == "ready" then "Start stream" else "Auto refresh" end if, "A", false)
     end if
     button(c, 543, 808, "refresh", "Refresh", "R", true)
   end if
@@ -756,10 +762,13 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
     if read.is_error() then return read.unwrap_error() end if
     let raw = read.unwrap()
     let fields = split(raw, "|")
-    if vec_length(fields) != 16 then return "Invalid session snapshot." end if
+    if vec_length(fields) != 16 and vec_length(fields) != 17 then return "Invalid session snapshot." end if
     let storage = vec_get(fields, 12).unwrap()
     if storage != "saved" and storage != "temporary" then return "Invalid storage mode." end if
     let p = snapshot(fields)
+    if p.transport != "-" and p.transport != "ready" and p.transport != "stream" and p.transport != "fallback" then
+      return "Invalid guest display."
+    end if
     if p.view != "desk" and p.view != "preview" and p.view != "unavailable" and not automatic(p) then
       return "Invalid guest view."
     end if
@@ -842,7 +851,8 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
     # event still participates in cancellation if it leaves the pad or is stale.
     let sample = streaming(p) and pad.selected == p.view and pad.dragging and pad.buttons == 1 and pressed == "move" and
                  pad.source != "" and pad.spent != p.frame_number and image > 0 and not suspended
-    let event = dp_wait(session, if sample then 0 else if automatic(p) then 40 else 120 end if)
+    let interval = if p.transport == "stream" then 12 else if automatic(p) then 40 else 120 end if end if
+    let event = dp_wait(session, if sample then 0 else interval end if)
     if event.is_error() then return event.unwrap_error() end if
     let handle = event.unwrap()
     # Drain queued releases and interruptions first. Never flush leftover

@@ -24,7 +24,7 @@ struct settings
   size: text
   hardware: bool
   assistant: bool
-  console: bool
+  console: text
   dark: bool
   storage: text
   capacity: i64
@@ -182,10 +182,15 @@ fn draw_setup(output: i64, p: settings, edge: i32, hover: text) -> text
   let engine = if p.kvm then "KVM" else "TCG" end if
   toggle(c, x, 545, "Acceleration", if p.hardware then engine else "TCG only" end if,
          if p.hardware then "engine" else "" end if, p.kvm)
-  toggle(c, x, 645, "Guest console", if p.console then "Show window" else "Hidden" end if, "console", p.console)
+  label(c, x, 665, "Guest display", text_label, role_ink)
+  let mode = if p.console == "1" then "Separate window"
+             else if p.console == "2" then "Local stream" else "Desk preview" end if end if
+  sized_button(c, x + 159, 639, 254, "console", mode, "V", false)
   button(c, x, 779, "start", if creating then "Save and start" else "Start guest" end if, "S", true)
   button(c, x + 222, 779, "cancel", "Cancel", "ESC", false)
-  if p.notice == "-" then
+  if p.notice == "-" and p.console == "2" then
+    label(c, 43, 945, "After boot, press V and then A to stream.", text_label, role_ink)
+  else if p.notice == "-" then
     label(c, 43, 945, "Network disconnected", text_label, role_ink)
   else
     label(c, 43, 945, p.notice, text_label, role_accent)
@@ -244,7 +249,7 @@ fn target_at(p: settings, edge: i32, x: i32, y: i32) -> text
     if plus and p.cores < 4 then return "add" end if
   else if pos >= 0 and pos <= 413 then
     if y >= 545 and y <= 610 and p.hardware then return "engine" end if
-    if y >= 645 and y <= 710 then return "console" end if
+    if pos >= 159 and y >= 639 and y <= 715 then return "console" end if
   end if
   return ""
 end fn
@@ -301,13 +306,15 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
   let reviewing = vec_length(parts) == 24
   let archive = vec_length(parts) == 18
   if vec_length(parts) != 17 and not reviewing and not archive then return "Invalid machine settings." end if
+  let console = vec_get(parts, 8).unwrap()
+  if console != "1" and console != "0" and console != "2" then return "Invalid guest display." end if
   let folder = folder_values(parts)
   let p = settings {
     profile: vec_get(parts, 0).unwrap(), memory: Convert.try_to_i64(vec_get(parts, 1).unwrap()).unwrap_or(0),
     cores: Convert.try_to_i64(vec_get(parts, 2).unwrap()).unwrap_or(0), kvm: vec_get(parts, 3).unwrap() == "kvm",
     file: vec_get(parts, 4).unwrap(), size: vec_get(parts, 5).unwrap(),
     hardware: vec_get(parts, 6).unwrap() == "1", assistant: vec_get(parts, 7).unwrap() == "1",
-    console: vec_get(parts, 8).unwrap() == "1", dark: vec_get(parts, 9).unwrap() == "1",
+    console: console, dark: vec_get(parts, 9).unwrap() == "1",
     storage: vec_get(parts, 10).unwrap(), capacity: Convert.try_to_i64(vec_get(parts, 11).unwrap()).unwrap_or(0),
     cdrom: vec_get(parts, 12).unwrap(), notice: vec_get(parts, 13).unwrap(),
     digest_top: vec_get(parts, 14).unwrap(), digest_bottom: vec_get(parts, 15).unwrap(),
@@ -387,11 +394,10 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
        action == "save" or action == "reset" or action == "usage" or action == "archive" or
        (action == "cdrom" and p.storage == "saved" and p.profile == "anomalous") then
       let engine = if p.kvm then "kvm" else "tcg" end if
-      let window = if p.console then "1" else "0" end if
       let dark = if p.dark then "1" else "0" end if
       let keep = if p.storage == "create" and p.remember then " remember" else "" end if
       writeln(action + " " + Convert.i64_to_text(p.memory) + " " + Convert.i64_to_text(p.cores) +
-              " " + engine + " " + window + " " + dark + " " + p.storage + " " + Convert.i64_to_text(p.capacity) + keep)
+              " " + engine + " " + p.console + " " + dark + " " + p.storage + " " + Convert.i64_to_text(p.capacity) + keep)
       return ""
     else if action == "cancel" then
       writeln(action)
@@ -415,7 +421,9 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
       if action == "smaller" and p.capacity > 1 then p.capacity = p.capacity / 2 end if
       if action == "larger" and p.capacity < 32 then p.capacity = p.capacity * 2 end if
     end if
-    if action == "console" then p.console = not p.console end if
+    if action == "console" then
+      p.console = if p.console == "1" then "0" else if p.console == "0" then "2" else "1" end if end if
+    end if
     if action == "theme" then p.dark = not p.dark end if
     if action != "" then dirty = true end if
   end while
