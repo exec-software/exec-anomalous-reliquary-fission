@@ -51,6 +51,16 @@ packet:
     cbw
     sub %ax, y
     mov 12(%bp), %dl
+    # Count movement as dragging only when the preceding packet and
+    # this one both have left held. A press with a delta is too late.
+    or 10(%bp), %al
+    jz stationary
+    mov buttons+2, %al
+    and %dl, %al
+    and $1, %ax
+    xchg %ax, %bx
+    incb motion(%bx)
+stationary:
     mov $buttons, %si
     mov $2, %cx
 # The previous state selects the counter. A held button in a later
@@ -125,8 +135,8 @@ ready:
     mov $0xa000, %ax
     mov %ax, %es
 
-    # Four 40 x 8 swatches centered on VGA row 192. Sample these
-    # at X = 100, 140, 180 and 220 in the original 320 x 200 grid.
+    # Five 40 x 8 swatches centered on VGA row 192. Sample these
+    # at X = 100, 140, 180, 220 and 260 in the original 320 x 200 grid.
     mov $(188 * 320 + 80), %di
     mov $8, %bp
 row:
@@ -135,9 +145,9 @@ block:
     mov $40, %cx
     rep stosb
     inc %al
-    cmp $24, %al
+    cmp $25, %al
     jb block
-    add $160, %di
+    add $120, %di
     dec %bp
     jnz row
 draw:
@@ -196,7 +206,8 @@ axis:
     mov $42, %al
     out %al, %dx
     loop axis
-    mov $6, %cx
+    # The last swatch counts ordinary and dragged motion packets.
+    mov $9, %cx
     rep outsb
 
     mov $buttons, %si
@@ -223,6 +234,7 @@ wait:
 x: .word 160
 y: .word 100
 buttons: .byte 0, 0, 32, 0, 0, 32
+motion: .byte 0, 0, 42
 dirty: .byte 0
 palette:
     .byte 4, 8, 12, 8, 15, 20, 42, 53, 57, 63, 34, 12

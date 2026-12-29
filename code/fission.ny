@@ -72,7 +72,8 @@ pub fn next_state(observed: text, action: text) -> Result<text, text>
   if action == "status" or action == "screen" then return Result.Ok(observed) end if
   if observed == "running" and (action == "guest-key" or action == "guest-type" or
                                 action == "guest-move" or action == "guest-click" or
-                                action == "guest-scroll") then
+                                action == "guest-drag" or action == "guest-scroll" or
+                                action == "guest-live-drag") then
     return Result.Ok("running")
   end if
   if action == "shutdown" then return Result.Ok("stopped") end if
@@ -97,8 +98,8 @@ test "local typing requires a running machine and a planned operation"
   assert.true(next_state("running", "input-send-event").is_error())
 end test
 
-test "guest pointer movement, clicks and scrolling require a running machine"
-  for action in ["guest-move", "guest-click", "guest-scroll"]
+test "guest pointer movement, clicks, dragging and scrolling require a running machine"
+  for action in ["guest-move", "guest-click", "guest-drag", "guest-scroll", "guest-live-drag"]
     assert.equal(next_state("running", action).unwrap(), "running")
     for state in ["prelaunch", "paused", "stopped", "internal-error"]
       assert.true(next_state(state, action).is_error())

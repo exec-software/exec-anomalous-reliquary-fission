@@ -80,11 +80,34 @@ poll:
     call read_byte
     test $8, %al
     jz poll
+    and $1, %al
+    mov %al, %bl
     call read_byte
+    mov %al, %bh
     call read_byte
+    or %al, %bh
+    # A full drag must fit in four packets even when we only poll on
+    # timer ticks. Count both edges and motion strictly between them.
+    cmp left_held, %bl
+    je unchanged
+    mov %bl, left_held
+    test %bl, %bl
+    jz released
+    incb presses
+    jmp wheel
+released:
+    incb releases
+    jmp wheel
+unchanged:
+    test %bl, %bl
+    jz wheel
+    test %bh, %bh
+    jz wheel
+    incb dragged
+wheel:
     call read_byte
     test %al, %al
-    jz poll
+    jz update
     cbw
     add %ax, row
     test %ax, %ax
@@ -151,6 +174,10 @@ commands_end:
 up_count: .word 0
 down_count: .word 0
 row: .word 16
+left_held: .byte 0
+presses: .byte 0
+dragged: .byte 0
+releases: .byte 0
 font: .word 0
 palette:
     # Midnight, panel, paper, mist, tangerine, divider, mint.
@@ -347,6 +374,10 @@ channel:
     out %al, %dx
     mov $50, %al
     out %al, %dx
+    # Fourth swatch at x=288 shows presses, held movement and releases.
+    mov $presses, %si
+    mov $3, %cx
+    rep outsb
     mov $(188 * 320 + 80), %di
     mov $8, %bp
 1:
@@ -356,9 +387,9 @@ channel:
     rep stosb
     add $32, %di
     inc %al
-    cmp $35, %al
+    cmp $36, %al
     jb 2b
-    add $128, %di
+    add $64, %di
     dec %bp
     jnz 1b
     push %ds

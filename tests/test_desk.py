@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
-from desk import Desk, INPUT_FRAME_MS, Lines, REVIEW_MS, WATCH_TIMEOUT_MS, channel_open, control, request_pipe
+from desk import DRAG_LIMIT_MS, Desk, INPUT_FRAME_MS, Lines, REVIEW_MS, WATCH_TIMEOUT_MS, channel_open, control, request_pipe
 from history import recording, read_history
 from monitor import CommandError, MonitorError
 from provider import Session
@@ -49,8 +49,8 @@ class DeskTests(unittest.TestCase):
         return {"expected": {"pause": "paused", "resume": "running",
                              "status": before, "screen": before, "guest-key": "running",
                              "guest-type": "running", "guest-move": "running",
-                             "guest-click": "running", "guest-scroll": "running",
-                             "shutdown": "stopped"}[action]}
+                             "guest-click": "running", "guest-scroll": "running", "guest-drag": "running",
+                             "guest-live-drag": "running", "shutdown": "stopped"}[action]}
 
     def execute(self, command):
         if command == "query-status":
@@ -418,6 +418,332 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(self.desk.view, mode)
         return self.desk.captures
 
+    def test_drag_requires_a_trackpad_and_a_fresh_frame_on_both_sides_of_selection(self):
+        self.begin_watch()
+        self.press("drag")
+        self.assertEqual(self.desk.view, "watch")
+        self.press("trackpad")
+        self.press("drag")
+        self.assertEqual(self.desk.view, "trackpad")
+        self.press("shown 1")
+        self.advance_watch(250)
+        self.press("shown 2")
+        self.clock += INPUT_FRAME_MS
+        self.press("drag")
+        self.assertEqual(self.desk.view, "trackpad")
+        self.advance_watch(250)
+        self.press("shown 3")
+        self.press("drag")
+        self.assertEqual(self.desk.view, "drag")
+        self.press("shown 3")
+        self.press("drop 3 4 3")
+        self.assertEqual(self.desk.view, "trackpad")
+        self.assertEqual(self.sent, ["screendump"] * 3)
+
+    def test_drag_finishes_once_and_restores_ordinary_motion_without_storing_a_stroke(self):
+        history = self.record_session()
+        self.begin_watch()
+        self.arm_input("trackpad")
+        self.arm_input("drag")
+        revision = self.desk.revision
+        plan = dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg")
+        panel = self.desk.snapshot(plan).split("|")
+        self.press("drop -229 161 3")
+        self.desk.input(f"{revision} drop -229 161 3".encode())
+        self.press("shown 3")
+        self.press("click left 3")
+        panel[0], panel[8], panel[13] = str(revision + 1), "pending", "trackpad"
+        self.assertEqual(self.desk.snapshot(plan).split("|"), panel)
+        self.advance_watch(250)
+        self.press("shown 4")
+        self.assertEqual(self.desk.snapshot(plan).split("|")[8], "Sent drag")
+        self.press("drop 10 20 4")
+        self.press("move 10 20 4")
+        self.assertEqual(self.sent, ["screendump"] * 3 + [
+            ("left", True), ("move", -229, 161), ("left", False), "screendump", ("move", 10, 20)])
+        self.assertFalse(read_history(history).entries)
+        self.worker.assert_not_called()
+        self.emit.assert_not_called()
+
+    def rearm_drag(self):
+        # After every attempt the trackpad needs its own fresh frame.
+        self.assertEqual(self.desk.view, "trackpad")
+        self.advance_watch(250)
+        self.press(f"shown {self.desk.captures}")
+        return self.arm_input("drag")
+
+    def test_drag_rejects_noncanonical_or_stale_drops_and_disarms_on_each_attempt(self):
+        self.begin_watch()
+        self.arm_input("trackpad")
+        for stroke in ("0 0", "1 162", "-230 0", "1 -0", "00 1", "+2 1", "1.5 5", "1 2 3", "1  1", "2"):
+            with self.subTest(stroke=stroke):
+                frame = self.rearm_drag()
+                self.press(f"drop {stroke} {frame}")
+                self.assertEqual(self.desk.view, "trackpad")
+                self.assertEqual(self.desk.input_notice, "Drag not confirmed")
+                self.press(f"drop 2 2 {frame}")
+        frame = self.rearm_drag()
+        self.press(f"drop 1 2 {frame - 1}")
+        self.assertEqual(self.desk.view, "trackpad")
+        frame = self.rearm_drag()
+        self.clock += INPUT_FRAME_MS
+        self.press(f"drop 1 2 {frame}")
+        self.assertEqual(self.desk.view, "trackpad")
+        self.assertEqual(self.sent, ["screendump"] * self.desk.captures)
+
+    def test_drag_is_exclusive_and_a_queued_exit_supersedes_the_mode(self):
+        self.begin_watch()
+        self.arm_input("trackpad")
+        self.arm_input("drag")
+        for other in ("move 1 2 3", "click left 3", "scroll down 3", "slide 2 3 3 3", "live", "tap enter 3",
+                      "press 1 3 87 0", "pause", "guest-down", "guest-up", "drag", "typing"):
+            self.press(other)
+        self.assertEqual(self.desk.view, "drag")
+        revision = self.desk.revision
+        self.press("trackpad")
+        self.desk.input(f"{revision} drop 1 2 3".encode())
+        self.desk.input(f"{revision} done".encode())
+        self.assertEqual(self.desk.view, "watch")
+        self.assertEqual(self.sent, ["screendump"] * 3)
+
+    def test_drag_rechecks_the_displayed_guest_at_commit_and_spends_a_refused_plan(self):
+        self.begin_watch()
+        self.arm_input("trackpad")
+        for obj, field, value in ((self.desk, "generation", 2), (self.desk.guest, "incarnation", "other"),
+                                  (self.desk, "operator", "new"), (self, "live", False), (self, "clock", None)):
+            with self.subTest(field=field):
+                frame = self.rearm_drag()
+
+                def delayed(*args):
+                    result = self.plan(*args)
+                    setattr(obj, field, self.clock + INPUT_FRAME_MS if field == "clock" else value)
+                    return result
+
+                with patch.object(obj, field, getattr(obj, field)), patch.object(self.desk.guest, "planner", delayed):
+                    self.press(f"drop -5 1 {frame}")
+                self.assertEqual(self.desk.view, "trackpad")
+                self.assertEqual(self.desk.input_notice, "Drag not confirmed")
+        self.assertEqual(self.sent, ["screendump"] * self.desk.captures)
+
+    def test_drag_withdrawal_or_a_lost_monitor_never_replays_the_gesture(self):
+        self.begin_watch()
+        self.arm_input("trackpad")
+        self.arm_input("drag")
+        revision = self.desk.revision
+        self.desk.registration = Mock()
+        self.desk.registration.current.return_value = False
+        self.desk.check_registration()
+        self.assertEqual(self.desk.view, "watch")
+        self.desk.input(f"{revision} drop 2 3 3".encode())
+        self.assertEqual(self.sent, ["screendump"] * 3)
+        self.arm_input("trackpad")
+        frame = self.arm_input("drag")
+        self.desk.guest.monitor.execute.side_effect = MonitorError("monitor lost")
+        with self.assertRaisesRegex(MonitorError, "monitor lost"):
+            self.press(f"drop 2 3 {frame}")
+        self.assertIsNone(self.desk.input_frame)
+
+    def arm_live_drag(self):
+        self.arm_input("trackpad")
+        self.arm_input("drag")
+        return self.arm_input("pull")
+
+    def begin_live_drag(self):
+        frame = self.begin_watch()
+        self.arm_live_drag()
+        self.press("carry 15 -8 4 4")
+        self.assertEqual(self.sent[4:], [("left", True), ("move", 15, -8)])
+        return frame
+
+    def test_live_drag_needs_drag_once_and_a_new_frame_before_pressing(self):
+        self.begin_watch()
+        self.press("pull")
+        self.assertEqual(self.desk.view, "watch")
+        self.arm_input("trackpad")
+        self.press("pull")
+        self.assertEqual(self.desk.view, "trackpad")
+        self.press("drag")
+        self.press("pull")
+        self.assertEqual(self.desk.view, "trackpad")
+        self.advance_watch(250)
+        self.press("shown 3")
+        self.arm_input("drag")
+        self.press("pull")
+        self.assertEqual(self.desk.view, "pull")
+        self.press("carry 2 3 4 4")
+        self.assertEqual(self.desk.view, "watch")
+        self.assertEqual(self.sent, ["screendump"] * 4)
+
+    def test_expired_live_drag_selection_restores_the_trackpad_and_allows_a_retry(self):
+        self.begin_watch()
+        self.arm_input("trackpad")
+        self.arm_input("drag")
+        revision = self.desk.revision
+        self.clock += INPUT_FRAME_MS
+        self.press("pull")
+        self.assertEqual(self.desk.revision, revision + 1)
+        self.assertEqual(self.desk.input_notice, "Drag not confirmed")
+        self.desk.input(f"{revision} drop 2 4 3".encode())
+        self.rearm_drag()
+        number = self.arm_input("pull")
+        self.assertEqual(self.sent, ["screendump"] * number)
+        self.press(f"carry 2 4 {number} {number}")
+        self.press("release")
+        self.assertEqual(self.sent[number:], [("left", True), ("move", 2, 4), ("left", False)])
+
+    def test_live_drag_can_reverse_and_release_before_the_next_display_ack(self):
+        history = self.record_session()
+        self.begin_live_drag()
+        revision = self.desk.revision
+        plan = dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg")
+        panel = self.desk.snapshot(plan)
+        self.assertEqual(panel.split("|")[8], "Dragging")
+        self.assertNotIn("-8", panel)
+        self.advance_watch(60)
+        self.press("shown 5")
+        self.press("carry -15 8 4 5")
+        self.advance_watch(60)
+        self.press("release")
+        self.desk.input(f"{revision} carry 99 0 5 6".encode())
+        self.desk.input(f"{revision} release".encode())
+        self.assertEqual(self.desk.view, "trackpad")
+        self.assertEqual(self.desk.snapshot(plan).split("|")[8], "pending")
+        self.press("shown 6")
+        self.press("move 1 2 6")
+        self.advance_watch(250)
+        self.press("shown 7")
+        self.assertEqual(self.desk.input_notice, "Sent drag")
+        self.press("move 1 2 7")
+        self.assertEqual(self.sent[6:], ["screendump", ("move", -15, 8), "screendump",
+                                         ("left", False), "screendump", ("move", 1, 2)])
+        self.assertFalse(read_history(history).entries)
+        self.worker.assert_not_called()
+        self.emit.assert_not_called()
+
+    def test_live_drag_disarms_on_replayed_malformed_or_interrupted_motion(self):
+        self.begin_watch()
+        for invalid in ("carry 1 1 {0} {0}", "carry 0 0 {1} {1}", "carry 230 0 {1} {1}", "carry 0 -162 {1} {1}",
+                        "carry -01 0 {1} {1}", "slide 1 2 {1} {1}", "drop 5 1 {1}", "click left {1}", "done", ""):
+            with self.subTest(invalid=invalid):
+                number = self.arm_live_drag()
+                self.press(f"carry -229 161 {number} {number}")
+                revision = self.desk.revision
+                self.advance_watch(60)
+                self.press(f"shown {number + 1}")
+                if invalid:
+                    self.press(invalid.format(number, number + 1))
+                else:
+                    self.desk.input(b"")
+                self.desk.input(f"{revision} carry 20 0 {number + 1} {number + 1}".encode())
+                self.assertEqual(self.desk.view, "watch")
+                self.assertEqual(self.sent[-4:], [("left", True), ("move", -229, 161), "screendump", ("left", False)])
+
+    def test_live_drag_releases_if_a_spent_frame_expires_during_motion_planning(self):
+        self.begin_live_drag()
+        self.advance_watch(60)
+        self.press("shown 5")
+
+        def delayed(*args):
+            self.clock += INPUT_FRAME_MS - 60
+            return self.plan(*args)
+
+        with patch.object(self.desk.guest, "planner", delayed):
+            self.press("carry 20 0 4 5")
+        self.assertEqual(self.desk.view, "watch")
+        self.assertEqual(self.sent[6:], ["screendump", ("left", False)])
+
+    def test_live_drag_limit_is_not_renewed_by_paints_or_motion(self):
+        self.begin_live_drag()
+        for _ in range(DRAG_LIMIT_MS // 250 - 1):
+            self.advance_watch(250)
+            number = self.desk.captures
+            self.press(f"shown {number}")
+        self.press(f"carry 5 7 {number} {number}")
+        self.advance_watch(249)
+        self.assertEqual(self.desk.view, "pull")
+        self.advance_watch(1)
+        self.assertEqual(self.desk.view, "trackpad")
+        self.assertEqual(self.desk.input_notice, "Drag ended")
+        self.assertEqual(self.sent[-3:], [("move", 5, 7), "screendump", ("left", False)])
+
+    def test_live_drag_releases_without_new_input_when_the_display_stalls(self):
+        self.begin_live_drag()
+        self.advance_watch(60)
+        self.advance_watch(WATCH_TIMEOUT_MS)
+        self.assertEqual(self.desk.view, "desk")
+        self.assertEqual(self.sent[6:], ["screendump", ("left", False)])
+
+    def test_live_drag_releases_on_withdrawal_and_local_exit(self):
+        self.begin_live_drag()
+        self.desk.registration = Mock()
+        self.desk.registration.current.return_value = False
+        self.desk.check_registration()
+        self.assertEqual(self.desk.view, "watch")
+        self.desk.hide_screen()
+        self.assertEqual(self.sent[6:], [("left", False)])
+
+    def test_live_drag_releases_when_attendance_ends_or_capture_fails(self):
+        self.begin_live_drag()
+        with patch.object(self.desk.guest, "planner", side_effect=subprocess.TimeoutExpired("planner", 5)):
+            self.advance_watch(60)
+        self.assertEqual(self.desk.view, "unavailable")
+        self.assertEqual(self.sent[6:], [("left", False)])
+        self.press("back")
+        self.press("preview")
+        self.press("watch")
+        number = self.arm_live_drag()
+        self.press(f"carry 1 2 {number} {number}")
+        self.live = False
+        self.advance_watch(1)
+        self.assertEqual(self.desk.view, "desk")
+        self.assertEqual(self.sent[-3:], [("left", True), ("move", 1, 2), ("left", False)])
+
+    def test_live_drag_ends_on_external_pause_without_resuming_the_guest(self):
+        self.begin_live_drag()
+        self.state = "paused"
+        self.desk.observe()
+        self.assertEqual((self.desk.view, self.desk.state), ("desk", "paused"))
+        self.assertEqual(self.sent[6:], [("left", False)])
+
+    def test_live_drag_never_releases_to_a_changed_guest(self):
+        self.begin_live_drag()
+        self.desk.guest.incarnation = "replacement"
+        with self.assertRaisesRegex(MonitorError, "Guest changed"):
+            self.desk.poll_watch()
+        self.desk.hide_screen()
+        self.assertEqual(self.sent[6:], [])
+
+    def test_live_drag_done_takes_priority_over_expiry(self):
+        self.begin_live_drag()
+        self.clock = self.desk.drag_until
+        self.desk.watch_until = self.clock + WATCH_TIMEOUT_MS
+        self.press("done")
+        self.assertEqual(self.desk.view, "watch")
+        self.assertEqual(self.sent[6:], [("left", False)])
+
+    def test_live_drag_does_not_reuse_a_monitor_lost_during_an_unrelated_capture(self):
+        self.begin_live_drag()
+        monitor = self.desk.guest.monitor
+        monitor.execute.reset_mock()
+        monitor.execute.side_effect = MonitorError("lost monitor")
+        with self.assertRaisesRegex(MonitorError, "lost monitor"):
+            self.advance_watch(60)
+        self.desk.hide_screen()
+        monitor.execute.assert_called_once_with("query-status")
+
+    def test_display_eof_releases_the_guest_before_viewer_teardown(self):
+        frame = self.begin_live_drag()
+        plan = dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg")
+        self.desk.pipe = "closed"
+        ui, buttons = os.pipe()
+        with os.fdopen(ui, "rb") as display, os.fdopen(buttons, "wb", buffering=0) as presses:
+            presses.write(b"ready\n")
+            self.desk.start = presses.close
+            with self.assertRaisesRegex(RuntimeError, "closed unexpectedly"):
+                control(self.desk, Mock(stdout=display), frame.parent.parent / "panel", plan)
+        self.desk.hide_screen()
+        self.assertEqual(self.sent[6:], [("left", False)])
+
     def begin_live(self):
         self.begin_watch()
         self.arm_input("trackpad")
@@ -710,12 +1036,14 @@ class DeskTests(unittest.TestCase):
 
     def test_trackpad_does_not_expose_pointer_operations_to_a_pipe_or_model(self):
         for request in (b"trackpad", b"guest-move", b"guest-click", b"move 2 3 4", b"click left 2",
-                        b"guest-scroll", b"scroll up 2", b"wheel-down"):
+                        b"guest-scroll", b"scroll up 2", b"wheel-down", b"drag", b"guest-drag", b"drop 5 8 2",
+                        b"pull", b"guest-live-drag", b"carry 3 4 5 5", b"release"):
             self.desk.request(request)
             self.emit.assert_called_once_with("denied")
             self.emit.reset_mock()
         model = self.local_assistant()
-        for operation in ("guest-move", "guest-click", "guest-scroll", "scroll down"):
+        for operation in ("guest-move", "guest-click", "guest-scroll", "scroll down", "guest-drag", "drop",
+                          "pull", "guest-live-drag", "carry", "release"):
             model.poll.return_value = operation
             self.press("ask Use the mouse")
             self.desk.poll_model()
@@ -748,6 +1076,247 @@ class DeskTests(unittest.TestCase):
 
     def arm_typing(self):
         return self.arm_input("typing")
+
+    def select_positions(self, command="physical"):
+        expected = self.desk.captures + 1
+        self.press(f"{command} {self.desk.captures}")
+        self.assertEqual(self.desk.view, "altgr" if command == "altgr" else "physical")
+        self.advance_watch(250)
+        self.press(f"shown {expected}")
+        self.assertEqual(self.desk.captures, expected)
+        return expected
+
+    def arm_altgr(self):
+        self.arm_typing()
+        self.select_positions()
+        return self.select_positions("altgr")
+
+    def test_altgr_keeps_one_ordered_sequence_private_and_disables_on_request(self):
+        history = self.record_session()
+        self.begin_watch()
+        self.arm_altgr()
+        plan = dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg")
+        initial = self.desk.snapshot(plan)
+        self.press("position 1 4 20 0")
+        self.press("level3 2 4 20 0")
+        self.press("level3 3 4 8 1")
+        self.assertEqual(self.desk.snapshot(plan), initial)
+        self.advance_watch(250)
+        self.press("shown 5")
+        self.press("position 4 5 8 0")
+        old = self.desk.revision
+        self.select_positions("plain")
+        self.desk.input(f"{old} level3 5 5 8 0".encode())
+        self.press("position 1 6 20 1")
+        self.press("level3 2 6 20 0")
+        self.assertEqual(self.desk.view, "watch")
+        self.assertTrue(self.desk.typing_stopped)
+        self.assertEqual(self.sent[4:], [("q",), ("alt_r", "q"), ("alt_r", "shift", "e"),
+                                         "screendump", ("e",), "screendump", ("shift", "q")])
+        self.assertFalse(read_history(history).entries)
+        self.emit.assert_not_called()
+        self.worker.assert_not_called()
+
+    def test_altgr_requires_the_physical_row_and_a_fresh_switch_frame(self):
+        self.begin_watch()
+        self.press("altgr 1")
+        self.assertEqual(self.desk.view, "watch")
+        for invalid in ("altgr {}", "level3 1 {} 20 0", "plain {}"):
+            number = self.arm_typing()
+            self.press(invalid.format(number))
+            self.assertTrue(self.desk.typing_stopped)
+        for invalid in ("altgr", "altgr 1", "altgr 0{}", "altgr {} extra", "plain {}", "level3 1 {} 20 0"):
+            self.arm_typing()
+            number = self.select_positions()
+            self.press(invalid.format(number))
+            self.assertTrue(self.desk.typing_stopped)
+        self.arm_typing()
+        number = self.select_positions()
+        self.clock += INPUT_FRAME_MS
+        self.press(f"altgr {number}")
+        self.assertTrue(self.desk.typing_stopped)
+        self.assertEqual(self.sent, ["screendump"] * self.desk.captures)
+
+    def test_altgr_switch_needs_a_new_image_and_honors_a_late_exit(self):
+        self.begin_watch()
+        for first in ("level3 1 {} 20 0", "position 1 {} 20 0", "done", "missed"):
+            self.arm_typing()
+            number = self.select_positions()
+            prior = self.desk.revision
+            self.press(f"altgr {number}")
+            self.assertIsNone(self.desk.input_frame)
+            if first in ("done", "missed"):
+                self.desk.input(f"{prior} {first}".encode())
+            else:
+                self.press(first.format(number))
+            self.assertEqual(self.desk.view, "watch")
+            self.assertEqual(self.desk.typing_stopped, first != "done")
+        self.assertEqual(self.sent, ["screendump"] * self.desk.captures)
+
+    def test_altgr_blocks_enter_after_replay_bad_position_or_wrong_key_representation(self):
+        self.begin_watch()
+        for invalid in ("level3 1 {} 8 0", "level3 3 {} 20 0", "level3 2 1 20 0", "level3 2 {} 40 0",
+                        "level3 2 {} 230 0", "level3 2 {} 20 2", "level3 2 {} 04 0", "press 2 {} 13 0",
+                        "altgr {}", "plain 1", "level3", ""):
+            with self.subTest(invalid=invalid):
+                frame = self.arm_altgr()
+                rev = self.desk.revision
+                self.press(f"position 1 {frame} 4 0")
+                count = len(self.sent)
+                self.desk.input(f"{rev} {invalid.format(frame)}".encode() if invalid else b"")
+                self.desk.input(f"{rev} position 3 {frame} 40 0".encode())
+                self.assertEqual(self.desk.view, "watch")
+                self.assertTrue(self.desk.typing_stopped)
+                self.assertEqual(len(self.sent), count)
+
+    def test_altgr_checks_guest_and_frame_after_planning_and_stops_on_withdrawal(self):
+        self.begin_watch()
+        for target, field, value in ((self.desk, "operator", "other"), (self.desk.guest, "incarnation", "new"),
+                                     (self, "live", False), (self, "clock", None)):
+            with self.subTest(field=field):
+                frame = self.arm_altgr()
+
+                def delayed(*args):
+                    setattr(target, field, self.clock + INPUT_FRAME_MS if field == "clock" else value)
+                    return self.plan(*args)
+
+                with patch.object(target, field, getattr(target, field)), patch.object(self.desk.guest, "planner", delayed):
+                    self.press(f"level3 1 {frame} 20 0")
+                self.assertTrue(self.desk.typing_stopped)
+        frame = self.arm_altgr()
+        self.desk.registration = Mock()
+        self.desk.registration.current.return_value = False
+        self.desk.check_registration()
+        self.press(f"level3 1 {frame} 20 0")
+        self.assertEqual(self.desk.view, "watch")
+        self.assertTrue(self.desk.typing_stopped)
+        self.assertEqual(self.sent, ["screendump"] * self.desk.captures)
+
+    def test_physical_keys_restart_the_sequence_and_leave_no_keyboard_record(self):
+        history = self.record_session()
+        self.begin_watch()
+        self.press("physical 1")
+        self.assertEqual(self.desk.view, "watch")
+        self.arm_typing()
+        self.press("press 1 2 121 0")
+        old = self.desk.revision
+        self.select_positions()
+        plan = dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg")
+        initial = self.desk.snapshot(plan)
+        self.desk.input(f"{old} press 2 2 13 0".encode())
+        self.press("position 1 3 29 0")
+        self.press("position 2 3 100 1")
+        self.assertEqual(self.desk.snapshot(plan), initial)
+        self.advance_watch(250)
+        self.press("shown 4")
+        self.press("position 3 4 27 0")  # USB X, not the Escape symbol.
+        self.press("done")
+        self.assertEqual(self.desk.view, "watch")
+        self.arm_typing()
+        self.press("press 1 5 121 0")
+        self.assertEqual(self.sent, ["screendump", "screendump", ("y",), "screendump",
+                                     ("z",), ("shift", "less"), "screendump", ("x",), "screendump", ("y",)])
+        self.assertFalse(read_history(history).entries)
+        self.worker.assert_not_called()
+        self.emit.assert_not_called()
+
+    def test_physical_selection_needs_a_current_confirmed_typing_frame(self):
+        self.begin_watch()
+        self.press("typing")
+        self.press("physical 1")
+        self.assertTrue(self.desk.typing_stopped)
+        for choice in ("physical", "physical 0", "physical 01", "physical 1", "physical {}"):
+            with self.subTest(choice=choice):
+                number = self.arm_typing()
+                if "{}" in choice:
+                    self.clock += INPUT_FRAME_MS
+                self.press(choice.format(number))
+                self.assertEqual(self.desk.view, "watch")
+                self.assertTrue(self.desk.typing_stopped)
+        self.assertEqual(self.sent, ["screendump"] * self.desk.captures)
+
+    def test_switching_layout_blocks_a_racing_key_or_a_late_focus_loss(self):
+        self.begin_watch()
+        for exit_action in ("done", "missed", "position"):
+            frame = self.arm_typing()
+            revision = self.desk.revision
+            self.press(f"physical {frame}")
+            self.assertIsNone(self.desk.input_frame)
+            if exit_action == "position":
+                self.press(f"position 1 {frame} 40 0")
+            else:
+                self.desk.input(f"{revision} {exit_action}".encode())
+            self.assertEqual(self.desk.view, "watch")
+            self.assertEqual(self.desk.typing_stopped, exit_action != "done")
+        self.assertEqual(self.sent, ["screendump"] * self.desk.captures)
+
+    def test_physical_and_symbolic_key_lines_cannot_mix_or_retry(self):
+        self.begin_watch()
+        frame = self.arm_typing()
+        self.press(f"position 1 {frame} 40 0")
+        self.assertTrue(self.desk.typing_stopped)
+        for invalid in ("press 1 {} 13 0", "position 1 {} 41 0", "position 1 {} 4 2", "position 1 {} 04 0",
+                        "position 2 {} 40 0", "position 1 1 40 0", "position", "physical {}", ""):
+            with self.subTest(invalid=invalid):
+                self.arm_typing()
+                frame = self.select_positions()
+                revision = self.desk.revision
+                self.desk.input(f"{revision} {invalid.format(frame)}".encode() if invalid else b"")
+                self.desk.input(f"{revision} position 1 {frame} 40 0".encode())
+                self.assertTrue(self.desk.typing_stopped)
+                self.assertEqual(self.desk.view, "watch")
+        self.assertEqual(self.sent, ["screendump"] * self.desk.captures)
+
+    def test_physical_press_cannot_outlive_its_frame_or_person(self):
+        self.begin_watch()
+        for target, field, value in ((self.desk, "operator", "other"), (self.desk.guest, "incarnation", "new"),
+                                     (self, "live", False), (self, "clock", None)):
+            with self.subTest(field=field):
+                self.arm_typing()
+                frame = self.select_positions()
+
+                def delayed(*args):
+                    setattr(target, field, self.clock + INPUT_FRAME_MS if field == "clock" else value)
+                    return self.plan(*args)
+
+                with patch.object(target, field, getattr(target, field)), patch.object(self.desk.guest, "planner", delayed):
+                    self.press(f"position 1 {frame} 40 0")
+                    self.assertEqual(self.desk.view, "watch")
+                self.assertTrue(self.desk.typing_stopped)
+        self.assertEqual(self.sent, ["screendump"] * self.desk.captures)
+
+    def test_a_change_to_symbol_mode_during_planning_cannot_reinterpret_a_position(self):
+        self.begin_watch()
+        self.arm_typing()
+        self.select_positions()
+
+        def changed(*args):
+            self.desk.view = "typing"
+            return self.plan(*args)
+
+        with patch.object(self.desk.guest, "planner", changed):
+            self.press("position 1 3 40 0")
+        self.assertEqual(self.desk.view, "watch")
+        self.assertTrue(self.desk.typing_stopped)
+        self.assertEqual(self.sent, ["screendump"] * 3)
+
+    def test_replay_and_inventory_withdrawal_stop_physical_typing(self):
+        self.begin_watch()
+        self.arm_typing()
+        self.select_positions()
+        self.press("position 1 3 4 0")
+        self.press("position 1 3 4 0")
+        self.press("position 2 3 40 0")
+        self.assertEqual(self.desk.view, "watch")
+        self.assertTrue(self.desk.typing_stopped)
+        self.arm_typing()
+        self.select_positions()
+        self.desk.registration = Mock()
+        self.desk.registration.current.return_value = False
+        self.desk.check_registration()
+        self.assertEqual(self.desk.view, "watch")
+        self.assertTrue(self.desk.typing_stopped)
+        self.assertEqual(self.sent, ["screendump"] * 3 + [("a",)] + ["screendump"] * 2)
 
     def test_typing_keeps_order_across_frames_without_publishing_the_keys(self):
         history = self.record_session()
@@ -875,15 +1444,17 @@ class DeskTests(unittest.TestCase):
                 self.assertEqual(self.sent, ["screendump"] * frame)
 
     def test_typing_is_never_a_pipe_or_model_operation(self):
-        for request in (b"typing", b"guest-type", b"press 1 2 97 0"):
+        for request in (b"typing", b"guest-type", b"press 1 2 97 0", b"physical 2", b"position 1 2 4 0",
+                        b"altgr 3", b"plain 4", b"level3 1 4 20 0"):
             self.desk.request(request)
             self.emit.assert_called_once_with("denied")
             self.emit.reset_mock()
         model = self.local_assistant()
-        model.poll.return_value = "guest-type"
-        self.press("ask Type a letter")
-        self.desk.poll_model()
-        self.assertIsNone(self.desk.review)
+        for action in ("guest-type", "physical", "position", "altgr", "plain", "level3"):
+            model.poll.return_value = action
+            self.press("ask Type a letter")
+            self.desk.poll_model()
+            self.assertIsNone(self.desk.review)
         model.reset_mock()
         self.begin_watch()
         self.arm_typing()

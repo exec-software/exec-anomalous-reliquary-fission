@@ -469,8 +469,8 @@ running. Press **Esc** or choose **Back** to stop watching, clear the image
 and return to the controls. **P** on the controls pauses the guest.
 
 Auto refresh waits for the window to show the previous frame. It normally
-captures up to four frames per second. **Live move** can request an earlier
-frame after moving the cursor. If the display reports suspension or stops
+captures up to four frames per second. **Live move** and **Live drag** can
+request an earlier frame after moving the cursor. If the display reports suspension or stops
 confirming frames, automatic refresh stops. Reopen the viewer to start again.
 
 The viewer starts read-only. Fission keeps the image in the private
@@ -493,7 +493,7 @@ viewer. Choose **Done** or press **K** to return to read-only watching.
 ### Type in the guest
 
 Press **V**, then **A** and click **Type in guest**. Wait for
-**Keyboard connected to guest**. You can now type a command such as
+**Keyboard connected**. You can now type a command such as
 `help` and press **Enter**. Fission shortcuts like **P** and **Q**
 go to the guest as letters. The button appears only on a display that
 reports keyboard focus.
@@ -504,10 +504,37 @@ If a key is refused or the screen falls behind, typing stops. Check
 what reached the guest before you click **Type in guest** again. After
 an interruption, a click or **Esc** restores Fission shortcuts.
 
-Fission sends single US-layout key presses with optional Shift, including
-punctuation, arrows, Tab, Backspace and Enter. The guest applies its own
-layout and lock settings. Held-key repeats, Ctrl, Alt, Meta and clipboard
-paste stay out of the guest. A guest can display or save what you type.
+Standard typing sends individual keys using a US keyboard map. It supports
+Shift, punctuation, arrows, Tab, Backspace and Enter. The guest applies
+its own layout and lock settings. A guest can display or save what you type.
+
+#### Use the guest keyboard layout
+
+If letters come out swapped, choose **Physical keys** after connecting
+the keyboard. Wait for **Sending key positions** before typing. The
+guest now interprets the position of each key. For example, the sixth
+letter key to the right of Tab produces Y in a US guest and Z in a
+German guest, regardless of the host layout. This leaves the guest's
+keyboard settings unchanged.
+
+Physical keys supports the extra ISO key next to left Shift. Earlier
+display providers omit **Physical keys**. An unsupported key such as a
+function key stops typing. Use the separate GTK console for Ctrl, left
+Alt, Meta, held-key repeats, clipboard paste or composed text.
+
+#### Type with AltGr
+
+If the guest uses Right Alt for text, click **Enable AltGr** in
+**Physical keys**. Wait for **AltGr enabled**, then hold Right Alt and
+press a letter, number or punctuation key. You can also hold Shift.
+On a German guest layout, Right Alt with Q types `@` and Right Alt
+with E types `€`. Other guests may run shortcuts instead.
+
+Fission sends a complete press and release for each combination. You
+can keep holding Right Alt for the next character. Ctrl with left Alt
+doesn't substitute for Right Alt. Click **Disable AltGr** to keep typing
+by position, or press **Esc** to stop. Reconnecting always starts in
+standard mode with AltGr off.
 
 ### Use the guest mouse
 
@@ -538,14 +565,40 @@ Watch the guest cursor as you adjust your stroke. The line shows your
 local movement. Keep holding until the cursor reaches the target.
 Releasing drops any movement still waiting for the next frame.
 
-Live move sends motion only. Leaving the preview, pressing a second
-button or turning the wheel cancels the stroke. Choose **Switch to
-trackpad** to click or scroll again.
+Live move sends motion only. Choose **Switch to trackpad** to click,
+scroll or drag an object.
+
+To move an object, first position the **guest cursor** over it. Choose
+**Drag once** and wait for **Ready**. Hold the left button anywhere in
+the preview and draw a stroke in the direction you want to move. The
+line is local. When you release, Fission sends a left press, a single
+relative move and a release, then returns to **Trackpad**. A drag moves
+half as far as an ordinary trackpad stroke. A tap sends nothing.
+
+Leaving the preview, turning the wheel or pressing a second button
+cancels an unfinished **Drag once** stroke. **Cancel drag** returns to **Trackpad**.
+
+To correct the destination as you go, choose **Live drag** in the
+**Drag once** row. Wait for **Ready**, then hold the left button inside
+the preview and move. The first movement presses the guest button.
+Watch the object, adjust your direction and release when it reaches
+the target. Fission drops the object at the last movement sent and
+returns to **Trackpad**. A tap has no effect.
+
+Leaving the preview, turning the wheel, pressing another button or
+resizing the window ends a live drag. The guest button also comes up
+after 15 seconds, even if you keep moving. Stopping a drag cannot undo
+changes the guest has already made.
+
+After either kind of drop, check the guest before trying again. **Sent drag** means
+QEMU accepted the gesture. A busy guest can miss input. If the movement
+failed after the press, the guest may have received a click. If Fission
+loses contact with QEMU or cannot confirm release, it ends the session.
 
 Press **Esc** or choose **Done** to return to read-only watching.
-Switching windows also ends either mouse mode. Older display providers
-omit the trackpad. Use the separate GTK console for drag and drop,
-holding guest mouse buttons or other keyboard layouts.
+Switching windows also ends mouse input. Older display providers omit
+the trackpad. Use the separate GTK console for drawing along a path
+or timed button holds.
 
 ### Ask Fission with an offline model
 

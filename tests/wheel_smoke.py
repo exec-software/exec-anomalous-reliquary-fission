@@ -47,7 +47,7 @@ def exercise(launcher, base):
         def button(x):
             click(screen, w * x // 1000, h * 846 // 1000)
 
-        def wait(view, expected, notice=None):
+        def wait(view, expected, notice=None, drag=None):
             # Require two more captures to expose stray or replayed events.
             target = int(fields()[15]) + 2
             end = time.monotonic() + 12
@@ -58,11 +58,14 @@ def exercise(launcher, base):
                     raise RuntimeError(f"Guest changed during wheel input: {state}")
                 if (state[13] == view and state[8] != "pending" and (notice is None or state[8] == notice)
                         and (view in ("desk", "preview") or int(state[15]) >= target)):
-                    actual = counters(ImageGrab.grab(bbox=bounds, xdisplay=display).convert("RGB"))
-                    if actual == expected:
+                    window = ImageGrab.grab(bbox=bounds, xdisplay=display).convert("RGB")
+                    actual = counters(window)
+                    if drag is not None:
+                        actual = actual, status_swatches(window, (288,))[0]
+                    if actual == (expected if drag is None else (expected, drag)):
                         return
                 time.sleep(.05)
-            raise RuntimeError(f"Expected {view} {notice} {expected}, saw {actual} on {state}.")
+            raise RuntimeError(f"Expected {view} {notice} {expected} drag={drag}, saw {actual} on {state}.")
 
         xdo("key", "v")
         wait("preview", initial)
@@ -133,6 +136,19 @@ def exercise(launcher, base):
         wait("watch", final)
         button(313)
         wait("trackpad", final, "-")
+        if os.environ.get("FISSION_TEST_DRAG") == "1":
+            # A long drag needs two movement packets. The fourth packet
+            # has to reach the guest or the mouse will still be down.
+            button(810)
+            wait("drag", final, "-", (0, 0, 0))
+            move(900, 450)
+            xdo("mousedown", "1")
+            try:
+                move(100, 450)
+            finally:
+                xdo("mouseup", "1")
+            wait("trackpad", final, "Sent drag", (1, 2, 1))
+            print("Verified a four-packet IntelliMouse drag including the release.")
         xdo("key", "Escape", "click", "5")
         wait("watch", final)
         xdo("key", "Escape")

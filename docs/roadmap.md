@@ -154,6 +154,29 @@
   adds it for Ny and Matrix. Fission still uses the host clock for input
   deadlines and builds with the existing NIL pin at `7666887`.
 
+- [Drag once](adr/0027-guest-drag.md) sends a complete left-button
+  gesture on release. The Lambda Memory card moved up 80 pixels. The
+  next ordinary stroke moved the cursor 90 pixels and left the card
+  in place. Long drags stay within two PS/2 movement packets.
+
+- [Live drag](adr/0028-live-drag.md) lets the operator adjust a drop
+  while watching the guest. The first movement presses the left button.
+  Releasing ends the drag at the last delivered position. On Lambda,
+  the Memory card moved from y=264 to 238, 188 and 213 during a single
+  hold. It stayed at 213 after release and a 90-pixel cursor move.
+
+- [Physical keys](adr/0029-physical-keys.md) lets a guest apply its
+  own layout to keyboard positions. Standard typing remains available
+  on earlier focus-aware displays. [NIL Display #14](https://github.com/exec-software/exec-nilf-display/pull/14)
+  exposes keyboard positions alongside host symbols. Tested German and
+  French host layouts against a US BIOS and ran `help` in Anomalous.
+
+- [AltGr](adr/0030-guest-altgr.md) can be enabled inside Physical keys.
+  Each character carries its own right Alt press and release. The
+  guest chooses how to interpret its keyboard layout. Verified the
+  press and release bytes for all 49 supported positions with and
+  without Shift on both KVM and TCG.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
@@ -163,6 +186,6 @@
 2. **Install into the direct Lambda guest.** Add verified Fission
    registration to the installed host, which currently accepts Monitor
    and Signal. A general interactive console inside Fission still needs
-   a streaming display path, more keyboard layouts and guest drag and drop.
+   a streaming display path and composed text input.
 3. **Ship on Anomalous.** Replace the Linux development adapter with a native
    provider, sign a Reliquary and verify normal installation and execution.

@@ -34,6 +34,18 @@ _TYPING_KEYS = {
     (1 << 30) | 81: "down", (1 << 30) | 82: "up",
 }
 
+# USB keyboard page positions, independent of the host's active layout.
+# ANSI backslash and ISO hash share a PC scan code. The extra ISO key
+# beside left Shift has a distinct scan code, named "less" by QEMU.
+_TYPING_POSITIONS = {
+    **dict(enumerate("abcdefghijklmnopqrstuvwxyz1234567890", start=4)),
+    40: "ret", 42: "backspace", 43: "tab", 44: "spc",
+    45: "minus", 46: "equal", 47: "bracket_left", 48: "bracket_right",
+    49: "backslash", 50: "backslash", 51: "semicolon", 52: "apostrophe",
+    53: "grave_accent", 54: "comma", 55: "dot", 56: "slash",
+    79: "right", 80: "left", 81: "down", 82: "up", 100: "less",
+}
+
 
 def _key_event(code, down):
     return {"type": "key", "data": {"key": {"type": "qcode", "data": code}, "down": down}}
@@ -41,6 +53,16 @@ def _key_event(code, down):
 
 def _button_event(button, down):
     return {"type": "btn", "data": {"button": button, "down": down}}
+
+
+def _relative_events(dx, dy, limit):
+    if (type(dx) is not int or type(dy) is not int or not (dx or dy)
+            or abs(dx) > limit or abs(dy) > limit):
+        raise Refused("Unsupported guest pointer movement.")
+    return [
+        {"type": "rel", "data": {"axis": "x", "value": dx}},
+        {"type": "rel", "data": {"axis": "y", "value": dy}},
+    ]
 
 
 class Refused(ValueError):
@@ -81,7 +103,73 @@ class SerialWitness:
             return
 
 
+class _LiveDrag:
+    """One left-button hold on a single guest's synchronous monitor."""
+
+    def __init__(self, session):
+        self._session = session
+        self._monitor = session.monitor
+        self._process = session.process
+        self._incarnation = session.incarnation
+        self._mouse = None
+        self._pressed = False
+
+    def _check_binding(self):
+        if (self._session.monitor is not self._monitor or self._session.process is not self._process
+                or self._session.incarnation != self._incarnation):
+            raise MonitorError("Guest changed during a live drag.")
+
+    def _check_mouse(self, device):
+        # Retain each identifier supplied by query-mice, including its presence.
+        if (("index" in device and type(device["index"]) is not int)
+                or ("name" in device and type(device["name"]) is not str)):
+            raise Refused("Invalid guest pointer identity.")
+        mouse = device.get("index"), device.get("name")
+        if self._mouse is not None and self._mouse != mouse:
+            raise Refused("The guest pointer changed during a live drag.")
+        self._mouse = mouse
+
+    def move(self, dx, dy, *, guard):
+        """Only the first approved, nonzero movement can press the button."""
+        try:
+            motion = _relative_events(dx, dy, 2 * 127)
+            self._session._check_input("guest-live-drag", guard, drag=self)
+            if not self._pressed:
+                self._monitor.execute("input-send-event", {"events": [_button_event("left", True)]})
+                self._pressed = True
+                self._check_binding()
+            self._monitor.execute("input-send-event", {"events": motion})
+        except CommandError as exc:
+            self.release()
+            raise Refused("QEMU declined the live drag.") from exc
+        except MonitorError:
+            # Lost synchronization or target. Let the launcher reap the
+            # guest without sending another command, even during cleanup.
+            if self._session._drag is self:
+                self._session._drag = None
+            raise
+        except Exception:
+            # A local refusal or a failed planner still permits cleanup.
+            self.release()
+            raise
+
+    def release(self):
+        """End this drag once, even if its input guard has since expired."""
+        if self._session._drag is not self:
+            return
+        self._session._drag = None
+        if not self._pressed:
+            return
+        self._check_binding()
+        try:
+            self._monitor.execute("input-send-event", {"events": [_button_event("left", False)]})
+        except CommandError as exc:
+            raise MonitorError("QEMU declined the live drag release.") from exc
+
+
 class Session:
+    _drag = None
+
     def __init__(self, process, planner, witness, scratch, persistent=False, source=None):
         # Separate from the public guest label and changing state revision.
         self.incarnation = secrets.token_hex(16)
@@ -130,20 +218,32 @@ class Session:
         except FileExistsError as exc:
             raise Refused("Capture already exists. Choose a new file.") from exc
 
-    def _check_input(self, operation, guard):
+    def _check_input(self, operation, guard, *, drag=None):
+        def check_owner():
+            if self._drag is not drag:
+                raise Refused("Guest input belongs to a different gesture.")
+            if drag is not None:
+                drag._check_binding()
+
+        check_owner()
         if not callable(guard) or self.state() != "running":
             raise Refused("Guest input needs an attended running machine.")
         expected = self.planner("transition", "running", operation)
         if expected != {"expected": "running"}:
             raise Refused("The displayed guest is no longer current.")
-        if operation in ("guest-move", "guest-click", "guest-scroll"):
+        check_owner()
+        if operation in ("guest-move", "guest-click", "guest-drag", "guest-scroll", "guest-live-drag"):
             # Both supported machine layouts have one relative PS/2 mouse.
             mice = self.monitor.execute("query-mice")
             if (not isinstance(mice, list) or len(mice) != 1 or not isinstance(mice[0], dict)
                     or mice[0].get("current") is not True or mice[0].get("absolute") is not False):
                 raise Refused("The guest needs one active relative pointer.")
+            if drag is not None:
+                drag._check_mouse(mice[0])
+                check_owner()
         if self.state() != "running" or guard("running") is not True:
             raise Refused("The displayed guest is no longer current.")
+        check_owner()
 
     def tap_key(self, key, *, guard):
         """Send one navigation key from the attended desk. QEMU handles release."""
@@ -160,13 +260,32 @@ class Session:
             raise Refused("QEMU declined the guest key.") from exc
 
     def type_key(self, keycode, shift, *, guard):
-        """Pair one key and optional Shift with their releases in one QMP call."""
-        if type(keycode) is not int or keycode not in _TYPING_KEYS or type(shift) is not bool:
+        """Type a logical SDL key using the US key map."""
+        self._type_checked(keycode, shift, guard, physical=False)
+
+    def type_position(self, position, shift, *, guard):
+        """Send a keyboard position for the guest's own layout to interpret."""
+        self._type_checked(position, shift, guard, physical=True)
+
+    def type_altgr(self, position, shift, *, guard):
+        """Pair right Alt with one printable position, never a standalone modifier."""
+        self._type_checked(position, shift, guard, physical=True, altgr=True)
+
+    def _type_checked(self, key, shift, guard, *, physical, altgr=False):
+        """Pair one key and its modifiers with their releases in one QMP call."""
+        keys = _TYPING_POSITIONS if physical else _TYPING_KEYS
+        if type(key) is not int or key not in keys or type(shift) is not bool:
             raise Refused("Unsupported guest typing key.")
-        code = _TYPING_KEYS[keycode]
+        # Exclude navigation, editing and whitespace even if ordinary typing
+        # accepts them. Right Alt can act as a shortcut in some guest layouts.
+        if altgr and (not physical or not (4 <= key <= 39 or 45 <= key <= 56 or key == 100)):
+            raise Refused("AltGr needs a printable guest key position.")
+        code = keys[key]
         events = [_key_event(code, True), _key_event(code, False)]
         if shift:
             events = [_key_event("shift", True), *events, _key_event("shift", False)]
+        if altgr:
+            events = [_key_event("alt_r", True), *events, _key_event("alt_r", False)]
         try:
             self._check_input("guest-type", guard)
             self.monitor.execute("input-send-event", {"events": events})
@@ -177,15 +296,10 @@ class Session:
         """Send one relative stroke. Positive Y moves toward the bottom edge."""
         # Leave room in the PS/2 queue. A single sync of 1000 counts
         # delivered just five 127-count packets on the hosted layouts.
-        if (type(dx) is not int or type(dy) is not int or not (dx or dy)
-                or abs(dx) > 500 or abs(dy) > 500):
-            raise Refused("Unsupported guest pointer movement.")
+        events = _relative_events(dx, dy, 500)
         try:
             self._check_input("guest-move", guard)
-            self.monitor.execute("input-send-event", {"events": [
-                {"type": "rel", "data": {"axis": "x", "value": dx}},
-                {"type": "rel", "data": {"axis": "y", "value": dy}},
-            ]})
+            self.monitor.execute("input-send-event", {"events": events})
         except CommandError as exc:
             raise Refused("QEMU declined the pointer movement.") from exc
 
@@ -193,22 +307,51 @@ class Session:
         """Complete one local click without exposing a held button to the caller."""
         if type(button) is not str or button not in ("left", "right"):
             raise Refused("Unsupported guest pointer button.")
+        self._button_gesture(button, None, guard)
 
+    def drag_pointer(self, dx, dy, *, guard):
+        """Complete a single local left-button drag after the operator lets go."""
+        # With four-byte IntelliMouse packets a slow guest received only
+        # four packets per burst. Reserve one each for press and release.
+        self._button_gesture("left", _relative_events(dx, dy, 2 * 127), guard)
+
+    def begin_drag(self, dx, dy, *, guard):
+        """Start one live drag. The attended desk owns its release deadline."""
+        if self._drag is not None:
+            raise Refused("A live drag is already active.")
+        drag = _LiveDrag(self)
+        self._drag = drag
+        drag.move(dx, dy, guard=guard)
+        return drag
+
+    def _button_gesture(self, button, motion, guard):
         def send(down):
             self.monitor.execute("input-send-event", {"events": [_button_event(button, down)]})
 
         try:
-            self._check_input("guest-click", guard)
+            self._check_input("guest-click" if motion is None else "guest-drag", guard)
             send(True)
         except CommandError as exc:
-            raise Refused("QEMU declined the pointer click.") from exc
-        # PS/2 sees the final button state at each QEMU input sync. Release
-        # immediately in its own sync, even if focus or the frame expires.
-        # Never leave a session interactive after an unconfirmed release.
+            raise Refused("QEMU declined the pointer press.") from exc
+        # PS/2 sees only the final button state at each input sync. Finish
+        # this one-shot gesture without waiting on another frame or plan.
+        synchronized = True
         try:
-            send(False)
+            if motion is not None:
+                self.monitor.execute("input-send-event", {"events": motion})
         except CommandError as exc:
-            raise MonitorError("QEMU declined the pointer release.") from exc
+            raise Refused("QEMU declined the drag movement.") from exc
+        except MonitorError:
+            # A lost reply means we must tear down this guest. Further
+            # writes on an unsynchronized monitor could target stale state.
+            synchronized = False
+            raise
+        finally:
+            if synchronized:
+                try:
+                    send(False)
+                except CommandError as exc:
+                    raise MonitorError("QEMU declined the pointer release.") from exc
 
     def scroll_pointer(self, direction, *, guard):
         """Send exactly one vertical wheel notch to a wheel-aware guest."""

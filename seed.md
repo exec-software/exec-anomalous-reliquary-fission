@@ -279,8 +279,10 @@ The tested development revisions are
 [Dimension 62e8453](https://github.com/exec-software/exec-anomalous-dimension/tree/62e8453fe9e7b731ad8f5d57ce3574ed3cc2a566)
 from `sdk/dimension-v1-rc.1`,
 [Lambda c6ee778](https://github.com/exec-software/exec-lambda/tree/c6ee7786690390bcf22a93077cc0bc7623dc1ece),
-and [NIL Display 56b8eba](https://github.com/exec-software/exec-nilf-display/tree/56b8eba7928360429e4d75e9a85bbe8ccb727752)
-from `codex/display-pointer-modifiers`. The earlier trackpad provider
+and [NIL Display 2f525cd](https://github.com/exec-software/exec-nilf-display/tree/2f525cd17b613f78cc637f696468b6b287aee6ed)
+from `codex/display-physical-keys`. Display
+[56b8eba](https://github.com/exec-software/exec-nilf-display/tree/56b8eba7928360429e4d75e9a85bbe8ccb727752)
+supports standard typing and wheel input. The earlier trackpad provider
 `46c99cd` supports scrolling with the on-screen buttons. The focus-aware
 [7c5b0bc](https://github.com/exec-software/exec-nilf-display/tree/7c5b0bcae1891b5fab28e70c51dfe189b3c06f58)
 supports typing without the trackpad. The earlier
@@ -444,9 +446,13 @@ FISSION_TEST_SETUP=1 FISSION_TEST_SAVED=1 tests/desk-smoke.sh
 FISSION_TEST_MEDIA=1 tests/desk-smoke.sh
 FISSION_TEST_PREVIEW=1 tests/desk-smoke.sh
 FISSION_TEST_TYPING=1 tests/desk-smoke.sh
+FISSION_TEST_PHYSICAL_KEYS=1 tests/desk-smoke.sh
+FISSION_TEST_ALTGR=1 tests/desk-smoke.sh
 FISSION_TEST_POINTER=1 tests/desk-smoke.sh
 FISSION_TEST_WHEEL=1 tests/desk-smoke.sh
 FISSION_TEST_LIVE_POINTER=1 tests/desk-smoke.sh
+FISSION_TEST_DRAG=1 FISSION_TEST_WHEEL=1 tests/desk-smoke.sh
+FISSION_TEST_LIVE_DRAG=1 tests/desk-smoke.sh
 # Or use a trusted offline image in place of the fixture.
 tests/desk-smoke.sh /path/to/an/offline.img
 ```
@@ -507,6 +513,45 @@ one-second deadline at dispatch and the sequence within the active
 revision. No key data goes into the panel, assistant history or receipts.
 See [ADR 0023](docs/adr/0023-guest-typing.md).
 
+The [physical keyboard test](tests/physical_keys_smoke.py) needs
+`setxkbmap`, `xkbcomp` and US, German and French XKB layouts. It changes
+only the private Xvfb keymap and restores it after each case. Sending
+German Y and Z produced `yz` in standard mode and `zy` in the US BIOS
+by position. French A and Z produced `az` and `qw`. On this BIOS the
+extra ISO key and ANSI backslash both print the same characters. Check
+the scan byte as well. The extra key produced 0x56 instead of 0x2b.
+
+Use different private messages and revisions for symbols and positions.
+For example, 27 is the Escape symbol and the physical X position. The
+viewer keeps Escape local. The host refuses an unexpected representation
+and stops the sequence before a later Enter. Reuse the same paired
+QEMU press and release with the existing typing plan. See
+[ADR 0029](docs/adr/0029-physical-keys.md).
+
+Guard the switch from button-down. Waiting until button-up allowed
+a letter typed during the click to use the previous mapping. The
+private test holds the layout button, presses Y and Enter, then checks
+that neither key reached the BIOS before releasing the button.
+
+The [AltGr test](tests/altgr_smoke.py) uses the same private XKB setup
+and libXtst to press the physical right Alt key. On US, German and
+French layouts the display reports position 230 and modifier bit 512.
+Those fields cannot tell us whether the guest will type a symbol or
+run a shortcut. Require a new press after enabling AltGr. See
+[ADR 0030](docs/adr/0030-guest-altgr.md).
+
+The [guest](tests/altgr_guest.s) records raw PS/2 bytes in its VGA image.
+While the operator still holds Right Alt, Q must already have produced
+`e0 38 10 90 e0 b8`. A BIOS text buffer would hide the missing release
+if the last two bytes were lost. The test also checks Shift, focus loss,
+held keys across a mode switch and rejection through the request pipe.
+
+Give separate XTest strokes distinct timestamps. On the private X server,
+24 of 25 immediate right Alt release and press pairs became a single SDL
+repeat. With a 10 ms pause SDL reported all 25 as separate events.
+This matters after the pre-held AltGr check. A repeat cannot enable a
+modifier that was already held when the operator switched modes.
+
 The [trackpad test](tests/pointer_smoke.py) uses the same Pillow setup.
 The [PS/2 guest](tests/pointer_guest.s) draws coordinates and button
 transitions into the VGA image. The test reads the rendered window,
@@ -537,6 +582,49 @@ within the original one-second deadline. An accepted move brings the
 next scheduled capture forward to at most 60 ms away. It cannot queue a
 second capture or bypass display confirmation. A quick release discards
 pending motion. See [ADR 0026](docs/adr/0026-live-pointer.md).
+
+The same redraw race can interrupt an ordinary stroke after a drop.
+Seven of 42 quick strokes were lost when the local press or motion
+repainted a retiring image. Paint all three kinds of stroke with the
+next guest frame. Keep checking each event for cancellation. The drag
+test varies the start time of eight ordinary strokes around the next
+scheduled capture and checks every guest position without a retry.
+
+The [Drag once test](tests/drag_pointer_smoke.py) checks a fifth swatch
+on the PS/2 screen. A packet counts as dragged motion only if the left
+button was down in both the preceding packet and this one. Bundling
+the press with the first movement failed that test. Fission sends three
+separate commands. The guest must report both edges and the intervening
+motion. Holding the local stroke across frames must change no counters.
+
+A slowly polling four-byte mouse took four packets per burst. A drag
+of 457 counts lost the release. At 254, two movement packets left room
+for both edges. The window uses quarter scale, at most 229 horizontal
+and 161 vertical counts. With both tests enabled, the IntelliMouse
+fixture must also report one press, two movement packets and one release.
+Even at 254, forcing another packet into the queue immediately beforehand
+could lose the release. Waiting 250 ms after the previous movement gave
+the test guest time to drain it under KVM and TCG. Never chain gestures
+without waiting for the window. See [ADR 0027](docs/adr/0027-guest-drag.md).
+
+The [Live drag test](tests/live_drag_smoke.py) reverses a stroke all
+the way to its origin while the local button stays down. A zero net
+displacement still needs a release. Remember whether the window sent
+any movement. Discard unsent motion on interruption. The host must
+release without another image, plan or mouse query. A broken monitor
+ends the session without another write.
+
+The guest reports eight left presses, eight releases and eleven held
+movements, including six interruptions and the 15-second limit. A
+correction five seconds into the timed drag must leave the original
+deadline intact. The private test reads the guest counters before the
+local button comes up. See [ADR 0028](docs/adr/0028-live-drag.md).
+
+The window selects Live drag locally before the host sees the request.
+If the frame expires on the way, silently ignoring the request leaves
+the window expecting Live drag while the host still shows Drag once.
+Retire that revision and restore the trackpad so either choice works
+again on the next confirmed image.
 
 The [wheel test](tests/wheel_smoke.py) boots a separate
 [IntelliMouse guest](tests/wheel_guest.s). The guest enables four-byte
