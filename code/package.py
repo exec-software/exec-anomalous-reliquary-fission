@@ -179,6 +179,12 @@ def check(prefix, work):
         panel.write_text("\n".join(["Library|1.5 TiB|all|1|0", *labels]), encoding="ascii")
         run("desk.native", runtime / "linux-nested.so", declaration, panel, "--library-once")
     setup = work / "setup"
+    setup.write_text("anomalous|256|1|tcg|test.img|0.5 KiB|0|0|2|0|temporary|8|-|-|-|-|0", encoding="ascii")
+    run("desk.native", runtime / "linux-nested.so", declaration, setup, "--setup-once")
+    for transport in ("ready", "stream", "fallback"):
+        panel.write_text("3|anomalous|256|1|tcg|running|none|0|-|off|AABBCCDDEE|1|temporary|watch|12:01:02|2|"
+                         + transport, encoding="ascii")
+        run("desk.native", runtime / "linux-nested.so", declaration, panel, "--once")
     setup.write_text(f"anomalous|256|1|tcg|Test.fission-archive|0.5 KiB|0|0|1|0|archive|8|-|-|"
                      f"{digest[:32]}|{digest[32:]}|0|{saved['archive_bytes'] / 1024:.1f} KiB", encoding="ascii")
     run("desk.native", runtime / "linux-nested.so", declaration, setup, "--setup-once")

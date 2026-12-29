@@ -1,6 +1,7 @@
 # Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
 # SPDX-License-Identifier: MIT
 
+from array import array
 import json
 from pathlib import Path
 import socket
@@ -48,6 +49,45 @@ class MonitorTests(unittest.TestCase):
             self.monitor.execute("stop")
         self.peer.sendall(b'{"return":{"status":"running"},"id":2}\n')
         self.assertEqual(self.monitor.execute("query-status"), {"status": "running"})
+
+    def test_display_transfers_one_connected_peer_even_after_a_short_write(self):
+        self.peer.sendall(b'{"return":{},"id":1}\n{"return":{},"id":2}\n')
+        original = socket.socket.sendmsg
+
+        def partial(channel, data, ancillary):
+            return original(channel, [data[0][:1]], ancillary)
+
+        with patch.object(socket.socket, "sendmsg", partial), self.monitor.connect_display() as local:
+            start, ancillary, flags, _ = self.peer.recvmsg(1, socket.CMSG_SPACE(16))
+            self.assertFalse(flags & socket.MSG_CTRUNC)
+            (level, kind, rights), = ancillary
+            self.assertEqual((level, kind), (socket.SOL_SOCKET, socket.SCM_RIGHTS))
+            fd, = array("i", rights)
+            with socket.socket(fileno=fd) as remote:
+                self.assertEqual(json.loads(start + self.commands.readline()),
+                                 {"id": 1, "execute": "getfd", "arguments": {"fdname": "screen"}})
+                self.assertEqual(json.loads(self.commands.readline()),
+                                 {"id": 2, "execute": "add_client",
+                                  "arguments": {"protocol": "vnc", "fdname": "screen"}})
+                local.settimeout(1)
+                remote.sendall(b"pixels")
+                self.assertEqual(local.recv(6), b"pixels")
+            self.assertEqual(local.recv(1), b"")
+
+    def test_refused_viewer_releases_the_name_without_losing_monitor_sync(self):
+        self.peer.sendall(b'{"id":1,"return":{}}\n{"id":2,"error":{"desc":"declined"}}\n'
+                          b'{"id":3,"error":{"desc":"already consumed"}}\n{"id":4,"return":{}}\n')
+        with self.assertRaisesRegex(CommandError, "declined"):
+            self.monitor.connect_display()
+        self.assertEqual(self.monitor.execute("query-status"), {})
+        self.assertEqual([json.loads(self.commands.readline())["execute"] for _ in range(4)],
+                         ["getfd", "add_client", "closefd", "query-status"])
+
+    def test_failed_monitor_never_tries_to_clean_up_over_the_unusable_channel(self):
+        self.peer.sendall(b'{"id":1,"return":{}}\n{"id":20,"return":{}}\n')
+        with self.assertRaisesRegex(MonitorError, "response ID"):
+            self.monitor.connect_display()
+        self.assertEqual(self.monitor._sequence, 2)
 
     def test_invalid_greeting(self):
         self.peer.sendall(b'{"return":{}}\n')

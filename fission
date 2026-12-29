@@ -520,9 +520,12 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None, l
                     cdrom = media
                 if registration:
                     recheck()
-                args.window = choice.console == 1
-                args.stream = choice.console == 2
-                run_desk(commands, scratch, args, executable, disk, plan, planner, emit, choice.dark, cdrom,
+                # The library's --window also controls graphical error reporting.
+                # A guest's display choice applies only to this launch.
+                session = argparse.Namespace(**vars(args))
+                session.window = choice.console == 1
+                session.stream = choice.console == 2
+                run_desk(commands, scratch, session, executable, disk, plan, planner, emit, choice.dark, cdrom,
                          registration)
                 return
 

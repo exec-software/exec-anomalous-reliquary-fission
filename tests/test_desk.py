@@ -97,6 +97,116 @@ class DeskTests(unittest.TestCase):
         self.desk.guest.monitor.execute.side_effect = execute
         return self.desk.preview
 
+    def streaming_desk(self):
+        frame = self.install_screen()
+        self.desk.stream = True
+        guest = self.desk.guest
+        guest.stream_status = "ready"
+        guest._viewer = None
+        guest._renew = False
+        receiver = patch("provider.ScreenStream")
+        viewer = receiver.start().return_value
+        self.addCleanup(receiver.stop)
+        viewer.frame.return_value = b"\x89PNG\r\n\x1a\nnew"
+        self.press("preview")
+        self.press("watch")
+        guest.monitor.connect_display.assert_not_called()
+        return guest, viewer, frame
+
+    def advance_stream(self):
+        self.press(f"shown {self.desk.captures}")
+        self.clock = self.desk.watch_due
+        self.desk.poll_watch()
+
+    def test_stream_is_lazy_reused_and_retired_by_freeze_and_back(self):
+        guest, viewer, frame = self.streaming_desk()
+        self.desk.request(b"stream")
+        self.press("shown 10")
+        self.assertIsNone(self.desk.watch_due)
+        self.advance_stream()
+        self.assertEqual(guest.stream_status, "stream")
+        self.assertEqual(frame.read_bytes(), viewer.frame.return_value)
+        self.advance_stream()
+        guest.monitor.connect_display.assert_called_once_with()
+        self.assertEqual(self.sent, ["screendump"])
+        self.assertEqual(viewer.frame.call_count, 2)
+        self.press("freeze")
+        viewer.close.assert_called_once()
+        self.assertTrue(frame.is_file())
+        self.assertEqual(guest.stream_status, "ready")
+        self.press("watch")
+        self.advance_stream()
+        self.assertEqual(guest.monitor.connect_display.call_count, 2)
+        self.press("back")
+        self.assertEqual(viewer.close.call_count, 2)
+        self.assertFalse(frame.exists())
+
+    def test_slow_stream_is_renewed_only_after_acknowledgement(self):
+        guest, viewer, _ = self.streaming_desk()
+        with patch("provider.time.monotonic", side_effect=[0.0, 0.21]):
+            self.advance_stream()
+        self.assertIsNone(self.desk.watch_due)
+        viewer.close.assert_not_called()
+        self.advance_stream()
+        viewer.close.assert_called_once()
+        self.assertEqual(guest.monitor.connect_display.call_count, 2)
+
+    def test_stream_falls_back_once_on_timeout_without_renewing_the_old_frame(self):
+        guest, viewer, frame = self.streaming_desk()
+        viewer.frame.side_effect = TimeoutError
+        self.advance_stream()
+        self.assertEqual(guest.stream_status, "fallback")
+        viewer.close.assert_called_once()
+        self.assertEqual(self.desk.captures, 2)
+        self.assertEqual(frame.read_bytes()[-1], 2)
+        self.press("shown 2")
+        self.assertEqual(self.desk.watch_due - self.clock, 250)
+        self.advance_stream()
+        self.assertEqual(self.sent, ["screendump"] * 3)
+        guest.monitor.connect_display.assert_called_once()
+
+    def test_stream_rechecks_after_connect_before_first_frame(self):
+        guest, viewer, frame = self.streaming_desk()
+        guest.monitor.connect_display.side_effect = lambda: setattr(self, "live", False)
+        self.advance_stream()
+        viewer.frame.assert_not_called()
+        viewer.close.assert_called_once()
+        self.assertFalse(frame.exists())
+        self.assertEqual(self.sent, ["screendump"])
+
+    def test_stream_never_publishes_to_a_replacement_or_retries_on_lost_monitor(self):
+        guest, viewer, frame = self.streaming_desk()
+
+        def replace(**kwargs):
+            guest.incarnation = "replacement"
+            return b"\x89PNG\r\n\x1a\nnew"
+
+        viewer.frame.side_effect = replace
+        self.advance_stream()
+        self.assertEqual(self.desk.view, "unavailable")
+        self.assertFalse(frame.exists())
+        viewer.close.assert_called_once()
+        self.press("back")
+        self.press("preview")
+        self.press("watch")
+        guest.monitor.connect_display.side_effect = MonitorError("lost reply")
+        with self.assertRaisesRegex(MonitorError, "lost reply"):
+            self.advance_stream()
+        self.assertEqual(self.sent, ["screendump"] * 2)
+        self.assertFalse(frame.exists())
+
+    def test_lost_attendance_during_stream_timeout_prevents_fallback_capture(self):
+        _, viewer, frame = self.streaming_desk()
+
+        def expire(**kwargs):
+            self.clock += WATCH_TIMEOUT_MS
+            raise TimeoutError()
+
+        viewer.frame.side_effect = expire
+        self.advance_stream()
+        self.assertFalse(frame.exists())
+        self.assertEqual(self.sent, ["screendump"])
+
     def test_private_stills_require_fresh_local_input_and_leave_no_history(self):
         history = self.record_session()
         frame = self.install_screen()

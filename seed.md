@@ -445,6 +445,7 @@ tests/desk-smoke.sh
 FISSION_TEST_SETUP=1 FISSION_TEST_SAVED=1 tests/desk-smoke.sh
 FISSION_TEST_MEDIA=1 tests/desk-smoke.sh
 FISSION_TEST_PREVIEW=1 tests/desk-smoke.sh
+FISSION_TEST_STREAM=1 tests/desk-smoke.sh
 FISSION_TEST_TYPING=1 tests/desk-smoke.sh
 FISSION_TEST_PHYSICAL_KEYS=1 tests/desk-smoke.sh
 FISSION_TEST_ALTGR=1 tests/desk-smoke.sh
@@ -479,11 +480,23 @@ submission and changes the theme. A redraw can discover a missing image
 even if the panel has not changed. Report the loss once so the host can
 cancel a scheduled capture.
 
+The [stream test](tests/stream_smoke.py) uses the same fixture and Pillow.
+It compares distinct BIOS ticks with the visible pixels, then freezes
+and restarts the stream. It also checks the request pipe during playback.
+On QEMU 8.2.2 a paused, static screen eventually took three seconds per
+full framebuffer request. Reconnecting the private viewer restored a
+roughly 30 ms first reply. A response over 175 ms therefore schedules a
+fresh connection on the next confirmed frame. A pixel exchange has a
+500 ms budget. On failure the ordinary still path takes over. A resize
+can arrive alone or immediately before raw pixels. Sending a duplicate
+request in the latter case can leave a stale frame queued.
+
 During [automatic refresh](docs/adr/0021-guest-watch.md), the control
-revision is stable across frames. The panel ends with the view, local
-capture time and a separate frame number. After a successful submission,
+revision is stable across frames. Fields 14–16 contain the view, local
+capture time and a separate frame number. Streaming sessions append
+`ready`, `stream` or `fallback`. After a successful submission,
 the private operator window echoes the control revision and the displayed
-frame number. The host normally waits at least 250 ms before the next attempt.
+frame number. The normal delay is 250 ms for stills and 30 ms for the stream.
 A frame has a three-second deadline. Slow or failed presentation cannot
 queue extra work. A display acknowledgement confirms submission only.
 Minimizing can signal suspension. Merely covering the window or switching

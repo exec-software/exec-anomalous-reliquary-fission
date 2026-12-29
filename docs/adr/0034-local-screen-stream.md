@@ -1,6 +1,6 @@
 # 0034 · Stream a guest screen to the local operator
 
-Proposed for the hosted Linux desk on 2026-12-28.
+Accepted for the hosted Linux desk on 2026-12-28.
 
 ## Problem
 

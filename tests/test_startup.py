@@ -63,6 +63,18 @@ class PlannerTests(unittest.TestCase):
 
 
 class SettingsTests(unittest.TestCase):
+    def test_stream_is_an_exclusive_display_choice_and_survives_a_dialog(self):
+        previous = parse_setup(b"choose 256 1 tcg 2 1 saved 8\n")
+        self.assertEqual(previous.console, 2)
+        with patch("startup._display", return_value=b"start 256 1 tcg 2 1 saved 8\n") as display:
+            choice = review_machine([], None, "Disk.fission", Mock(size=512, kind="raw", persistent=True),
+                                    dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg"),
+                                    False, False, previous)
+        self.assertEqual(display.call_args.args[2][8:10], (2, 1))
+        self.assertEqual(choice.console, 2)
+        with self.assertRaises(Refused):
+            parse_setup(b"start 256 1 tcg 3 1 saved 8\n")
+
     def test_exact_single_response(self):
         self.assertEqual(parse_setup(b"start 64 1 tcg 0 1 temporary 8\n"),
                          Choice("start", "64", "1", "tcg", False, True))
@@ -205,6 +217,19 @@ class SelectionTests(unittest.TestCase):
 
     def launch(self):
         host.open_graphical(self.args, None, self.base, "qemu", Mock())
+
+    def test_guest_display_does_not_suppress_graphical_errors_on_launch_failure(self):
+        self.args.window = True
+        self.run_desk.side_effect = Refused("Guest unavailable")
+        for mode in (0, 1, 2):
+            choice = Choice("start", "256", "1", "tcg", mode, False)
+            with self.subTest(mode=mode), patch("startup.review_machine", return_value=choice):
+                with self.assertRaisesRegex(Refused, "Guest unavailable"):
+                    self.launch()
+                session = self.run_desk.call_args.args[2]
+                self.assertEqual((session.window, session.stream), (mode == 1, mode == 2))
+                self.assertTrue(self.args.window)
+                self.assertFalse(hasattr(self.args, "stream"))
 
     def test_file_replacement_cannot_retarget_the_reviewed_guest(self):
         inode = self.disk.stat().st_ino
