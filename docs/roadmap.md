@@ -47,6 +47,9 @@
   a new private machine under the existing folder limit. Verified
   raw and qcow2 transfers through an exFAT USB drive. A mostly empty
   1 GiB BIOS test disk used less than 5 MiB in transit.
+- [Desktop archive recovery](adr/0032-desktop-archives.md) is in progress.
+  Setup will keep the reviewed disk locked during export and ask before
+  writing an unencrypted copy where others can read it.
 - Dimension's Studio palette lists the profile, layout and both guest
   cards. Its native and interpreted tests place the two cards together
   in a compatible tile and reject stale and partial placements.
