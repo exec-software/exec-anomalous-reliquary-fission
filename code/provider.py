@@ -91,7 +91,73 @@ class SerialWitness:
             return
 
 
+class _LiveDrag:
+    """One left-button hold on a single guest's synchronous monitor."""
+
+    def __init__(self, session):
+        self._session = session
+        self._monitor = session.monitor
+        self._process = session.process
+        self._incarnation = session.incarnation
+        self._mouse = None
+        self._pressed = False
+
+    def _check_binding(self):
+        if (self._session.monitor is not self._monitor or self._session.process is not self._process
+                or self._session.incarnation != self._incarnation):
+            raise MonitorError("Guest changed during a live drag.")
+
+    def _check_mouse(self, device):
+        # Retain each identifier supplied by query-mice, including its presence.
+        if (("index" in device and type(device["index"]) is not int)
+                or ("name" in device and type(device["name"]) is not str)):
+            raise Refused("Invalid guest pointer identity.")
+        mouse = device.get("index"), device.get("name")
+        if self._mouse is not None and self._mouse != mouse:
+            raise Refused("The guest pointer changed during a live drag.")
+        self._mouse = mouse
+
+    def move(self, dx, dy, *, guard):
+        """Only the first approved, nonzero movement can press the button."""
+        try:
+            motion = _relative_events(dx, dy, 2 * 127)
+            self._session._check_input("guest-live-drag", guard, drag=self)
+            if not self._pressed:
+                self._monitor.execute("input-send-event", {"events": [_button_event("left", True)]})
+                self._pressed = True
+                self._check_binding()
+            self._monitor.execute("input-send-event", {"events": motion})
+        except CommandError as exc:
+            self.release()
+            raise Refused("QEMU declined the live drag.") from exc
+        except MonitorError:
+            # Lost synchronization or target. Let the launcher reap the
+            # guest without sending another command, even during cleanup.
+            if self._session._drag is self:
+                self._session._drag = None
+            raise
+        except Exception:
+            # A local refusal or a failed planner still permits cleanup.
+            self.release()
+            raise
+
+    def release(self):
+        """End this drag once, even if its input guard has since expired."""
+        if self._session._drag is not self:
+            return
+        self._session._drag = None
+        if not self._pressed:
+            return
+        self._check_binding()
+        try:
+            self._monitor.execute("input-send-event", {"events": [_button_event("left", False)]})
+        except CommandError as exc:
+            raise MonitorError("QEMU declined the live drag release.") from exc
+
+
 class Session:
+    _drag = None
+
     def __init__(self, process, planner, witness, scratch, persistent=False, source=None):
         # Separate from the public guest label and changing state revision.
         self.incarnation = secrets.token_hex(16)
@@ -140,20 +206,32 @@ class Session:
         except FileExistsError as exc:
             raise Refused("Capture already exists. Choose a new file.") from exc
 
-    def _check_input(self, operation, guard):
+    def _check_input(self, operation, guard, *, drag=None):
+        def check_owner():
+            if self._drag is not drag:
+                raise Refused("Guest input belongs to a different gesture.")
+            if drag is not None:
+                drag._check_binding()
+
+        check_owner()
         if not callable(guard) or self.state() != "running":
             raise Refused("Guest input needs an attended running machine.")
         expected = self.planner("transition", "running", operation)
         if expected != {"expected": "running"}:
             raise Refused("The displayed guest is no longer current.")
-        if operation in ("guest-move", "guest-click", "guest-drag", "guest-scroll"):
+        check_owner()
+        if operation in ("guest-move", "guest-click", "guest-drag", "guest-scroll", "guest-live-drag"):
             # Both supported machine layouts have one relative PS/2 mouse.
             mice = self.monitor.execute("query-mice")
             if (not isinstance(mice, list) or len(mice) != 1 or not isinstance(mice[0], dict)
                     or mice[0].get("current") is not True or mice[0].get("absolute") is not False):
                 raise Refused("The guest needs one active relative pointer.")
+            if drag is not None:
+                drag._check_mouse(mice[0])
+                check_owner()
         if self.state() != "running" or guard("running") is not True:
             raise Refused("The displayed guest is no longer current.")
+        check_owner()
 
     def tap_key(self, key, *, guard):
         """Send one navigation key from the attended desk. QEMU handles release."""
@@ -206,6 +284,15 @@ class Session:
         # four packets per burst. Reserve one each for press and release.
         self._button_gesture("left", _relative_events(dx, dy, 2 * 127), guard)
 
+    def begin_drag(self, dx, dy, *, guard):
+        """Start one live drag. The attended desk owns its release deadline."""
+        if self._drag is not None:
+            raise Refused("A live drag is already active.")
+        drag = _LiveDrag(self)
+        self._drag = drag
+        drag.move(dx, dy, guard=guard)
+        return drag
+
     def _button_gesture(self, button, motion, guard):
         def send(down):
             self.monitor.execute("input-send-event", {"events": [_button_event(button, down)]})
@@ -215,8 +302,8 @@ class Session:
             send(True)
         except CommandError as exc:
             raise Refused("QEMU declined the pointer press.") from exc
-        # PS/2 sees only the final button state at each input sync. Never
-        # wait for another frame or ask the planner while the button is down.
+        # PS/2 sees only the final button state at each input sync. Finish
+        # this one-shot gesture without waiting on another frame or plan.
         synchronized = True
         try:
             if motion is not None:
