@@ -44,7 +44,9 @@
   inside independent TCG guests and restored an Anomalous disk graphically.
 - [Portable archives](adr/0031-portable-archives.md) carry an offline
   disk in one compressed file on removable storage. Recovery verifies
-  a new private machine under the existing folder limit.
+  a new private machine under the existing folder limit. Verified
+  raw and qcow2 transfers through an exFAT USB drive. A mostly empty
+  1 GiB BIOS test disk used 4,685,792 bytes in transit.
 - Dimension's Studio palette lists the profile, layout and both guest
   cards. Its native and interpreted tests place the two cards together
   in a compatible tile and reject stale and partial placements.

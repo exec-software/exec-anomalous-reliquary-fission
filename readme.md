@@ -156,6 +156,36 @@ damage already present when the guest powered off. The checksum can detect
 accidental changes, but anyone able to replace both files can change it.
 Only restore snapshots from trusted sources.
 
+## Back up a disk to a USB drive
+
+Use the Linux CLI to carry a powered-off machine or an offline snapshot
+in one compressed `.fission-archive` file. Shut down normally and close
+the machine's setup window first. Choose a new filename on a mounted
+drive and restore to a new directory on a Linux filesystem.
+
+```sh
+./fission archive Lab.fission /mnt/backup/Lab.fission-archive
+./fission check-archive /mnt/backup/Lab.fission-archive
+./fission restore-archive /mnt/backup/Lab.fission-archive Recovered.fission
+./fission open Recovered.fission
+```
+
+**The disk is unencrypted.** If the drive cannot enforce private file
+permissions, Fission stops before writing disk contents. For a trusted
+exFAT drive where you accept that others can read the file, use
+`./fission archive --allow-shared Lab.fission /mnt/backup/Lab.fission-archive`.
+This option applies only to the archive. Keep running machines, ordinary
+snapshots and private settings on a filesystem with Unix permissions.
+
+The first three commands require only the launcher and Python. They
+never boot a guest. You can replace `Lab.fission` with a
+`.fission-snapshot` directory. The archive contains the disk alone.
+Checking compares every decompressed byte against the recorded SHA-256
+without saving a second disk. Restore checks the new disk again and
+applies the destination folder's limit to its full virtual capacity.
+Keep the source until you have checked your copy and tested recovery.
+Only restore trusted files. The checksum cannot authenticate the sender.
+
 ## Manage folder storage
 
 Open a saved machine or a snapshot and choose **Folder usage** (**U**).
