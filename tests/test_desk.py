@@ -1077,6 +1077,141 @@ class DeskTests(unittest.TestCase):
     def arm_typing(self):
         return self.arm_input("typing")
 
+    def select_positions(self):
+        expected = self.desk.captures + 1
+        self.press(f"physical {self.desk.captures}")
+        self.assertEqual(self.desk.view, "physical")
+        self.advance_watch(250)
+        self.press(f"shown {expected}")
+        self.assertEqual(self.desk.captures, expected)
+        return expected
+
+    def test_physical_keys_restart_the_sequence_and_leave_no_keyboard_record(self):
+        history = self.record_session()
+        self.begin_watch()
+        self.press("physical 1")
+        self.assertEqual(self.desk.view, "watch")
+        self.arm_typing()
+        self.press("press 1 2 121 0")
+        old = self.desk.revision
+        self.select_positions()
+        plan = dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg")
+        initial = self.desk.snapshot(plan)
+        self.desk.input(f"{old} press 2 2 13 0".encode())
+        self.press("position 1 3 29 0")
+        self.press("position 2 3 100 1")
+        self.assertEqual(self.desk.snapshot(plan), initial)
+        self.advance_watch(250)
+        self.press("shown 4")
+        self.press("position 3 4 27 0")  # USB X, not the Escape symbol.
+        self.press("done")
+        self.assertEqual(self.desk.view, "watch")
+        self.arm_typing()
+        self.press("press 1 5 121 0")
+        self.assertEqual(self.sent, ["screendump", "screendump", ("y",), "screendump",
+                                     ("z",), ("shift", "less"), "screendump", ("x",), "screendump", ("y",)])
+        self.assertFalse(read_history(history).entries)
+        self.worker.assert_not_called()
+        self.emit.assert_not_called()
+
+    def test_physical_selection_needs_a_current_confirmed_typing_frame(self):
+        self.begin_watch()
+        self.press("typing")
+        self.press("physical 1")
+        self.assertTrue(self.desk.typing_stopped)
+        for choice in ("physical", "physical 0", "physical 01", "physical 1", "physical {}"):
+            with self.subTest(choice=choice):
+                number = self.arm_typing()
+                if "{}" in choice:
+                    self.clock += INPUT_FRAME_MS
+                self.press(choice.format(number))
+                self.assertEqual(self.desk.view, "watch")
+                self.assertTrue(self.desk.typing_stopped)
+        self.assertEqual(self.sent, ["screendump"] * self.desk.captures)
+
+    def test_switching_layout_blocks_a_racing_key_or_a_late_focus_loss(self):
+        self.begin_watch()
+        for exit_action in ("done", "missed", "position"):
+            frame = self.arm_typing()
+            revision = self.desk.revision
+            self.press(f"physical {frame}")
+            self.assertIsNone(self.desk.input_frame)
+            if exit_action == "position":
+                self.press(f"position 1 {frame} 40 0")
+            else:
+                self.desk.input(f"{revision} {exit_action}".encode())
+            self.assertEqual(self.desk.view, "watch")
+            self.assertEqual(self.desk.typing_stopped, exit_action != "done")
+        self.assertEqual(self.sent, ["screendump"] * self.desk.captures)
+
+    def test_physical_and_symbolic_key_lines_cannot_mix_or_retry(self):
+        self.begin_watch()
+        frame = self.arm_typing()
+        self.press(f"position 1 {frame} 40 0")
+        self.assertTrue(self.desk.typing_stopped)
+        for invalid in ("press 1 {} 13 0", "position 1 {} 41 0", "position 1 {} 4 2", "position 1 {} 04 0",
+                        "position 2 {} 40 0", "position 1 1 40 0", "position", "physical {}", ""):
+            with self.subTest(invalid=invalid):
+                self.arm_typing()
+                frame = self.select_positions()
+                revision = self.desk.revision
+                self.desk.input(f"{revision} {invalid.format(frame)}".encode() if invalid else b"")
+                self.desk.input(f"{revision} position 1 {frame} 40 0".encode())
+                self.assertTrue(self.desk.typing_stopped)
+                self.assertEqual(self.desk.view, "watch")
+        self.assertEqual(self.sent, ["screendump"] * self.desk.captures)
+
+    def test_physical_press_cannot_outlive_its_frame_or_person(self):
+        self.begin_watch()
+        for target, field, value in ((self.desk, "operator", "other"), (self.desk.guest, "incarnation", "new"),
+                                     (self, "live", False), (self, "clock", None)):
+            with self.subTest(field=field):
+                self.arm_typing()
+                frame = self.select_positions()
+
+                def delayed(*args):
+                    setattr(target, field, self.clock + INPUT_FRAME_MS if field == "clock" else value)
+                    return self.plan(*args)
+
+                with patch.object(target, field, getattr(target, field)), patch.object(self.desk.guest, "planner", delayed):
+                    self.press(f"position 1 {frame} 40 0")
+                    self.assertEqual(self.desk.view, "watch")
+                self.assertTrue(self.desk.typing_stopped)
+        self.assertEqual(self.sent, ["screendump"] * self.desk.captures)
+
+    def test_a_change_to_symbol_mode_during_planning_cannot_reinterpret_a_position(self):
+        self.begin_watch()
+        self.arm_typing()
+        self.select_positions()
+
+        def changed(*args):
+            self.desk.view = "typing"
+            return self.plan(*args)
+
+        with patch.object(self.desk.guest, "planner", changed):
+            self.press("position 1 3 40 0")
+        self.assertEqual(self.desk.view, "watch")
+        self.assertTrue(self.desk.typing_stopped)
+        self.assertEqual(self.sent, ["screendump"] * 3)
+
+    def test_replay_and_inventory_withdrawal_stop_physical_typing(self):
+        self.begin_watch()
+        self.arm_typing()
+        self.select_positions()
+        self.press("position 1 3 4 0")
+        self.press("position 1 3 4 0")
+        self.press("position 2 3 40 0")
+        self.assertEqual(self.desk.view, "watch")
+        self.assertTrue(self.desk.typing_stopped)
+        self.arm_typing()
+        self.select_positions()
+        self.desk.registration = Mock()
+        self.desk.registration.current.return_value = False
+        self.desk.check_registration()
+        self.assertEqual(self.desk.view, "watch")
+        self.assertTrue(self.desk.typing_stopped)
+        self.assertEqual(self.sent, ["screendump"] * 3 + [("a",)] + ["screendump"] * 2)
+
     def test_typing_keeps_order_across_frames_without_publishing_the_keys(self):
         history = self.record_session()
         plan = dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg")
@@ -1203,15 +1338,16 @@ class DeskTests(unittest.TestCase):
                 self.assertEqual(self.sent, ["screendump"] * frame)
 
     def test_typing_is_never_a_pipe_or_model_operation(self):
-        for request in (b"typing", b"guest-type", b"press 1 2 97 0"):
+        for request in (b"typing", b"guest-type", b"press 1 2 97 0", b"physical 2", b"position 1 2 4 0"):
             self.desk.request(request)
             self.emit.assert_called_once_with("denied")
             self.emit.reset_mock()
         model = self.local_assistant()
-        model.poll.return_value = "guest-type"
-        self.press("ask Type a letter")
-        self.desk.poll_model()
-        self.assertIsNone(self.desk.review)
+        for action in ("guest-type", "physical", "position"):
+            model.poll.return_value = action
+            self.press("ask Type a letter")
+            self.desk.poll_model()
+            self.assertIsNone(self.desk.review)
         model.reset_mock()
         self.begin_watch()
         self.arm_typing()
