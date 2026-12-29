@@ -1077,14 +1077,120 @@ class DeskTests(unittest.TestCase):
     def arm_typing(self):
         return self.arm_input("typing")
 
-    def select_positions(self):
+    def select_positions(self, command="physical"):
         expected = self.desk.captures + 1
-        self.press(f"physical {self.desk.captures}")
-        self.assertEqual(self.desk.view, "physical")
+        self.press(f"{command} {self.desk.captures}")
+        self.assertEqual(self.desk.view, "altgr" if command == "altgr" else "physical")
         self.advance_watch(250)
         self.press(f"shown {expected}")
         self.assertEqual(self.desk.captures, expected)
         return expected
+
+    def arm_altgr(self):
+        self.arm_typing()
+        self.select_positions()
+        return self.select_positions("altgr")
+
+    def test_altgr_keeps_one_ordered_sequence_private_and_disables_on_request(self):
+        history = self.record_session()
+        self.begin_watch()
+        self.arm_altgr()
+        plan = dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg")
+        initial = self.desk.snapshot(plan)
+        self.press("position 1 4 20 0")
+        self.press("level3 2 4 20 0")
+        self.press("level3 3 4 8 1")
+        self.assertEqual(self.desk.snapshot(plan), initial)
+        self.advance_watch(250)
+        self.press("shown 5")
+        self.press("position 4 5 8 0")
+        old = self.desk.revision
+        self.select_positions("plain")
+        self.desk.input(f"{old} level3 5 5 8 0".encode())
+        self.press("position 1 6 20 1")
+        self.press("level3 2 6 20 0")
+        self.assertEqual(self.desk.view, "watch")
+        self.assertTrue(self.desk.typing_stopped)
+        self.assertEqual(self.sent[4:], [("q",), ("alt_r", "q"), ("alt_r", "shift", "e"),
+                                         "screendump", ("e",), "screendump", ("shift", "q")])
+        self.assertFalse(read_history(history).entries)
+        self.emit.assert_not_called()
+        self.worker.assert_not_called()
+
+    def test_altgr_requires_the_physical_row_and_a_fresh_switch_frame(self):
+        self.begin_watch()
+        self.press("altgr 1")
+        self.assertEqual(self.desk.view, "watch")
+        for invalid in ("altgr {}", "level3 1 {} 20 0", "plain {}"):
+            number = self.arm_typing()
+            self.press(invalid.format(number))
+            self.assertTrue(self.desk.typing_stopped)
+        for invalid in ("altgr", "altgr 1", "altgr 0{}", "altgr {} extra", "plain {}", "level3 1 {} 20 0"):
+            self.arm_typing()
+            number = self.select_positions()
+            self.press(invalid.format(number))
+            self.assertTrue(self.desk.typing_stopped)
+        self.arm_typing()
+        number = self.select_positions()
+        self.clock += INPUT_FRAME_MS
+        self.press(f"altgr {number}")
+        self.assertTrue(self.desk.typing_stopped)
+        self.assertEqual(self.sent, ["screendump"] * self.desk.captures)
+
+    def test_altgr_switch_needs_a_new_image_and_honors_a_late_exit(self):
+        self.begin_watch()
+        for first in ("level3 1 {} 20 0", "position 1 {} 20 0", "done", "missed"):
+            self.arm_typing()
+            number = self.select_positions()
+            prior = self.desk.revision
+            self.press(f"altgr {number}")
+            self.assertIsNone(self.desk.input_frame)
+            if first in ("done", "missed"):
+                self.desk.input(f"{prior} {first}".encode())
+            else:
+                self.press(first.format(number))
+            self.assertEqual(self.desk.view, "watch")
+            self.assertEqual(self.desk.typing_stopped, first != "done")
+        self.assertEqual(self.sent, ["screendump"] * self.desk.captures)
+
+    def test_altgr_blocks_enter_after_replay_bad_position_or_wrong_key_representation(self):
+        self.begin_watch()
+        for invalid in ("level3 1 {} 8 0", "level3 3 {} 20 0", "level3 2 1 20 0", "level3 2 {} 40 0",
+                        "level3 2 {} 230 0", "level3 2 {} 20 2", "level3 2 {} 04 0", "press 2 {} 13 0",
+                        "altgr {}", "plain 1", "level3", ""):
+            with self.subTest(invalid=invalid):
+                frame = self.arm_altgr()
+                rev = self.desk.revision
+                self.press(f"position 1 {frame} 4 0")
+                count = len(self.sent)
+                self.desk.input(f"{rev} {invalid.format(frame)}".encode() if invalid else b"")
+                self.desk.input(f"{rev} position 3 {frame} 40 0".encode())
+                self.assertEqual(self.desk.view, "watch")
+                self.assertTrue(self.desk.typing_stopped)
+                self.assertEqual(len(self.sent), count)
+
+    def test_altgr_checks_guest_and_frame_after_planning_and_stops_on_withdrawal(self):
+        self.begin_watch()
+        for target, field, value in ((self.desk, "operator", "other"), (self.desk.guest, "incarnation", "new"),
+                                     (self, "live", False), (self, "clock", None)):
+            with self.subTest(field=field):
+                frame = self.arm_altgr()
+
+                def delayed(*args):
+                    setattr(target, field, self.clock + INPUT_FRAME_MS if field == "clock" else value)
+                    return self.plan(*args)
+
+                with patch.object(target, field, getattr(target, field)), patch.object(self.desk.guest, "planner", delayed):
+                    self.press(f"level3 1 {frame} 20 0")
+                self.assertTrue(self.desk.typing_stopped)
+        frame = self.arm_altgr()
+        self.desk.registration = Mock()
+        self.desk.registration.current.return_value = False
+        self.desk.check_registration()
+        self.press(f"level3 1 {frame} 20 0")
+        self.assertEqual(self.desk.view, "watch")
+        self.assertTrue(self.desk.typing_stopped)
+        self.assertEqual(self.sent, ["screendump"] * self.desk.captures)
 
     def test_physical_keys_restart_the_sequence_and_leave_no_keyboard_record(self):
         history = self.record_session()
@@ -1338,12 +1444,13 @@ class DeskTests(unittest.TestCase):
                 self.assertEqual(self.sent, ["screendump"] * frame)
 
     def test_typing_is_never_a_pipe_or_model_operation(self):
-        for request in (b"typing", b"guest-type", b"press 1 2 97 0", b"physical 2", b"position 1 2 4 0"):
+        for request in (b"typing", b"guest-type", b"press 1 2 97 0", b"physical 2", b"position 1 2 4 0",
+                        b"altgr 3", b"plain 4", b"level3 1 4 20 0"):
             self.desk.request(request)
             self.emit.assert_called_once_with("denied")
             self.emit.reset_mock()
         model = self.local_assistant()
-        for action in ("guest-type", "physical", "position"):
+        for action in ("guest-type", "physical", "position", "altgr", "plain", "level3"):
             model.poll.return_value = action
             self.press("ask Type a letter")
             self.desk.poll_model()
