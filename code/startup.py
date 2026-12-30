@@ -236,12 +236,17 @@ def review_machine(command, scratch, image, media, plan, kvm, assistant, previou
         if boot_modes is not None:
             if boot_modes not in (("bios",), ("uefi",), ("bios", "uefi")):
                 raise Refused("The selected image has no supported firmware choices.")
-            # Adding or removing an installer may change the offered modes.
-            selected = (previous.firmware if previous and previous.firmware in boot_modes
+            # A recovery reply has no firmware choice. Pick the restored
+            # machine's default before retaining further operator edits.
+            selected = (previous.firmware if previous and previous.action != "restore" and previous.firmware in boot_modes
                         else default_firmware(media, boot_modes))
             fields += (selected, "both" if len(boot_modes) == 2 else selected)
     elif boot_modes is not None:
         raise Refused("Choose a machine before selecting firmware.")
+    # The store belongs to the backup even when the operator selects BIOS.
+    # Keep the host's file identity and the firmware bytes out of the desk.
+    if getattr(media, "variables_size", 0):
+        fields += ("uefi-vars",)
     choice = parse_setup(_display(command, scratch, fields), boot_modes=boot_modes)
     actions = {
         "temporary": {"choose", "start"},

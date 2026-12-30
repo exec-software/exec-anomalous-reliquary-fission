@@ -106,7 +106,7 @@ def confirm_shared_archive(destination) -> bool:
     name = "".join(c if c.isprintable() else "\uFFFD" for c in os.fsdecode(destination))
     reply = _dialog("--question", "--title=Fission — Shared storage", "--default-cancel", "--no-markup",
                     "--ok-label=Save unencrypted copy", "--cancel-label=Cancel",
-                    "--text=Save an unencrypted copy of the entire disk?\n\n" + name +
+                    "--text=Save an unencrypted copy of the entire disk and any saved UEFI settings?\n\n" + name +
                     "\n\nThis drive cannot keep the file private. Other users may be able to read it. "
                     "Continue only if you trust this drive.")
     return reply == b""

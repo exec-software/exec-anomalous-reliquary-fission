@@ -388,7 +388,8 @@ class SelectionTests(unittest.TestCase):
 
         with patch("startup._display", side_effect=display), patch("chooser.choose_installer", return_value=iso):
             self.launch()
-        self.assertEqual(choices, [("uefi", "both"), ("bios", "bios"), ("uefi", "both")])
+        self.assertEqual(choices, [("uefi", "both", "uefi-vars"), ("bios", "bios", "uefi-vars"),
+                                   ("uefi", "both", "uefi-vars")])
         self.run_desk.assert_not_called()
 
     def test_changed_installer_is_ejected_without_falling_through_to_disk_boot(self):
@@ -546,6 +547,35 @@ class SelectionTests(unittest.TestCase):
             host.open_graphical(self.args, None, self.base, None, Mock())
         self.run_desk.assert_not_called()
         self.assertEqual((copy / "disk.img").read_bytes(), self.disk.read_bytes())
+
+    def test_recovery_discloses_the_store_and_defaults_to_uefi_before_any_boot(self):
+        machine = self.base / "Source.fission"
+        snapshot = self.base / "Backup.fission-snapshot"
+        archive = self.base / "Backup.fission-archive"
+        with open_media(self.disk) as image, create_machine(machine, image, image.size):
+            pass
+        variables = machine / "uefi-vars.fd"
+        variables.write_bytes(bytes(4096))
+        variables.chmod(0o600)
+        with open_machine(machine) as disk:
+            create_snapshot(snapshot, disk)
+        create_archive(snapshot, archive)
+        for source, category, count in ((snapshot, "snapshot", 18), (archive, "archive", 19)):
+            self.args.image = source
+            target = self.base / f"From {category}.fission"
+            replies = [f"restore 256 1 tcg 1 1 {category} 8\n".encode(),
+                       b"archive 256 1 tcg 1 1 saved 8 bios\n", b"cancel\n"]
+            with self.subTest(category=category), patch("startup._display", side_effect=replies) as display, \
+                    patch("chooser.choose_copy", return_value=target), patch("chooser.disk_progress"), \
+                    patch("chooser.choose_archive", return_value=None):
+                self.launch()
+                recovery, restored, edited = (call.args[2] for call in display.call_args_list)
+                self.assertEqual((len(recovery), recovery[10], recovery[-1]), (count, category, "uefi-vars"))
+                self.assertEqual(restored[9:11], (1, "saved"))
+                self.assertEqual(restored[17:], ("uefi", "both", "uefi-vars"))
+                self.assertEqual(edited[17:], ("bios", "both", "uefi-vars"))
+                self.assertNotIn(variables.name, str(display.call_args_list))
+                self.run_desk.assert_not_called()
 
     def test_changed_archive_cannot_be_restored_after_a_successful_check(self):
         self.make_archive()

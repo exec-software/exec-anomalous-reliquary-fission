@@ -143,15 +143,15 @@ def parse_args():
     create.add_argument("image", help="offline raw disk, standalone qcow2 or installer ISO")
     create.add_argument("destination", type=Path, help="new NAME.fission directory")
     create.add_argument("--capacity", metavar="GiB", default="auto", help="blank disk for an ISO, 1–32 GiB (default 8)")
-    snapshot = commands.add_parser("snapshot", help="copy a powered-off saved machine to a new disk snapshot")
+    snapshot = commands.add_parser("snapshot", help="copy the offline disk and any saved UEFI settings")
     snapshot.add_argument("machine", type=Path, help="saved .fission machine or its machine.fission file")
     snapshot.add_argument("destination", type=Path, help="new NAME.fission-snapshot directory")
-    check = commands.add_parser("check-snapshot", help="verify a snapshot's disk format, size and SHA-256")
+    check = commands.add_parser("check-snapshot", help="verify the snapshot disk and any saved UEFI settings")
     restore = commands.add_parser("restore", help="verify and restore a disk snapshot into a new machine")
     for command in (check, restore):
         command.add_argument("snapshot", type=Path, help=".fission-snapshot directory or its snapshot.fission file")
     restore.add_argument("destination", type=Path, help="new NAME.fission directory")
-    archive = commands.add_parser("archive", help="compress an offline machine or snapshot into one disk archive",
+    archive = commands.add_parser("archive", help="compress the disk and any saved UEFI settings into one archive",
                                   allow_abbrev=False)
     archive.add_argument("source", type=Path, help=".fission machine or .fission-snapshot directory or marker")
     archive.add_argument("destination", type=Path, help="new NAME.fission-archive file")
@@ -451,13 +451,15 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None, l
                             if registration:
                                 recheck()
                             if archive:
-                                with disk_progress("Checking the archive and the disk inside it…"):
+                                with disk_progress("Checking the archive and its contents…"):
                                     verify_archive(media)
-                                notice = "Archive and disk checksums matched."
+                                notice = ("All archive checksums matched." if media.variables_size
+                                          else "Archive and disk checksums matched.")
                             else:
-                                with disk_progress("Checking the snapshot against its recorded SHA-256…"):
+                                with disk_progress("Checking the snapshot contents…"):
                                     verify_snapshot(media)
-                                notice = "Snapshot checksum matched."
+                                notice = ("Disk and UEFI checksums matched." if media.variables_size
+                                          else "Snapshot checksum matched.")
                             continue
                         restoring = choice.action == "restore"
                         destination = choose_copy(image, restoring=restoring)
@@ -476,7 +478,7 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None, l
                             choice = choice._replace(storage="saved")
                             notice = "Machine restored. Check settings before starting."
                         else:
-                            with disk_progress("Saving the disk snapshot and computing SHA-256…"):
+                            with disk_progress("Saving and checking the snapshot…"):
                                 create_snapshot(destination, media)
                             notice = "Snapshot saved."
                     except (OSError, ValueError) as exc:
@@ -664,8 +666,11 @@ def main(args):
                 result.describe(args.operation)
         return 0
 
-    # Offline recovery needs only the disk adapter. It never initializes
-    # a session, builds the SDK or starts the provider.
+    # Preserve the original disk-only event schema for v1 backups.
+    def backup_fields(source):
+        return {"uefi_variables_bytes": source.variables_size} if source.variables_size else {}
+
+    # Offline recovery never initializes a session, builds the SDK or starts the provider.
     if args.mode in ("archive", "check-archive", "restore-archive"):
         from archives import create_archive, read_archive
         if args.mode == "archive":
@@ -674,7 +679,8 @@ def main(args):
         else:
             info = read_archive(args.archive, destination=getattr(args, "destination", None))
             event = "restored" if args.mode == "restore-archive" else "checked"
-        emit(event, media=info.kind, capacity=info.capacity, sha256=info.digest, archive_bytes=info.archive_bytes)
+        emit(event, media=info.kind, capacity=info.capacity, sha256=info.digest,
+             archive_bytes=info.archive_bytes, **backup_fields(info))
         return 0
     if args.mode == "storage":
         usage = storage(args.directory, 0 if args.clear else args.limit)
@@ -686,7 +692,7 @@ def main(args):
     if args.mode == "snapshot":
         with open_machine(args.machine) as disk:
             digest = create_snapshot(args.destination, disk)
-        emit("snapshot", media=disk.kind, capacity=disk.size, sha256=digest)
+        emit("snapshot", media=disk.kind, capacity=disk.size, sha256=digest, **backup_fields(disk))
         return 0
     if args.mode in ("check-snapshot", "restore"):
         with open_snapshot(args.snapshot) as snapshot:
@@ -696,7 +702,7 @@ def main(args):
             else:
                 verify_snapshot(snapshot)
         emit("restored" if args.mode == "restore" else "checked",
-             media=snapshot.kind, capacity=snapshot.size, sha256=snapshot.digest)
+             media=snapshot.kind, capacity=snapshot.size, sha256=snapshot.digest, **backup_fields(snapshot))
         return 0
 
     executable = shutil.which("qemu-system-x86_64")
