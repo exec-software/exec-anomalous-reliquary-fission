@@ -61,12 +61,15 @@ or resetting memory and CPU defaults has no effect on firmware.
 Temporary sessions get fresh UEFI settings on every launch.
 
 Keep the private `uefi-vars.fd` file with the powered-off machine when
-moving or backing up the whole folder. Disk snapshots and portable
-archives omit it. After restoring a disk you may need to select UEFI
-and choose its loader again if the disk lacks the fallback loader
-(`EFI/BOOT/BOOTX64.EFI`). Fission refuses to use a variable file with
-unsafe permissions or a different size from the host template. Matching
-sizes alone cannot guarantee compatibility across firmware releases.
+moving its folder. **Snapshots and portable archives include saved
+UEFI settings**, even after a one-time BIOS override. On restore, setup
+selects UEFI again. Older disk-only backups remain readable. With those
+copies you may need to select UEFI and choose a loader manually.
+
+Backup and recovery work without OVMF installed. To boot the recovered
+guest under UEFI, use a compatible host firmware pair. Fission refuses
+unsafe permissions or a store whose size differs from the host template.
+Matching sizes alone cannot guarantee compatibility across releases.
 
 The CLI accepts `--firmware auto`, `--firmware bios` or `--firmware uefi`
 with `inspect`, `desk`, `run` and `verify`. An incompatible request stops
@@ -214,8 +217,9 @@ handle a power request, so its power dialog offers only the forced option.
    `.fission-snapshot` to its name. Wait for **Snapshot saved** before
    moving the folder. The machine remains powered off.
 3. To recover, open **snapshot.fission** inside the snapshot folder.
-   Choose **Check disk** or press **C** to compare the entire disk file
-   with its recorded SHA-256. This step can take time on large disks.
+   Choose **Check disk** or press **C** to verify the disk and any saved
+   UEFI settings against their recorded SHA-256 checksums. This step can
+   take time on large disks.
 4. Choose **Restore** or press **R** and give the recovered machine a
    new name. Fission verifies the copy again before saving it. Review
    the settings and choose **Start guest** when ready.
@@ -231,10 +235,16 @@ Python alone. These three commands never start QEMU.
 
 The original, snapshot and restored machine are independent. Keep each
 folder intact, with owner-only permissions. Allow enough free space for
-each copy. A snapshot contains the disk alone. It preserves any filesystem
-damage already present when the guest powered off. The checksum can detect
-accidental changes, but anyone able to replace both files can change it.
+each copy. A snapshot preserves any filesystem damage already present
+when the guest powered off. Checksums detect accidental changes. Anyone
+able to replace the files and descriptor can change the checksums too.
 Only restore snapshots from trusted sources.
+
+Use a version of Fission that supports v2 to open backups containing UEFI
+settings. The CLI reports `uefi_variables_bytes` for those backups. The
+`sha256` field always refers to the disk. Machines without a store still
+produce v1 backups. Neither format saves running memory, host resource
+defaults or approvals.
 
 ## Back up a disk to a USB drive
 
@@ -244,7 +254,7 @@ Only restore snapshots from trusted sources.
    `.fission-archive` if needed. If others could read the file, confirm
    **Save unencrypted copy** only on a trusted drive. Cancel leaves
    the disk in setup. Wait for **Archive saved and verified**.
-3. Open the archive in Fission. **Check disk** (**C**) verifies both
+3. Open the archive in Fission. **Check disk** (**C**) verifies all
    checksums without saving another disk. Compare the recorded disk
    SHA-256 with a trusted value if you have one.
 4. Choose **Restore** (**R**) and a new name on a private Linux filesystem.
@@ -262,8 +272,9 @@ to release the disk lock.
 ./fission open Recovered.fission
 ```
 
-**The disk is unencrypted.** If others can read the file, the CLI
-stops before writing disk contents by default. For a trusted
+**The archive is unencrypted.** Anyone who can read it can access
+the disk and any saved UEFI settings. The CLI stops before writing
+these contents to a shared file by default. For a trusted
 exFAT drive where you accept that others can read the file, use
 `./fission archive --allow-shared Lab.fission /mnt/backup/Lab.fission-archive`.
 This option applies only to the archive. Keep running machines, ordinary
@@ -271,9 +282,9 @@ snapshots and private settings on a filesystem with Unix permissions.
 
 The first three commands require only the launcher and Python. They
 never boot a guest. You can replace `Lab.fission` with a
-`.fission-snapshot` directory. The archive contains the disk alone.
-Checking verifies both the compressed file and the decompressed disk
-using SHA-256 without saving a second disk. Restore checks the new disk again and
+`.fission-snapshot` directory. Checking verifies the compressed file,
+the decompressed disk and any saved UEFI settings using SHA-256
+without saving a second disk. Restore checks the new files again and
 applies the destination folder's limit to its full virtual capacity.
 Keep the source until you have checked your copy and tested recovery.
 Only restore trusted files. The checksum cannot authenticate the sender.

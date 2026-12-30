@@ -1,6 +1,6 @@
 # 0038 · Recover saved UEFI settings with the disk
 
-Proposed for the hosted Linux provider on 2026-12-29. Amends
+Accepted for the hosted Linux provider on 2026-12-29. Amends
 [0011](0011-offline-snapshots.md), [0031](0031-portable-archives.md)
 and [0037](0037-saved-uefi-variables.md).
 

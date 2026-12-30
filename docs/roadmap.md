@@ -204,9 +204,10 @@
   marker after ejection. Temporary guests and disk-only restores start
   fresh. Secure Boot remains future work.
 
-- [UEFI recovery](adr/0038-uefi-recovery.md) is in progress. Preserve
-  private boot entries alongside the disk in snapshots and portable
-  archives while keeping existing disk-only backups readable.
+- [UEFI recovery](adr/0038-uefi-recovery.md) preserves private boot
+  entries alongside the disk. A disposable guest read its saved variable
+  after restoring a snapshot, a direct archive and an archive of that
+  snapshot on TCG and KVM. Disk-only backups remain readable.
 
 ## Remaining release work
 
