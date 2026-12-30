@@ -63,11 +63,56 @@ class PlannerTests(unittest.TestCase):
 
 
 class SettingsTests(unittest.TestCase):
+    def test_firmware_reply_must_explicitly_match_the_offer(self):
+        prefix = b"start 512 2 tcg 0 0 create 16 remember"
+        both = ("bios", "uefi")
+        for mode in both:
+            reply = prefix + b" " + mode.encode() + b"\n"
+            for offered in (both, (mode,)):
+                choice = parse_setup(reply, boot_modes=offered)
+                self.assertEqual(choice.firmware, mode)
+                self.assertTrue(choice.remember)
+            with self.assertRaises(Refused):
+                parse_setup(reply, boot_modes=("uefi" if mode == "bios" else "bios",))
+        for suffix in (b"", b" auto", b" BIOS", b" uefi bios", b" uefi\nstart", b" uefi ", b" /tmp/fw"):
+            with self.subTest(suffix=suffix), self.assertRaises(Refused):
+                parse_setup(prefix + suffix + b"\n", boot_modes=both)
+        self.assertIsNone(parse_setup(b"cancel\n", boot_modes=("uefi",)))
+        with self.assertRaises(Refused):
+            parse_setup(b"restore 256 1 tcg 0 0 snapshot 8 uefi\n")
+
+    def test_setup_preserves_a_supported_choice_and_rechecks_installer_modes(self):
+        disk = Namespace(size=512, kind="raw", persistent=True, boot_modes=("bios", "uefi"))
+        plan = dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg")
+        previous = None
+        for installer, answer, expected in (
+                (None, "uefi", ("bios", "both")),
+                (None, "uefi", ("uefi", "both")),
+                (("bios",), "bios", ("bios", "bios")),
+                (("uefi",), "uefi", ("uefi", "uefi"))):
+            reply = f"cdrom 256 1 tcg 0 0 saved 8 {answer}\n".encode()
+            with self.subTest(installer=installer), patch("startup._display", return_value=reply) as display:
+                previous = review_machine([], None, "Lab.fission", disk, plan, False, False, previous,
+                                          cdrom="Setup.iso" if installer else None, boot_modes=installer)
+                self.assertEqual(display.call_args.args[2][17:], expected)
+                self.assertEqual(previous.firmware, answer)
+        with patch("startup._display", return_value=b"start 256 1 tcg 0 0 saved 8 bios\n"), \
+                self.assertRaisesRegex(Refused, "firmware"):
+            review_machine([], None, "Lab.fission", disk, plan, False, False, previous,
+                           cdrom="Setup.iso", boot_modes=("uefi",))
+
+    def test_only_known_firmware_choices_reach_the_window(self):
+        plan = dict(profile="iso", memory_mib=512, cpus=1, accelerator="tcg")
+        for modes in ((), ("other",), ("bios", "bios"), ("uefi", "bios"), "uefi"):
+            with self.subTest(modes=modes), patch("startup._display") as display, self.assertRaises(Refused):
+                review_machine([], None, "image.iso", Namespace(size=512, boot_modes=modes), plan, False, False)
+            display.assert_not_called()
+
     def test_stream_is_an_exclusive_display_choice_and_survives_a_dialog(self):
         previous = parse_setup(b"choose 256 1 tcg 2 1 saved 8\n")
         self.assertEqual(previous.console, 2)
         with patch("startup._display", return_value=b"start 256 1 tcg 2 1 saved 8\n") as display:
-            choice = review_machine([], None, "Disk.fission", Mock(size=512, kind="raw", persistent=True),
+            choice = review_machine([], None, "Disk.fission", Namespace(size=512, kind="raw", persistent=True),
                                     dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg"),
                                     False, False, previous)
         self.assertEqual(display.call_args.args[2][8:10], (2, 1))
@@ -201,6 +246,16 @@ class SelectionTests(unittest.TestCase):
         self.disk.write_bytes(bytes(510) + b"\x55\xaa")
         self.args = Namespace(image=str(self.disk), assistant=None, requests=False)
         self.planner = Mock(return_value=dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg"))
+
+        def plan(command, *args):
+            if command == "firmware":
+                return {"firmware": args[1]}
+            if command == "storage":
+                return {"capacity": 512}
+            self.assertEqual(command, "plan")
+            return self.planner.return_value.copy()
+
+        self.planner.side_effect = plan
         for target, value in (("launcher.session_planner", self.planner), ("launcher.has_kvm", False),
                               ("startup.desktop_commands", (["desk"], ["worker"])),
                               ("desk.run_desk", None), ("chooser.choose_image", None)):
@@ -230,6 +285,16 @@ class SelectionTests(unittest.TestCase):
                 self.assertEqual((session.window, session.stream), (mode == 1, mode == 2))
                 self.assertTrue(self.args.window)
                 self.assertFalse(hasattr(self.args, "stream"))
+
+    def test_explicit_firmware_reaches_the_planner_and_guest_after_review(self):
+        previous = Choice("start", "256", "1", "tcg", 0, False, firmware="uefi")
+        with patch("startup.review_machine", return_value=previous):
+            self.launch()
+        firmware = [call.args for call in self.planner.call_args_list if call.args[0] == "firmware"]
+        self.assertEqual(len(firmware), 1)
+        self.assertEqual(firmware[0][:3], ("firmware", "both", "uefi"))
+        self.assertIn(firmware[0][3], ("available", "unavailable"))
+        self.assertEqual(self.run_desk.call_args.args[5]["firmware"], "uefi")
 
     def test_file_replacement_cannot_retarget_the_reviewed_guest(self):
         inode = self.disk.stat().st_ino
@@ -314,7 +379,9 @@ class SelectionTests(unittest.TestCase):
             self.launch()
         self.assertEqual(len(reviews), 3)
         self.assertEqual(reviews[1][1]["cdrom"], iso)
+        self.assertEqual(reviews[1][1]["boot_modes"], ("bios",))
         self.assertNotIn("cdrom", reviews[2][1])
+        self.assertNotIn("boot_modes", reviews[2][1])
         self.assertIs(reviews[1][0][3], reviews[2][0][3])
         self.assertEqual(reviews[2][0][-1].memory, "512")
         self.assertEqual(error.call_args.kwargs["title"], "Installer changed")
@@ -365,7 +432,6 @@ class SelectionTests(unittest.TestCase):
     def test_new_machine_has_its_own_descriptor_before_guest_dispatch(self):
         dest = self.base / "Copy.fission"
         create = Choice("start", "512", "2", "tcg", False, True, "create")
-        self.planner.side_effect = [self.planner.return_value, self.planner.return_value, {"capacity": 512}]
 
         def inspect(commands, scratch, args, executable, disk, *rest):
             self.assertTrue(disk.persistent)
@@ -383,7 +449,6 @@ class SelectionTests(unittest.TestCase):
     def test_failed_initial_defaults_do_not_publish_or_boot_a_machine(self):
         dest = self.base / "New.fission"
         create = Choice("start", "512", "2", "tcg", False, True, "create", "8", True)
-        self.planner.side_effect = [self.planner.return_value, self.planner.return_value, {"capacity": 512}]
         with patch("chooser.choose_machine", return_value=dest), patch("startup.review_machine", return_value=create), \
                 patch("resources.Resources.save", side_effect=ValueError("write failed")), \
                 self.assertRaisesRegex(ValueError, "write failed"):
@@ -505,7 +570,7 @@ class SelectionTests(unittest.TestCase):
 
     def test_recheck_acceleration_at_start(self):
         self.has_kvm.side_effect = [True, False]
-        self.planner.side_effect = [self.planner.return_value, Refused("KVM unavailable")]
+        self.planner.side_effect = [self.planner.return_value, {"firmware": "bios"}, Refused("KVM unavailable")]
         with patch("startup.review_machine", return_value=Choice("start", "256", "1", "kvm", True, False)):
             with self.assertRaisesRegex(Refused, "KVM unavailable"):
                 self.launch()

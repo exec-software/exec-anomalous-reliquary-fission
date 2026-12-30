@@ -29,7 +29,8 @@ def review(desk, base, selected, limit=None):
                 fields = record.read_text(encoding="ascii").split("|")
             except FileNotFoundError:
                 continue
-            if len(fields) != (17 if limit is None else 24):
+            setup_length = 17 if selected.suffix == ".fission-snapshot" else 19
+            if len(fields) != (setup_length if limit is None else 24):
                 continue
             screen = window(desk)
             before_boot(desk, base)

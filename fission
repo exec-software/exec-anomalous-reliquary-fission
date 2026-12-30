@@ -30,7 +30,7 @@ from machine import (Snapshot, capacity_bytes, create_machine, create_snapshot, 
                      open_snapshot, restore_snapshot, verify_snapshot)
 from media import MediaChanged, check_source, open_media
 from monitor import MonitorError
-from provider import Refused, launch
+from provider import Refused, has_ovmf, launch
 from resources import Defaults, Resources
 from storage import MAX_GIB, StorageError, storage
 from toolchain import planner_sdk, sdk_path
@@ -177,16 +177,18 @@ def parse_args():
     ):
         part = commands.add_parser(command, help=description, description=description)
         configuring = command == "configure"
-        part.add_argument("image", help="saved .fission machine" if configuring else "offline BIOS image or saved machine")
+        part.add_argument("image", help="saved .fission machine" if configuring else "offline image or saved machine")
         part.add_argument("--memory", metavar="MiB", help="64–4096 MiB or auto")
         part.add_argument("--cpus", metavar="N", help="1–4 virtual CPUs or auto")
         part.add_argument("--accel", choices=("auto", "tcg") if configuring else ("auto", "kvm", "tcg"))
         if configuring:
             part.add_argument("--reset", action="store_true", help="restore automatic profile defaults")
             continue
+        part.add_argument("--firmware", choices=("auto", "bios", "uefi"), default="auto",
+                          help="firmware for this boot (auto prefers BIOS on dual media)")
+        part.add_argument("--cdrom", metavar="ISO", help="boot a saved raw machine from this read-only installer")
         if command == "inspect":
             continue
-        part.add_argument("--cdrom", metavar="ISO", help="boot a saved raw machine from this read-only installer")
         if command == "desk":
             recording_option(part)
             display = part.add_mutually_exclusive_group()
@@ -302,8 +304,20 @@ def installer(stack, media, path):
         raise Refused("An installer requires a saved raw machine.")
     cd = stack.enter_context(open_media(path))
     if cd.kind != "iso":
-        raise Refused("Choose a bootable BIOS ISO for the installer.")
+        raise Refused("Choose a bootable ISO for the installer.")
     return cd
+
+
+def choose_firmware(planner, source, requested):
+    modes = {("bios",): "bios", ("uefi",): "uefi", ("bios", "uefi"): "both"}
+    supported = modes.get(source.boot_modes)
+    if not supported:
+        raise Refused("The boot medium has no supported firmware.")
+    reply = planner("firmware", supported, requested, "available" if has_ovmf() else "unavailable")
+    selected = reply.get("firmware")
+    if selected not in source.boot_modes or requested not in ("auto", selected):
+        raise Refused("The selected firmware does not match the boot request.")
+    return selected
 
 
 def open_graphical(args, sdk, scratch, executable, emit, *, registration=None, library=None):
@@ -366,7 +380,7 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None, l
                 notice = "Using saved defaults."
             choice = None
             while True:
-                options = {"cdrom": cd_path} if cd_path else {}
+                options = {"cdrom": cd_path, "boot_modes": cdrom.boot_modes} if cdrom is not None else {}
                 if view.dark:
                     options["initial_dark"] = True
                 if notice:
@@ -480,6 +494,7 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None, l
                         check_source(media)
                     elif cdrom is not None:
                         check_source(cdrom)
+                    firmware = choose_firmware(planner, cdrom or media, choice.firmware)
                     creating = choice.storage == "create"
                     if creating:
                         destination = choose_machine(args.directory) if library is not None else choose_machine()
@@ -489,6 +504,7 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None, l
                     kind = "raw" if installing else media.kind
                     plan = planner("plan", kind, choice.memory, choice.cores, choice.engine,
                                    "available" if has_kvm() else "unavailable")
+                    plan = dict(plan, firmware=firmware)
                     disk = media
                     if creating:
                         capacity = choice.capacity if installing else "auto"
@@ -673,10 +689,10 @@ def main(args):
             ready = planner.is_file() and os.access(planner, os.X_OK)
             if ready:
                 ready = session_planner(None, None)("transition", "running", "pause") == {"expected": "paused"}
-            emit("host", qemu=bool(executable), nil_sdk=False, native_planner=ready, kvm=kvm)
+            emit("host", qemu=bool(executable), nil_sdk=False, native_planner=ready, kvm=kvm, ovmf=has_ovmf())
             return 0 if executable and ready else 1
         ready = planner_sdk(sdk)
-        emit("host", qemu=bool(executable), nil_sdk=ready, kvm=kvm)
+        emit("host", qemu=bool(executable), nil_sdk=ready, kvm=kvm, ovmf=has_ovmf())
         return 0 if executable and ready else 1
 
     if args.mode == "open":
@@ -708,6 +724,8 @@ def main(args):
         if args.mode == "configure":
             emit("settings", customized=defaults.customized, preference=defaults.preference, **plan)
             return 0
+        boot = cdrom or media
+        plan["firmware"] = choose_firmware(planner, boot, args.firmware)
         if args.mode == "desk":
             from desk import run_desk
             from startup import desktop_commands
@@ -718,7 +736,8 @@ def main(args):
             commands = desktop_commands(ROOT, sdk, scratch, RUNTIME)
             run_desk(commands, scratch, args, executable, media, plan, planner, emit, cdrom=cdrom)
             return 0
-        emit("plan", media=media.kind, bytes=media.size, persistent=media.persistent, cdrom=cdrom is not None, **plan)
+        emit("plan", media=media.kind, bytes=media.size, persistent=media.persistent, cdrom=cdrom is not None,
+             boot_modes=boot.boot_modes, **plan)
         if args.mode == "inspect":
             return 0
         if not executable:

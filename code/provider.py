@@ -10,6 +10,7 @@ import resource
 import secrets
 import signal
 import socket
+import stat
 import subprocess
 import tempfile
 import threading
@@ -488,6 +489,59 @@ class Session:
         return observed
 
 
+_OVMF = Path("/usr/share/OVMF")
+
+
+def _ovmf_files(stack):
+    """Open the fixed host pair. Never interpret a firmware path from a request."""
+    def image(name):
+        fd = os.open(_OVMF / name, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+        stream = stack.enter_context(os.fdopen(fd, "rb"))
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or not info.st_size or info.st_size % 4096:
+            raise Refused("Expected a regular, page-aligned OVMF image.")
+        return stream, info.st_size
+
+    try:
+        code, size = image("OVMF_CODE_4M.fd")
+        template, length = image("OVMF_VARS_4M.fd")
+    except OSError as exc:
+        raise Refused("Install the x86-64 OVMF 4 MiB firmware and variable template in /usr/share/OVMF.") from exc
+    if size + length != 4 * 1024**2 or length >= size:
+        raise Refused("The OVMF code and variable template do not form a 4 MiB pair.")
+    return code, template, length
+
+
+def has_ovmf():
+    try:
+        with ExitStack() as files:
+            _ovmf_files(files)
+            return True
+    except Refused:
+        return False
+
+
+def _guest_firmware(stack, scratch, firmware, source):
+    if firmware not in ("bios", "uefi") or firmware not in source.boot_modes:
+        raise Refused("The selected firmware does not match the boot medium.")
+    if firmware == "bios":
+        return [], ()
+    # Firmware settings are writable only in this session. The factory
+    # template is closed before exec and is never passed to QEMU.
+    code, template, length = _ovmf_files(stack)
+    variables = stack.enter_context(tempfile.TemporaryFile(dir=scratch))
+    with template:
+        data = template.read(length + 1)
+    if len(data) != length:
+        raise Refused("The OVMF variable template changed during launch.")
+    variables.write(data)
+    variables.flush()
+    return [
+        "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file=/proc/self/fd/{code.fileno()}",
+        "-drive", f"if=pflash,unit=1,format=raw,file=/proc/self/fd/{variables.fileno()}",
+    ], (code.fileno(), variables.fileno())
+
+
 def _file_limit(media):
     if not media.persistent:
         return 2 * 1024**3
@@ -559,7 +613,9 @@ def launch(executable, media, plan, planner, window=False, event=None, cdrom=Non
                     env[key] = os.environ[key]
             env.setdefault("XAUTHORITY", str(Path.home() / ".Xauthority"))
         owner = os.getpid()
-        pass_fds = (media.fd, child.fileno())
+        firmware, flash_fds = _guest_firmware(channels, scratch, plan.get("firmware", "bios"), cdrom or media)
+        args += firmware
+        pass_fds = (media.fd, child.fileno(), *flash_fds)
         if stream:
             pass_fds += (monitor_peer.fileno(),)
         if cdrom is not None:

@@ -71,20 +71,27 @@ class Choice(NamedTuple):
     storage: str = "temporary"
     capacity: str = "8"
     remember: bool = False
+    firmware: str = "bios"
 
 
-def parse_setup(reply):
+def parse_setup(reply, *, boot_modes=None):
     if reply == b"cancel\n":
         return None
     match = re.fullmatch(rb"(start|choose|cdrom|snapshot|archive|check|restore|save|reset|usage) ([1-9][0-9]{1,3}) "
                          rb"([1-4]) (kvm|tcg) ([012]) ([01]) (temporary|create|saved|snapshot|archive) "
-                         rb"(1|2|4|8|16|32)( remember)?\n",
+                         rb"(1|2|4|8|16|32)( remember)?(?: (bios|uefi))?\n",
                          reply)
     if (not match or not 64 <= int(match[2]) <= 4096
             or (match[9] and match[7] != b"create")):
         raise Refused("The setup window did not confirm a valid machine.")
     action, memory, cores, engine, console, dark, storage, capacity = (v.decode("ascii") for v in match.groups()[:8])
-    return Choice(action, memory, cores, engine, int(console), dark == "1", storage, capacity, bool(match[9]))
+    # Recovery and legacy setup have no firmware field. A current boot
+    # review must name an offered mode explicitly, even when only one fits.
+    firmware = match[10].decode("ascii") if match[10] else None
+    if (boot_modes is None and firmware is not None) or (boot_modes is not None and firmware not in boot_modes):
+        raise Refused("The firmware response does not match the selected image.")
+    return Choice(action, memory, cores, engine, int(console), dark == "1", storage, capacity,
+                  bool(match[9]), firmware or "bios")
 
 
 def _amount(size):
@@ -220,10 +227,21 @@ def review_library(command, scratch, directory, rows, available, view):
 
 
 def review_machine(command, scratch, image, media, plan, kvm, assistant, previous=None, *, cdrom=None, notice="",
-                   initial_dark=False):
+                   initial_dark=False, boot_modes=None):
     storage, fields = _settings(image, media, plan, kvm, assistant, previous, cdrom=cdrom, notice=notice,
                                 initial_dark=initial_dark)
-    choice = parse_setup(_display(command, scratch, fields))
+    if storage in ("saved", "temporary"):
+        if boot_modes is None:
+            boot_modes = getattr(media, "boot_modes", None)
+        if boot_modes is not None:
+            if boot_modes not in (("bios",), ("uefi",), ("bios", "uefi")):
+                raise Refused("The selected image has no supported firmware choices.")
+            # Adding or removing an installer may change the offered modes.
+            selected = previous.firmware if previous and previous.firmware in boot_modes else boot_modes[0]
+            fields += (selected, "both" if len(boot_modes) == 2 else selected)
+    elif boot_modes is not None:
+        raise Refused("Choose a machine before selecting firmware.")
+    choice = parse_setup(_display(command, scratch, fields), boot_modes=boot_modes)
     actions = {
         "temporary": {"choose", "start"},
         "saved": {"choose", "start", "snapshot", "archive", "save", "reset", "usage"},
