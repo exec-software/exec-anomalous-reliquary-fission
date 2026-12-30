@@ -2,7 +2,7 @@
 
 ## Hosted development build · v1-rc.1
 
-- A foreground session boots a BIOS ISO, a raw disk or a standalone qcow2
+- A foreground session boots a BIOS or UEFI ISO, a raw disk or a standalone qcow2
   image. Ny plans resources and validates guest state changes.
 - The provider supports inspection, pause, resume, display capture and
   immediate shutdown. It verifies state through QMP and reaps the child.
@@ -191,13 +191,18 @@
 - [UEFI boot](adr/0036-uefi-boot.md) supports EFI-only installers and
   an explicit choice on dual discs or guest disks. The default on dual
   media remains BIOS. The two boot entries in a generated ISO emitted
-  distinct readiness events on TCG and KVM. OVMF variables last for one
-  launch. Persistent firmware settings remain future work.
+  distinct readiness events on TCG and KVM.
 
 - [NIL Display #17](https://github.com/exec-software/exec-nilf-display/pull/17)
   fixes an X11 shutdown race seen when leaving setup with Escape.
   Verified that returning from machine, snapshot and archive settings
   preserves the selected library page and filter.
+
+- [Saved UEFI variables](adr/0037-saved-uefi-variables.md) keep boot
+  entries with each machine and select UEFI again on reopening. An
+  EFI guest wrote a marker, booted a separate installer and read the
+  marker after ejection. Temporary guests and disk-only restores start
+  fresh. Secure Boot and portable firmware backups remain future work.
 
 ## Remaining release work
 

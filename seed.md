@@ -40,6 +40,22 @@ Use `FISSION_LAUNCHER` for a packaged build. The private X11 setup
 test exercises keyboard selection, pointer selection, single-mode
 media and cancellation before launch. See [ADR 0036](docs/adr/0036-uefi-boot.md).
 
+### Verify saved UEFI settings
+
+Run `python3 -I -B -m unittest discover -s tests -p test_saved_variables.py`
+for machine file checks, cancellation, library refresh and disk-only
+recovery. The live firmware tests above also use the `variables=True`
+fixture. Its EFI application writes and immediately reads back a private
+nonvolatile value before emitting `vars.created`. Only finding the value
+at entry emits `vars.found`. Run each boot in a separate QEMU process.
+
+An installer test must start with a bootable disk and an existing store.
+OVMF booted the disk despite `-boot order=c,once=d` in that case. Giving
+only the CD a boot index let it start but could leave the next disk boot
+at the firmware shell. Verify both ranks with a CD that emits `boot.ready`
+and a disk that emits `vars.found` after the CD is detached.
+See [ADR 0037](docs/adr/0037-saved-uefi-variables.md).
+
 ## Build the NIL SDK
 
 Fission consumes one installed SDK. The [framework](https://github.com/exec-software/exec-nilf)
