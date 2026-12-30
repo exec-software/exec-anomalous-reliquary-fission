@@ -209,6 +209,12 @@
   after restoring a snapshot, a direct archive and an archive of that
   snapshot on TCG and KVM. Disk-only backups remain readable.
 
+- [ISO installation on qcow2](adr/0039-qcow2-installation.md) adds
+  blank VirtIO disks and read-only recovery discs for saved qcow2
+  machines. A BIOS installer wrote two sectors and booted without the
+  disc. A UEFI recovery disc started before an existing disk and the
+  next disk boot found its saved variable. Both TCG and KVM passed.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted

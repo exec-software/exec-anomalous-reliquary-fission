@@ -143,6 +143,8 @@ def parse_args():
     create.add_argument("image", help="offline raw disk, standalone qcow2 or installer ISO")
     create.add_argument("destination", type=Path, help="new NAME.fission directory")
     create.add_argument("--capacity", metavar="GiB", default="auto", help="blank disk for an ISO, 1–32 GiB (default 8)")
+    create.add_argument("--disk-format", choices=("raw", "qcow2"),
+                        help="blank disk for an ISO only (default raw). qcow2 needs qemu-img and guest VirtIO support")
     snapshot = commands.add_parser("snapshot", help="copy the offline disk and any saved UEFI settings")
     snapshot.add_argument("machine", type=Path, help="saved .fission machine or its machine.fission file")
     snapshot.add_argument("destination", type=Path, help="new NAME.fission-snapshot directory")
@@ -186,7 +188,7 @@ def parse_args():
             continue
         part.add_argument("--firmware", choices=("auto", "bios", "uefi"), default="auto",
                           help="auto reuses saved UEFI settings, otherwise prefers BIOS when available")
-        part.add_argument("--cdrom", metavar="ISO", help="boot a saved raw machine from this read-only installer")
+        part.add_argument("--cdrom", metavar="ISO", help="boot a saved raw or qcow2 machine from a read-only ISO")
         if command == "inspect":
             continue
         if command == "desk":
@@ -294,14 +296,17 @@ def selected_media(path, *, setup=False):
     return open_media(path)
 
 
-def new_machine(planner, source, destination, requested, *, initialize=None):
-    capacity = planner("storage", source.kind, str(capacity_bytes(source)), requested)["capacity"]
-    return create_machine(destination, source, capacity, initialize=initialize)
+def new_machine(planner, source, destination, requested, *, disk_format=None, initialize=None):
+    options = () if disk_format is None else (disk_format,)
+    plan = planner("storage", source.kind, str(capacity_bytes(source)), requested, *options)
+    if plan.get("format") != disk_format:
+        raise Refused("The disk plan does not match the selected format.")
+    return create_machine(destination, source, plan["capacity"], disk_format=disk_format, initialize=initialize)
 
 
 def installer(stack, media, path):
-    if not media.persistent or media.kind != "raw":
-        raise Refused("An installer requires a saved raw machine.")
+    if not media.persistent or media.kind not in ("raw", "qcow2"):
+        raise Refused("An installer requires a saved raw or qcow2 machine.")
     cd = stack.enter_context(open_media(path))
     if cd.kind != "iso":
         raise Refused("Choose a bootable ISO for the installer.")
@@ -493,8 +498,14 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None, l
                     else:
                         cd_path = choose_installer()
                         if cd_path is not None:
-                            disk_firmware = choice.firmware
-                            cdrom = installer(optical, media, cd_path)
+                            try:
+                                cdrom = installer(optical, media, cd_path)
+                            except (OSError, ValueError) as exc:
+                                optical.close()
+                                cd_path = None
+                                show_error(str(exc), title="Cannot attach ISO")
+                            else:
+                                disk_firmware = choice.firmware
                     continue
 
                 if choice.action != "start" or isinstance(media, (Snapshot, ArchiveSelection)):
@@ -521,7 +532,7 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None, l
                         if destination is None:
                             continue
                     installing = creating and media.kind == "iso"
-                    kind = "raw" if installing else media.kind
+                    kind = (choice.disk_format or "raw") if installing else media.kind
                     plan = planner("plan", kind, choice.memory, choice.cores, choice.engine,
                                    "available" if has_kvm() else "unavailable")
                     plan = dict(plan, firmware=firmware)
@@ -534,7 +545,7 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None, l
                         if registration:
                             recheck()
                         disk = disks.enter_context(new_machine(planner, media, destination, capacity,
-                                                               initialize=initialize))
+                                                               disk_format=choice.disk_format, initialize=initialize))
                 except StorageError as exc:
                     show_error(str(exc), title="Disk operation failed")
                     continue
@@ -709,15 +720,17 @@ def main(args):
     sdk = sdk_path(ROOT) if RUNTIME is None else None
     kvm = has_kvm()
     if args.mode == "status":
+        qemu_img = bool(shutil.which("qemu-img"))
         if RUNTIME is not None:
             planner = RUNTIME / "planner.native"
             ready = planner.is_file() and os.access(planner, os.X_OK)
             if ready:
                 ready = session_planner(None, None)("transition", "running", "pause") == {"expected": "paused"}
-            emit("host", qemu=bool(executable), nil_sdk=False, native_planner=ready, kvm=kvm, ovmf=has_ovmf())
+            emit("host", qemu=bool(executable), nil_sdk=False, native_planner=ready, kvm=kvm,
+                 ovmf=has_ovmf(), qemu_img=qemu_img)
             return 0 if executable and ready else 1
         ready = planner_sdk(sdk)
-        emit("host", qemu=bool(executable), nil_sdk=ready, kvm=kvm, ovmf=has_ovmf())
+        emit("host", qemu=bool(executable), nil_sdk=ready, kvm=kvm, ovmf=has_ovmf(), qemu_img=qemu_img)
         return 0 if executable and ready else 1
 
     if args.mode == "open":
@@ -730,7 +743,7 @@ def main(args):
         if args.mode == "create":
             source = stack.enter_context(open_media(args.image))
             planner = session_planner(sdk, scratch)
-            with new_machine(planner, source, args.destination, args.capacity) as disk:
+            with new_machine(planner, source, args.destination, args.capacity, disk_format=args.disk_format) as disk:
                 emit("created", media=disk.kind, capacity=disk.size, installer=source.kind == "iso")
             return 0
         source = open_machine(args.image) if args.mode == "configure" else selected_media(args.image)

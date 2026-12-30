@@ -37,9 +37,14 @@ fn main() -> i32
     let selected = boot_firmware(arg(1), arg(2), arg(3) == "available")
     if selected.is_error() then return refused(selected.unwrap_error()) end if
     reply = object_set(reply, "firmware", string_value(selected.unwrap()).unwrap()).unwrap()
-  else if arg(0) == "storage" and arg_count() == 4 then
+  else if arg(0) == "storage" and (arg_count() == 4 or arg_count() == 5) then
     let capacity = saved_capacity(arg(1), arg(2), arg(3))
     if capacity.is_error() then return refused(capacity.unwrap_error()) end if
+    if arg_count() == 5 then
+      let disk = installation_format(arg(1), arg(4))
+      if disk.is_error() then return refused(disk.unwrap_error()) end if
+      reply = object_set(reply, "format", string_value(disk.unwrap()).unwrap()).unwrap()
+    end if
     let bytes = Convert.i64_to_text(capacity.unwrap())
     reply = object_set(reply, "capacity", integer_value(bytes).unwrap()).unwrap()
   else if arg(0) == "transition" and arg_count() == 3 then

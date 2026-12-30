@@ -70,6 +70,40 @@ save:
     pop %si
     jc done
 report:
+.ifndef WAIT_POWER
+    # Show the stage in the guest console too. A successful disk boot
+    # must have read the matching second sector before displaying it.
+    push %si
+    mov $3, %ax
+    int $0x10
+    mov $0x0100, %ax
+    mov $0x2000, %cx
+    int $0x10
+    mov $0x1301, %ax
+    mov $11, %bx
+    mov $install_label-heading, %cx
+    mov $0x0305, %dx
+    mov $heading, %bp
+    int $0x10
+    pop %si
+    push %si
+    mov $install_label, %bp
+    mov $disk_label-install_label, %cx
+    cmp $installed, %si
+    je show
+    mov $disk_label, %bp
+    mov $save_label-disk_label, %cx
+    cmp $restored, %si
+    je show
+    mov $save_label, %bp
+    mov $end_label-save_label, %cx
+show:
+    mov $0x1301, %ax
+    mov $15, %bx
+    mov $0x0605, %dx
+    int $0x10
+    pop %si
+.endif
 .ifdef WAIT_POWER
     # Q35 exposes its ICH9 PMBASE at PCI 00:1f.0 offset 0x40.
     # Clear and enable the ACPI power button before announcing readiness.
@@ -125,5 +159,12 @@ saved:
     .asciz "{\"schema\":1,\"event\":\"fixture.saved\"}\n"
 restored:
     .asciz "{\"schema\":1,\"event\":\"fixture.restored\"}\n"
+.ifndef WAIT_POWER
+heading:       .ascii "F I S S I O N    /    DISK TEST"
+install_label: .ascii "Installed. Boot again without the ISO."
+disk_label:    .ascii "Booted from disk. Both test sectors match."
+save_label:    .ascii "Saved a test sector."
+end_label:
+.endif
 .org 510
 .word 0xaa55

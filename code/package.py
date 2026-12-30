@@ -131,6 +131,10 @@ def check(prefix, work):
             raise RuntimeError("Incorrect native firmware choice.")
     if json.loads(run("planner.native", "storage", "iso", "0", "8")) != {"capacity": 8 * 1024**3}:
         raise RuntimeError("Incorrect native disk capacity.")
+    for kind in ("raw", "qcow2"):
+        target = run("planner.native", "storage", "iso", "0", "1", kind)
+        if json.loads(target) != {"capacity": 1024**3, "format": kind}:
+            raise RuntimeError("Incorrect native installation disk plan.")
     if run("approval.native", declaration, data=b"invalid\n") != b"denied\n":
         raise RuntimeError("Unexpected native approval response.")
     # Exercise the declaration and both phases of admission without a VM.
@@ -186,6 +190,8 @@ def check(prefix, work):
     setup.write_text("anomalous|256|1|tcg|test.img|0.5 KiB|0|0|2|0|temporary|8|-|-|-|-|0", encoding="ascii")
     run("desk.native", runtime / "linux-nested.so", declaration, setup, "--setup-once")
     setup.write_text("iso|512|1|tcg|test.iso|2 MiB|0|0|2|0|temporary|8|-|-|-|-|0|uefi|uefi", encoding="ascii")
+    run("desk.native", runtime / "linux-nested.so", declaration, setup, "--setup-once")
+    setup.write_text("iso|512|1|tcg|test.iso|2 MiB|0|0|2|0|create|8|-|-|-|-|0|bios|both|qcow2", encoding="ascii")
     run("desk.native", runtime / "linux-nested.so", declaration, setup, "--setup-once")
     for view, transport in (("watch", "ready"), ("watch", "stream"), ("watch", "fallback"), ("compose", "stream")):
         panel.write_text(f"3|anomalous|256|1|tcg|running|none|0|-|off|AABBCCDDEE|1|temporary|{view}|12:01:02|2|"

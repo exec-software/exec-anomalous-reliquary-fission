@@ -291,8 +291,8 @@ def qemu_args(
 
     disk = _check_drive(media)
     if cdrom is not None:
-        if not media.persistent or media.kind != "raw" or cdrom.kind != "iso" or cdrom.persistent:
-            raise ValueError("installation requires a saved raw disk and a read-only bootable ISO")
+        if not media.persistent or media.kind not in ("raw", "qcow2") or cdrom.kind != "iso" or cdrom.persistent:
+            raise ValueError("installation requires a saved disk and a read-only bootable ISO")
         disc = check_source(cdrom)
         if os.path.samestat(disk, disc):
             raise ValueError("invalid or changed installation disc")
@@ -320,24 +320,26 @@ def qemu_args(
             "-device", "virtio-rng-pci",
             "-device", "virtio-vga,edid=off,xres=1280,yres=800",
             "-global", "isa-fdc.fdtypeA=none",
-            "-drive", drive + ",format=qcow2,if=virtio" + writes,
         ]
     else:
         args += ["-vga", "std"]
-        if profile == "iso":
-            args += ["-drive", drive + ",format=raw,media=cdrom,readonly=on", "-boot", "order=d"]
-        elif cdrom is not None and firmware == "uefi":
-            # OVMF can prefer the saved disk entry over -boot once=d.
-            # Rank both drives so the disk remains bootable after ejection.
-            args += [
-                "-drive", drive + ",format=raw" + writes + ",if=none,id=systemdisk",
-                "-device", "ide-hd,drive=systemdisk,bus=ide.0,bootindex=2",
-                "-drive", f"file=/proc/self/fd/{cdrom.fd},format=raw,media=cdrom,readonly=on,if=none,id=install",
-                "-device", "ide-cd,drive=install,bus=ide.1,bootindex=1",
-            ]
-        else:
-            args += ["-drive", drive + ",format=raw" + writes]
-            if cdrom is not None:
-                args += ["-drive", f"file=/proc/self/fd/{cdrom.fd},format=raw,media=cdrom,readonly=on",
-                         "-boot", "order=c,once=d"]
+    if profile == "iso":
+        args += ["-drive", drive + ",format=raw,media=cdrom,readonly=on", "-boot", "order=d"]
+    elif cdrom is not None and firmware == "uefi":
+        # OVMF can prefer the saved disk entry over -boot once=d.
+        # Rank both drives and retain the disk's usual controller after ejection.
+        device = ("virtio-blk-pci,drive=systemdisk" if profile == "lambda"
+                  else "ide-hd,drive=systemdisk,bus=ide.0")
+        args += [
+            "-drive", drive + f",format={media.kind}" + writes + ",if=none,id=systemdisk",
+            "-device", device + ",bootindex=2",
+            "-drive", f"file=/proc/self/fd/{cdrom.fd},format=raw,media=cdrom,readonly=on,if=none,id=install",
+            "-device", "ide-cd,drive=install,bus=ide.1,bootindex=1",
+        ]
+    else:
+        layout = ",format=qcow2,if=virtio" if profile == "lambda" else ",format=raw"
+        args += ["-drive", drive + layout + writes]
+        if cdrom is not None:
+            args += ["-drive", f"file=/proc/self/fd/{cdrom.fd},format=raw,media=cdrom,readonly=on",
+                     "-boot", "order=c,once=d"]
     return args
