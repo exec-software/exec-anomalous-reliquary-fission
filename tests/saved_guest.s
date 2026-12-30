@@ -70,6 +70,37 @@ save:
     pop %si
     jc done
 report:
+.ifdef REVIEW_DISK
+    # Let the desktop test observe each running session before the guest
+    # shuts itself down. A disk boot must first match both installed sectors.
+    cmp $installed, %si
+    je wait_enter
+    cmp $restored, %si
+    jne done
+    mov $0x0301, %ax
+    mov $0x7c00, %bx
+    mov $3, %cx
+    mov $0x80, %dx
+    int $0x13
+    jc done
+wait_enter:
+    xor %ah, %ah
+    int $0x16
+    cmp $13, %al
+    jne wait_enter
+    # The VirtIO profile uses pc with PIIX4 PMBASE at PCI 00:01.3.
+    mov $0xcf8, %dx
+    mov $0x80000b40, %eax
+    outl %eax, %dx
+    mov $0xcfc, %dx
+    inw %dx, %ax
+    and $0xffc0, %ax
+    jz done
+    mov %ax, %dx
+    add $4, %dx
+    mov $0x2000, %ax
+    outw %ax, %dx
+.else
 .ifndef WAIT_POWER
     # Show the stage in the guest console too. A successful disk boot
     # must have read the matching second sector before displaying it.
@@ -148,6 +179,7 @@ wait_button:
     add $4, %dx
     mov $0x2000, %ax
     outw %ax, %dx
+.endif
 .endif
 done:
     cli

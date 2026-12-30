@@ -17,10 +17,12 @@ ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = Path(os.environ.get("FISSION_LAUNCHER", ROOT / "fission")).resolve()
 
 
-def boot_sector(base, *, acpi=False):
+def boot_sector(base, *, acpi=False, review=False):
     obj = base / "saved_guest.o"
     binary = base / "sector.bin"
     options = ["--defsym", "WAIT_POWER=1"] if acpi else []
+    if review:
+        options += ["--defsym", "REVIEW_DISK=1"]
     subprocess.run(["as", "--32", *options, ROOT / "tests/saved_guest.s", "-o", obj], check=True)
     subprocess.run(["ld", "-m", "elf_i386", "-Ttext", "0x7c00", "--oformat", "binary",
                     "-o", binary, obj], check=True)
@@ -48,11 +50,11 @@ def installer(sector):
     return bytes(disc)
 
 
-def qcow_sectors(disk, base):
-    """Inspect the two guest-visible sectors after QEMU releases the disk."""
+def qcow_sectors(disk, base, *, count=2):
+    """Inspect guest-visible sectors after QEMU releases the disk."""
     target = base / "sectors.raw"
     subprocess.run(["qemu-img", "dd", "-f", "qcow2", "-O", "raw", f"if={disk}", f"of={target}",
-                    "bs=512", "count=2"], check=True, timeout=15)
+                    "bs=512", f"count={count}"], check=True, timeout=15)
     return target.read_bytes()
 
 
