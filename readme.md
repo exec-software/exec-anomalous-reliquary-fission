@@ -129,18 +129,26 @@ disk details in setup before starting.
 Choose **Save machine** or press **K** in setup. A raw or qcow2 image
 gets a separate writable copy. For an ISO, choose a blank disk size with
 the **−** and **+** buttons or **[** and **]**. The default is 8 GiB.
+Use **Disk format** or **Q** to switch between raw and qcow2. Raw is
+the default. Choose qcow2 if the installer and the installed guest
+support a VirtIO block disk. For a new qcow2 disk, the Linux host needs
+`qemu-img`. Run `./fission status` to check the `qemu_img` field.
+
 Select **Save and start** and choose a new name. Fission appends
 `.fission` and creates a private folder. It never replaces an existing
-machine. Cancelling the save dialog takes you back to setup.
+machine. Cancelling the save dialog takes you back to setup with the
+chosen format and capacity. Returning to **Use temporary** clears the
+format choice.
 
 To reopen, choose **machine.fission** inside that folder. You can also
 pass the whole folder on the command line. Reopening uses any resource
 defaults you saved. Every session starts with fresh permissions. RAM
 contents and assistant conversations are never saved. Keep the folder
-intact. Use **Attach ISO** or **I** in the
-setup of a saved raw machine to boot an installer again. The installer
-is read-only and is detached when the session ends. An installer can
-overwrite the saved disk, so back it up first.
+intact. Use **Attach ISO** or **I** on a saved raw or qcow2 machine
+to boot an installer or recovery disc. To detach it before starting,
+choose **Eject ISO** or press **I** again. The disc is read-only and
+detaches when the session ends. **An installer can overwrite the saved
+disk.** Take a snapshot first and select the firmware your guest uses.
 
 ```sh
 # Create a writable clone, then review and start it.
@@ -151,10 +159,16 @@ overwrite the saved disk, so back it up first.
 ./fission create /path/to/install.iso Test.fission --capacity 16
 ./fission desk Test.fission --cdrom /path/to/install.iso --window
 ./fission open Test.fission
+
+# Install onto a new VirtIO disk and reopen without the disc.
+./fission create /path/to/install.iso Lab-VM.fission --disk-format qcow2 --capacity 16
+./fission desk Lab-VM.fission --cdrom /path/to/install.iso --window
+./fission open Lab-VM.fission
 ```
 
-`create` never boots a guest. For an ISO, it accepts 1 to 32 whole GiB.
-Copied disks retain their original capacity up to 32 GiB. A sparse disk
+`create` never boots a guest. For an ISO, it accepts 1 to 32 whole GiB
+and an optional `--disk-format raw` or `--disk-format qcow2`. Copies
+retain their original format and capacity up to 32 GiB. A sparse disk
 grows as the guest writes. Leave enough free space on the host. Only one
 Fission process may hold a machine for setup or use. Back up the folder
 while powered off. Keep the folders and files owned by your account with
@@ -801,6 +815,11 @@ They do not identify the operating system inside an image.
 | Raw disk with a boot signature | Anomalous, Q35 | 256 MiB | 1 |
 | Standalone qcow2 base | Lambda, virtio disk and graphics | 2048 MiB | 2 |
 | ISO 9660 with a BIOS default or supported EFI El Torito entry | Read-only CD, Q35 | 512 MiB | 1 |
+
+An attached ISO uses the saved disk's controller and graphics. A new
+installation from graphical setup uses the memory and processor counts
+you reviewed. Choose **Save defaults** to keep those values when you
+reopen the machine.
 
 Memory ranges from 64 to 4096 MiB and CPU count from 1 to 4.
 `--accel auto` prefers KVM when accessible. Use `--accel tcg` to test

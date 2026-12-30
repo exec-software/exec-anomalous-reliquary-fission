@@ -129,6 +129,26 @@ The [provider tests](tests/test_persistent_provider.py) exercise the
 case where the guest stays running. The [storage tests](tests/test_machine.py)
 check publication races, ownership, disk geometry and failed copies.
 
+### Verify an ISO installation on qcow2
+
+Install `qemu-img` for blank qcow2 creation and independent inspection.
+The generated BIOS installer writes only when it sees two empty sectors
+on the new virtual disk. Look for `fixture.installed`, remove the CD,
+then require `fixture.restored`. The second event means the disk boot
+read the matching second sector. The guest also displays both outcomes.
+
+```sh
+python3 -I -B -m unittest discover -s tests -p test_install_disk.py
+FISSION_TEST_KVM=1 python3 -I -B -m unittest discover -s tests -p test_saved_session.py -k qcow2
+FISSION_TEST_KVM=1 python3 -I -B -m unittest discover -s tests -p test_firmware_session.py -k qcow2
+FISSION_TEST_FIRMWARE=1 FISSION_TEST_SAVED=1 tests/desk-smoke.sh
+```
+
+Check the EFI order against a disk with working boot entries. Starting
+with a blank disk alone would miss a firmware preference for the disk
+over the CD. Use the VirtIO block device during installation and after
+ejection. See [ADR 0039](docs/adr/0039-qcow2-installation.md).
+
 Saved machines use private, pinned Linux directories. The host publishes a
 complete folder with `renameat2(RENAME_NOREPLACE)`, keeps the directory
 and disk locked and checks the disk again at dispatch. Raw capacity is
@@ -762,10 +782,12 @@ state or normal cleanup. As with other temporary session data, a forced
 kill of the supervisor can interrupt cleanup. See [ADR 0020](docs/adr/0020-guest-preview.md).
 
 The saved-machine test exercises the GTK save dialog in a temporary home,
-cancels once, installs the small generated ISO, checks the disk lock and
-requires separate ACPI and force decisions. It reopens from the marker
-after removing the installer. It checks that the chosen memory and CPU
-count persist while the console and installer choices do not.
+cancels once, installs the generated ISO, checks the disk lock and requires
+separate ACPI and force decisions. It reopens from the marker and checks
+that the chosen resources persist while the console and installer choices
+do not. The qcow2 pass attaches and ejects the same ISO before disk boot.
+Select its row in the private home. GTK may complete a partially typed
+path before the test finishes entering it.
 
 The [boundary tests](tests/test_desk.py) check stale frames, disconnects
 and changes while the planner is running. The

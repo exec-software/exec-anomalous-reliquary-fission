@@ -1,6 +1,6 @@
 # 0039 · Install from an ISO onto a qcow2 disk
 
-Proposed for the hosted Linux provider on 2026-12-29. Extends
+Accepted for the hosted Linux provider on 2026-12-29. Extends
 [0010](0010-saved-machines.md) and [0037](0037-saved-uefi-variables.md).
 
 ## Problem
@@ -38,6 +38,12 @@ size still counts against the folder limit. The installer and installed
 OS both need a VirtIO block driver. Keep raw available for guests without
 that driver. The host supports no backing file, external data file or
 caller-selected image options.
+
+The desktop offers **Disk format** only after **Save machine** on an
+ISO. The CLI accepts `create --disk-format raw` or `qcow2`. An optional
+format field follows the firmware choice in setup. The Ny storage
+planner echoes the explicit format with the approved capacity. The
+original replies remain valid for default raw installation and clones.
 
 ## Verification
 
