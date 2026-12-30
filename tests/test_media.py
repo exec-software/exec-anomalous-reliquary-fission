@@ -28,7 +28,7 @@ def change_payload(path):
     os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 2_000_000_000))
 
 
-def hybrid_disc():
+def hybrid_disc(*, efi=False):
     data = bytearray(20 * 2048)
     data[:512] = bios_disk()
     data[16 * 2048:16 * 2048 + 7] = b"\x01CD001\x01"
@@ -37,8 +37,9 @@ def hybrid_disc():
     data[boot:boot + len(marker)] = marker
     struct.pack_into("<I", data, boot + 71, 18)
     catalog = 18 * 2048
-    data[catalog] = 1
-    data[catalog + 28:catalog + 33] = b"\xaa\x55\x55\xaa\x88"
+    data[catalog:catalog + 2] = bytes((1, 0xef if efi else 0))
+    data[catalog + 30:catalog + 33] = b"\x55\xaa\x88"
+    struct.pack_into("<H", data, catalog + 28, -sum(struct.unpack_from("<16H", data, catalog)) & 0xffff)
     struct.pack_into("<HI", data, catalog + 38, 1, 19)
     return data
 
@@ -193,6 +194,50 @@ class MediaTests(unittest.TestCase):
                 with self.subTest(mode=mode), self.assertRaises(ValueError):
                     disk = Media(source.fd, source.kind, source.size, persistent=mode)
                     qemu_args(disk, "anomalous", 256, 1, "tcg", False)
+
+    def test_qcow2_installer_keeps_virtio_and_ranks_both_uefi_devices(self):
+        self.path.write_bytes(hybrid_disc(efi=True))
+        disk = self.path.with_suffix(".qcow2")
+        disk.write_bytes(qcow_header())
+        disk.chmod(0o600)
+        with open_media(self.path) as disc, disk.open("r+b") as target:
+            saved = Media(target.fileno(), "qcow2", 1 << 24, persistent=True)
+            args = qemu_args(saved, "lambda", 512, 1, "tcg", False, cdrom=disc, firmware="uefi")
+            self.assertIn("pc,vmport=off", args)
+            self.assertIn("virtio-vga,edid=off,xres=1280,yres=800", args)
+            self.assertIn(f"file=/proc/self/fd/{saved.fd},format=qcow2,cache=writethrough,if=none,id=systemdisk", args)
+            self.assertIn("virtio-blk-pci,drive=systemdisk,bootindex=2", args)
+            self.assertIn(f"file=/proc/self/fd/{disc.fd},format=raw,media=cdrom,readonly=on,if=none,id=install", args)
+            self.assertIn("ide-cd,drive=install,bus=ide.1,bootindex=1", args)
+            self.assertNotIn("-boot", args)
+            self.assertNotIn(str(self.path.parent), " ".join(args))
+            self.assertNotIn("snapshot=on", " ".join(args))
+            plain = qemu_args(saved, "lambda", 512, 1, "tcg", False, firmware="uefi")
+            self.assertIn(f"file=/proc/self/fd/{saved.fd},format=qcow2,if=virtio,cache=writethrough", plain)
+            self.assertEqual(plain.count("-drive"), 1)
+
+    def test_qcow2_installer_rechecks_disc_and_saved_disk(self):
+        self.path.write_bytes(hybrid_disc())
+        disk = self.path.with_suffix(".qcow2")
+        disk.write_bytes(qcow_header())
+        disk.chmod(0o600)
+        with open_media(self.path) as disc, disk.open("r+b") as target, open_media(disk) as temporary:
+            saved = Media(target.fileno(), "qcow2", 1 << 24, persistent=True)
+            args = qemu_args(saved, "lambda", 512, 1, "tcg", False, cdrom=disc)
+            self.assertIn(f"file=/proc/self/fd/{saved.fd},format=qcow2,if=virtio,cache=writethrough", args)
+            self.assertIn(f"file=/proc/self/fd/{disc.fd},format=raw,media=cdrom,readonly=on", args)
+            self.assertIn("order=c,once=d", args)
+            with self.assertRaises(ValueError):
+                qemu_args(temporary, "lambda", 512, 1, "tcg", False, cdrom=disc)
+            with self.assertRaises(ValueError):
+                qemu_args(saved, "lambda", 512, 1, "tcg", False, cdrom=temporary)
+            os.pwrite(saved.fd, b"\x01", 15)
+            with self.assertRaisesRegex(ValueError, "backing"):
+                qemu_args(saved, "lambda", 512, 1, "tcg", False, cdrom=disc)
+            os.pwrite(saved.fd, b"\0", 15)
+            change_payload(self.path)
+            with self.assertRaises(MediaChanged):
+                qemu_args(saved, "lambda", 512, 1, "tcg", False, cdrom=disc)
 
     def test_recheck_saved_disk_capacity_and_backing_files_at_launch(self):
         self.path.write_bytes(qcow_header())

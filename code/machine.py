@@ -10,14 +10,16 @@ import fcntl
 import hashlib
 import os
 from pathlib import Path
+import shutil
 import stat
+import subprocess
 import tempfile
 from typing import Iterator
 
 from bundle import (Descriptor, _CREATE, _DIRECTORY, _DISKS, _MARKER, _SNAPSHOT, _capacity,
                     _directory, _file, _private, _publish, _variables_size, descriptor, folder_path)
 from media import QCOW_METADATA_BYTES, Media, MediaChanged, _check_drive, _identify, check_source, validate_disk
-from storage import admit_disk
+from storage import StorageError, admit_disk
 
 
 _VARS = "uefi-vars.fd"
@@ -327,16 +329,41 @@ def _copy_disk(source, target):
         raise changed("The source disk changed while copying.")
 
 
+def _blank_qcow2(fd, capacity):
+    """Format only the new, quota-approved file. No source or folder reaches qemu-img."""
+    tool = shutil.which("qemu-img")
+    if not tool:
+        raise StorageError("Install qemu-img to create a qcow2 disk, or choose raw.")
+    path = f"/proc/self/fd/{fd}"
+
+    def run(action, *args):
+        try:
+            subprocess.run([tool, action, "-q", "-f", "qcow2", path, *args], pass_fds=(fd,),
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           check=True, timeout=30)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise StorageError(f"Could not {action} the new qcow2 disk. Check free space and qemu-img.") from exc
+
+    run("create", str(capacity))
+    _private(fd)
+    validate_disk(fd, "qcow2", capacity)
+    run("check")
+
+
 @contextmanager
-def create_machine(destination, source: Media, capacity: int, *, initialize=None) -> Iterator[Machine]:
+def create_machine(destination, source: Media, capacity: int, *, disk_format=None, initialize=None) -> Iterator[Machine]:
     """Publish a complete independent clone or blank install disk, then hold it."""
     _capacity(capacity)
     available = capacity_bytes(source)
     if source.kind == "iso":
         if capacity % 1024**3:
             raise ValueError("Choose a whole number of GiB for an installation disk.")
-        kind = "raw"
+        kind = "raw" if disk_format is None else disk_format
+        if kind not in ("raw", "qcow2"):
+            raise ValueError("Choose raw or qcow2 for the new installation disk.")
     else:
+        if disk_format is not None:
+            raise ValueError("Only an ISO can select a new disk format.")
         if capacity != available or source.size > capacity + QCOW_METADATA_BYTES:
             raise ValueError("The requested capacity does not match the source disk.")
         kind = source.kind
@@ -396,7 +423,10 @@ def _create_bundle(destination, source, kind, capacity, *, snapshot=False, initi
                 # Stream directly into the quota-approved, unpublished disk.
                 variables = unpack(fd)
             elif source.kind == "iso":
-                os.ftruncate(fd, capacity)
+                if kind == "qcow2":
+                    _blank_qcow2(fd, capacity)
+                else:
+                    os.ftruncate(fd, capacity)
             else:
                 _copy_disk(source, fd)
             _private(fd)
@@ -433,6 +463,8 @@ def _create_bundle(destination, source, kind, capacity, *, snapshot=False, initi
             os.fsync(directory)
             if _variables_at(directory) != identity:
                 raise ValueError("Recovered UEFI settings changed before publication.")
+            if not os.path.samestat(_private(fd), os.stat(_DISKS[kind], dir_fd=directory, follow_symlinks=False)):
+                raise ValueError("The staged disk was replaced before publication.")
             if copying:
                 check_backup_variables(source)
                 if version != _version(source.fd):

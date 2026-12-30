@@ -190,6 +190,23 @@ test "require a fresh state for each lifecycle operation"
   assert.true(next_state("internal-error", "resume").is_error())
 end test
 
+# Only ISO installation can select a blank disk format. An ordinary
+# machine copy always retains the original disk layout.
+pub fn installation_format(media: text, requested: text) -> Result<text, text>
+  if media != "iso" then return Result.Error("Only an ISO can select a new disk format.") end if
+  if requested != "raw" and requested != "qcow2" then return Result.Error("Choose raw or qcow2.") end if
+  return Result.Ok(requested)
+end fn
+
+test "select a blank disk format only for an ISO installation"
+  assert.equal(installation_format("iso", "raw").unwrap(), "raw")
+  assert.equal(installation_format("iso", "qcow2").unwrap(), "qcow2")
+  assert.true(installation_format("iso", "").is_error())
+  assert.true(installation_format("iso", "qcow2,backing_file=other").is_error())
+  assert.true(installation_format("raw", "qcow2").is_error())
+  assert.true(installation_format("qcow2", "raw").is_error())
+end test
+
 # The host measures logical capacity. No file path reaches the planner.
 pub fn saved_capacity(media: text, measured: text, requested: text) -> Result<i64, text>
   let gib: i64 = 1073741824

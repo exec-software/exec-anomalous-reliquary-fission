@@ -131,6 +131,10 @@ def check(prefix, work):
             raise RuntimeError("Incorrect native firmware choice.")
     if json.loads(run("planner.native", "storage", "iso", "0", "8")) != {"capacity": 8 * 1024**3}:
         raise RuntimeError("Incorrect native disk capacity.")
+    for kind in ("raw", "qcow2"):
+        target = run("planner.native", "storage", "iso", "0", "1", kind)
+        if json.loads(target) != {"capacity": 1024**3, "format": kind}:
+            raise RuntimeError("Incorrect native installation disk plan.")
     if run("approval.native", declaration, data=b"invalid\n") != b"denied\n":
         raise RuntimeError("Unexpected native approval response.")
     # Exercise the declaration and both phases of admission without a VM.
