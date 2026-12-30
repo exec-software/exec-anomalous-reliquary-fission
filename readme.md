@@ -3,7 +3,7 @@
 Fission runs x86-64 virtual machines for
 [Anomalous](https://github.com/exec-software/exec-anomalous) development.
 **Ordinary boots are disposable.** Choose **Save machine** to keep disk
-changes in an independent copy or install an OS from a BIOS ISO.
+changes in an independent copy or install an OS from a BIOS or UEFI ISO.
 Before making a change you may want to undo, take an
 [offline disk snapshot](#take-and-restore-a-snapshot). Use
 [Folder usage](#manage-folder-storage) to see how much virtual disk
@@ -29,7 +29,7 @@ On an x86-64 Linux desktop, launch **Fission** from an unpacked
 [desktop build](seed.md#stage-the-linux-application) or run
 `./fission open` in a configured development checkout.
 
-1. Pick a trusted, offline BIOS image. You can also pass the file directly
+1. Pick a trusted, offline disk or bootable ISO. You can also pass the file directly
    with `fission open IMAGE`. Fission checks the file and shows the settings
    before starting QEMU.
 2. Adjust memory, processors, hardware acceleration and **Guest display**.
@@ -43,9 +43,35 @@ On an x86-64 Linux desktop, launch **Fission** from an unpacked
 
 Setup keys are **M/N** for more or less memory, **C/X** to add or remove
 a CPU, **A** for KVM or TCG when hardware acceleration is available, **V**
-for the console, **T** for the theme, **O** to change the image and **S**
+for the console, **F** for firmware, **T** for the theme, **O** to change the image and **S**
 to start. The file chooser's Enter key cannot start a guest. The theme
 carries over to the controls for that session.
+
+### Choose BIOS or UEFI
+
+Setup selects UEFI for an EFI-only installer. If the disc supports
+both modes, it starts with BIOS selected. Click the firmware button
+or press **F** to switch. Disk images also offer both choices because
+their headers alone cannot tell Fission which boot loader is installed.
+With an installer attached, its boot entries determine the choices.
+
+**Firmware applies to one session.** If you install in UEFI mode,
+select UEFI again when you reopen the saved disk. Secure Boot is off.
+Fission discards changes to UEFI settings and boot entries on exit.
+Use a guest that can boot from the fallback loader
+(`EFI/BOOT/BOOTX64.EFI`) or select the loader in the guest firmware.
+Writes to a saved machine's disk still persist.
+
+The CLI accepts `--firmware auto`, `--firmware bios` or `--firmware uefi`
+with `inspect`, `desk`, `run` and `verify`. An incompatible request stops
+before launch. Use `inspect` to see the offered modes and planned choice.
+
+```sh
+./fission --json inspect /path/to/install.iso
+./fission inspect Test.fission --cdrom /path/to/install.iso --firmware uefi
+./fission desk Test.fission --cdrom /path/to/install.iso --firmware uefi --window
+./fission desk Test.fission --firmware uefi --window
+```
 
 ## Browse a machine library
 
@@ -379,6 +405,11 @@ GTK support for QEMU, Zenity, SDL 2.26+, Pango, Cairo, GLib, libstdc++
 and a Wayland or X11 session. The package includes native Ny executables
 for the planner, settings, approvals, catalogue and display. No SDK installation
 is required. The archive includes no guest images or model weights.
+
+UEFI requires the host's `OVMF_CODE_4M.fd` and `OVMF_VARS_4M.fd`
+in `/usr/share/OVMF`. On Ubuntu these files ship in the `ovmf` package.
+Check the `ovmf` field in `./fission --json status`. BIOS boots work
+without those files.
 
 For a source checkout, add a
 [NIL Framework](https://github.com/exec-software/exec-nilf)
@@ -747,9 +778,9 @@ They do not identify the operating system inside an image.
 
 | Medium | Profile | Default memory | CPUs |
 | --- | --- | ---: | ---: |
-| BIOS raw disk with a boot signature | Anomalous, Q35 | 256 MiB | 1 |
+| Raw disk with a boot signature | Anomalous, Q35 | 256 MiB | 1 |
 | Standalone qcow2 base | Lambda, virtio disk and graphics | 2048 MiB | 2 |
-| ISO 9660 with a BIOS El Torito default entry | Read-only CD, Q35 | 512 MiB | 1 |
+| ISO 9660 with a BIOS default or supported EFI El Torito entry | Read-only CD, Q35 | 512 MiB | 1 |
 
 Memory ranges from 64 to 4096 MiB and CPU count from 1 to 4.
 `--accel auto` prefers KVM when accessible. Use `--accel tcg` to test

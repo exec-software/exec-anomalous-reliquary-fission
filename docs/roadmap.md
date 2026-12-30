@@ -188,8 +188,11 @@
   matched the system XKB layout. A BIOS fixture received the 22 expected
   strokes and rendered the same 11 characters under TCG and KVM.
 
-- [UEFI boot](adr/0036-uefi-boot.md) is in development for the hosted
-  desktop and CLI. Preserve the existing BIOS default on dual media.
+- [UEFI boot](adr/0036-uefi-boot.md) supports EFI-only installers and
+  an explicit choice on dual discs or guest disks. The default on dual
+  media remains BIOS. The two boot entries in a generated ISO emitted
+  distinct readiness events on TCG and KVM. OVMF variables last for one
+  launch. Persistent firmware settings remain future work.
 
 ## Remaining release work
 

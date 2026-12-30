@@ -1,6 +1,6 @@
 # 0036 · Choose firmware for one guest boot
 
-Proposed for the hosted Linux desk on 2026-12-29.
+Accepted for the hosted Linux desk on 2026-12-29.
 
 ## Problem
 
@@ -24,6 +24,13 @@ opens firmware code read-only and copies the factory variables into
 a private writable file for one QEMU process. No input selects a
 firmware path. Do not forward firmware choices to the assistant,
 machine settings, snapshots or archives.
+
+Read at most one 2 KiB catalogue block. Require the validation checksum
+and bound the image on the disc. A single bootable EFI no-emulation
+entry may be the default or part of a complete section chain. Follow
+[UEFI's optical media rules](https://uefi.org/specs/UEFI/2.11/13_Protocols_Media_Access.html)
+for sector counts zero and one. Keep a valid BIOS default available
+even when the optional sections are unsupported.
 
 ## Tradeoffs
 
