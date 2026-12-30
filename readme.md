@@ -49,28 +49,36 @@ carries over to the controls for that session.
 
 ### Choose BIOS or UEFI
 
-Setup selects UEFI for an EFI-only installer. If the disc supports
-both modes, it starts with BIOS selected. Click the firmware button
-or press **F** to switch. Disk images also offer both choices because
-their headers alone cannot tell Fission which boot loader is installed.
-With an installer attached, its boot entries determine the choices.
+Setup selects UEFI for an EFI-only installer. A new machine starts
+with BIOS selected when both modes are available. Click the firmware
+button or press **F** to switch. An attached installer's boot entries
+determine the available choices. Secure Boot is off.
 
-**Firmware applies to one session.** If you install in UEFI mode,
-select UEFI again when you reopen the saved disk. Secure Boot is off.
-Fission discards changes to UEFI settings and boot entries on exit.
-Use a guest that can boot from the fallback loader
-(`EFI/BOOT/BOOTX64.EFI`) or select the loader in the guest firmware.
-Writes to a saved machine's disk still persist.
+**Saved machines keep UEFI boot entries.** Start a saved machine in
+UEFI mode once and Fission will select UEFI again when available.
+Choosing BIOS for one boot leaves the saved settings intact. Saving
+or resetting memory and CPU defaults has no effect on firmware.
+Temporary sessions get fresh UEFI settings on every launch.
+
+Keep the private `uefi-vars.fd` file with the powered-off machine when
+moving or backing up the whole folder. Disk snapshots and portable
+archives omit it. After restoring a disk you may need to select UEFI
+and choose its loader again if the disk lacks the fallback loader
+(`EFI/BOOT/BOOTX64.EFI`). Fission refuses to use a variable file with
+unsafe permissions or a different size from the host template. Matching
+sizes alone cannot guarantee compatibility across firmware releases.
 
 The CLI accepts `--firmware auto`, `--firmware bios` or `--firmware uefi`
 with `inspect`, `desk`, `run` and `verify`. An incompatible request stops
 before launch. Use `inspect` to see the offered modes and planned choice.
+The `uefi_variables` field reports `create`, `existing`, `temporary` or
+`unused`. Inspection never creates a store.
 
 ```sh
 ./fission --json inspect /path/to/install.iso
 ./fission inspect Test.fission --cdrom /path/to/install.iso --firmware uefi
 ./fission desk Test.fission --cdrom /path/to/install.iso --firmware uefi --window
-./fission desk Test.fission --firmware uefi --window
+./fission desk Test.fission --window
 ```
 
 ## Browse a machine library

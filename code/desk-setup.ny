@@ -141,7 +141,8 @@ fn draw_setup(output: i64, p: settings, edge: i32, hover: text) -> text
   end if
   if p.firmware == "uefi" then
     label(c, 247, 461, "Secure Boot off", text_label, role_ink)
-    label(c, 247, 498, "UEFI settings reset on exit.", text_label, role_ink)
+    label(c, 247, 498, if saved or creating then "UEFI settings persist."
+          else "UEFI settings reset on exit." end if, text_label, role_ink)
   end if
   label(c, 43, 552, p.file, text_label, role_display)
   stroke(c, 43, 600, edge - 43, 600, role_line)

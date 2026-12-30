@@ -14,7 +14,7 @@ from admission import build_admission
 from archives import ArchiveSelection
 from bundle import folder_path
 from chooser import confirm_library_item
-from machine import Snapshot
+from machine import Snapshot, default_firmware
 from provider import Refused
 from storage import StorageError, enclosing_folder, folder_usage
 from toolchain import sdk_path
@@ -237,7 +237,8 @@ def review_machine(command, scratch, image, media, plan, kvm, assistant, previou
             if boot_modes not in (("bios",), ("uefi",), ("bios", "uefi")):
                 raise Refused("The selected image has no supported firmware choices.")
             # Adding or removing an installer may change the offered modes.
-            selected = previous.firmware if previous and previous.firmware in boot_modes else boot_modes[0]
+            selected = (previous.firmware if previous and previous.firmware in boot_modes
+                        else default_firmware(media, boot_modes))
             fields += (selected, "both" if len(boot_modes) == 2 else selected)
     elif boot_modes is not None:
         raise Refused("Choose a machine before selecting firmware.")

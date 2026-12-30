@@ -1,7 +1,7 @@
 # Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
 # SPDX-License-Identifier: MIT
 
-"""Private Linux machine directories. Only the managed disk is writable by QEMU."""
+"""Private Linux machines, their writable disks and per-machine firmware variables."""
 
 from contextlib import contextmanager, ExitStack
 from dataclasses import dataclass
@@ -20,11 +20,106 @@ from media import QCOW_METADATA_BYTES, Media, MediaChanged, _check_drive, _ident
 from storage import admit_disk
 
 
+_VARS = "uefi-vars.fd"
+
+
+def _identity(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _variables_at(directory, name=_VARS):
+    try:
+        return _identity(os.stat(name, dir_fd=directory, follow_symlinks=False))
+    except FileNotFoundError:
+        return None
+
+
 @dataclass(frozen=True, kw_only=True)
 class Machine(Media):
-    """The host retains the locked directory. Only the disk goes to QEMU."""
+    """The directory never goes to QEMU. Pin the firmware choice during review."""
 
     directory: int
+    variables: tuple | None = None
+
+
+def default_firmware(media, modes):
+    """An existing machine store wins only when the boot source supports it."""
+    if isinstance(media, Machine) and media.variables is not None and "uefi" in modes:
+        return "uefi"
+    return modes[0]
+
+
+@dataclass
+class SavedVariables:
+    directory: int
+    fd: int
+    name: str
+    identity: tuple
+    keep: bool
+
+    def prepare_start(self):
+        """Recheck after QEMU setup and publish a first store without replacement."""
+        _private(self.directory, directory=True)
+        if (_identity(_private(self.fd)) != self.identity
+                or _variables_at(self.directory, self.name) != self.identity):
+            raise ValueError("UEFI settings changed. Reopen the saved machine.")
+        if self.name != _VARS:
+            _publish(self.directory, self.name, _VARS)
+            self.name = _VARS
+            os.fsync(self.directory)
+            self.identity = _identity(_private(self.fd))
+            if _variables_at(self.directory) != self.identity:
+                raise ValueError("UEFI settings changed during publication.")
+
+    def finish(self):
+        if self.keep:
+            os.fsync(self.fd)
+        else:
+            # Never unlink a different file that took over the staging name.
+            current = _variables_at(self.directory, self.name)
+            if current and current[:2] == _identity(os.fstat(self.fd))[:2]:
+                os.unlink(self.name, dir_fd=self.directory)
+                os.fsync(self.directory)
+
+
+def check_variables(machine, length):
+    """Inspect the reviewed store without creating or changing a file."""
+    _private(machine.directory, directory=True)
+    if _variables_at(machine.directory) != machine.variables:
+        raise ValueError("UEFI settings changed. Reopen the saved machine.")
+    if machine.variables is not None:
+        with _file(machine.directory, _VARS, os.O_RDONLY) as fd:
+            if _identity(_private(fd)) != machine.variables or os.fstat(fd).st_size != length:
+                raise ValueError("The saved UEFI settings do not match this firmware.")
+
+
+@contextmanager
+def saved_variables(machine, template):
+    """Only a locked machine can supply a writable flash device."""
+    if not isinstance(machine, Machine) or not machine.persistent:
+        raise ValueError("Saved UEFI settings require a managed machine.")
+    directory = machine.directory
+    check_variables(machine, len(template))
+    with ExitStack() as held:
+        if machine.variables is None:
+            fd, path = tempfile.mkstemp(dir=f"/proc/self/fd/{directory}", prefix=".uefi-")
+            held.callback(os.close, fd)
+            store = SavedVariables(directory, fd, Path(path).name, (), False)
+            held.callback(store.finish)
+            _private(fd)
+            _lock(fd)
+            if os.write(fd, template) != len(template):
+                raise OSError("Incomplete UEFI variable store.")
+            os.fsync(fd)
+            store.identity = _identity(_private(fd))
+        else:
+            fd = held.enter_context(_file(directory, _VARS, os.O_RDWR))
+            _lock(fd)
+            if _identity(_private(fd)) != machine.variables:
+                raise ValueError("UEFI settings changed. Reopen the saved machine.")
+            store = SavedVariables(directory, fd, _VARS, machine.variables, True)
+            held.callback(store.finish)
+        yield store
 
 
 @dataclass(frozen=True)
@@ -85,7 +180,8 @@ def open_machine(path) -> Iterator[Machine]:
     """Keep the directory and disk locked through the entire review and run."""
     with _open_bundle(path, snapshot=False) as (directory, fd, kind, capacity, _):
         try:
-            yield Machine(fd, kind, capacity, persistent=True, directory=directory)
+            yield Machine(fd, kind, capacity, persistent=True, directory=directory,
+                          variables=_variables_at(directory))
         finally:
             os.fsync(fd)
 

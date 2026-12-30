@@ -26,11 +26,11 @@ sys.path.insert(0, str(ROOT / "code"))
 RUNTIME = None if (ROOT / "nil.project.nildata").is_file() else ROOT / "runtime"
 
 from archives import ArchiveSelection, export_archive, open_archive, restore_archive, verify_archive
-from machine import (Snapshot, capacity_bytes, create_machine, create_snapshot, open_machine,
+from machine import (Machine, Snapshot, capacity_bytes, create_machine, create_snapshot, default_firmware, open_machine,
                      open_snapshot, restore_snapshot, verify_snapshot)
 from media import MediaChanged, check_source, open_media
 from monitor import MonitorError
-from provider import Refused, has_ovmf, launch
+from provider import Refused, has_ovmf, inspect_variables, launch
 from resources import Defaults, Resources
 from storage import MAX_GIB, StorageError, storage
 from toolchain import planner_sdk, sdk_path
@@ -185,7 +185,7 @@ def parse_args():
             part.add_argument("--reset", action="store_true", help="restore automatic profile defaults")
             continue
         part.add_argument("--firmware", choices=("auto", "bios", "uefi"), default="auto",
-                          help="firmware for this boot (auto prefers BIOS on dual media)")
+                          help="auto reuses saved UEFI settings, otherwise prefers BIOS when available")
         part.add_argument("--cdrom", metavar="ISO", help="boot a saved raw machine from this read-only installer")
         if command == "inspect":
             continue
@@ -308,15 +308,23 @@ def installer(stack, media, path):
     return cd
 
 
-def choose_firmware(planner, source, requested):
+def choose_firmware(planner, media, requested, cdrom=None):
+    source = cdrom or media
     modes = {("bios",): "bios", ("uefi",): "uefi", ("bios", "uefi"): "both"}
     supported = modes.get(source.boot_modes)
     if not supported:
         raise Refused("The boot medium has no supported firmware.")
+    if requested == "auto" and isinstance(media, Machine) and media.variables is not None:
+        requested = default_firmware(media, source.boot_modes)
     reply = planner("firmware", supported, requested, "available" if has_ovmf() else "unavailable")
     selected = reply.get("firmware")
     if selected not in source.boot_modes or requested not in ("auto", selected):
         raise Refused("The selected firmware does not match the boot request.")
+    if selected == "uefi":
+        try:
+            inspect_variables(media)
+        except (OSError, ValueError) as exc:
+            raise Refused(f"Cannot use UEFI settings. {exc}") from exc
     return selected
 
 
@@ -370,6 +378,7 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None, l
                 image = None
                 continue
             cdrom = cd_path = None
+            disk_firmware = None
             notice = ""
             if planner is None:
                 planner = session_planner(sdk, scratch)
@@ -475,11 +484,14 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None, l
                     continue
                 if choice.action == "cdrom":
                     if cdrom is not None:
+                        if len(cdrom.boot_modes) == 1:
+                            choice = choice._replace(firmware=disk_firmware)
                         optical.close()
                         cdrom = cd_path = None
                     else:
                         cd_path = choose_installer()
                         if cd_path is not None:
+                            disk_firmware = choice.firmware
                             cdrom = installer(optical, media, cd_path)
                     continue
 
@@ -495,7 +507,7 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None, l
                     elif cdrom is not None:
                         check_source(cdrom)
                     try:
-                        firmware = choose_firmware(planner, cdrom or media, choice.firmware)
+                        firmware = choose_firmware(planner, media, choice.firmware, cdrom)
                     except Refused as exc:
                         # Let the operator change media or firmware without
                         # losing the reviewed resources or creating a disk.
@@ -526,6 +538,7 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None, l
                     continue
                 except MediaChanged as exc:
                     if cdrom is not None:
+                        choice = choice._replace(firmware=disk_firmware)
                         optical.close()
                         cdrom = cd_path = None
                         show_error("The installer changed or became unreadable. Fission ejected it. "
@@ -731,7 +744,7 @@ def main(args):
             emit("settings", customized=defaults.customized, preference=defaults.preference, **plan)
             return 0
         boot = cdrom or media
-        plan["firmware"] = choose_firmware(planner, boot, args.firmware)
+        plan["firmware"] = choose_firmware(planner, media, args.firmware, cdrom)
         if args.mode == "desk":
             from desk import run_desk
             from startup import desktop_commands
@@ -742,8 +755,11 @@ def main(args):
             commands = desktop_commands(ROOT, sdk, scratch, RUNTIME)
             run_desk(commands, scratch, args, executable, media, plan, planner, emit, cdrom=cdrom)
             return 0
+        variables = "unused"
+        if plan["firmware"] == "uefi":
+            variables = ("existing" if media.variables is not None else "create") if media.persistent else "temporary"
         emit("plan", media=media.kind, bytes=media.size, persistent=media.persistent, cdrom=cdrom is not None,
-             boot_modes=boot.boot_modes, **plan)
+             boot_modes=boot.boot_modes, uefi_variables=variables, **plan)
         if args.mode == "inspect":
             return 0
         if not executable:
