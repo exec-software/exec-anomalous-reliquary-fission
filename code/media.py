@@ -9,13 +9,14 @@ from pathlib import Path
 import stat
 import struct
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from io import FileIO
 from typing import Iterator
 
 
 MAX_DISK_BYTES = 32 * 1024**3
 QCOW_METADATA_BYTES = 1024**3
+_DISK_MODES = ("bios", "uefi")
 
 
 @dataclass(frozen=True)
@@ -25,6 +26,8 @@ class Media:
     # Source length for read-only inputs, virtual capacity for a saved disk.
     size: int
     persistent: bool = False
+    # Disks do not declare a firmware. Optical selections narrow this list.
+    boot_modes: tuple[str, ...] = field(default=_DISK_MODES, kw_only=True)
 
 
 class MediaChanged(ValueError):
@@ -85,39 +88,86 @@ def _check_qcow2(header: bytes, size: int, read) -> None:
     raise ValueError("truncated qcow2 extension table")
 
 
-def _check_iso(fd: int, size: int) -> None:
-    # The x86 host uses BIOS. Require a bootable x86 default entry rather
-    # than accepting an arbitrary data disc or a UEFI-only image.
+def _boot_extent(entry: bytes, size: int, *, efi: bool) -> bool:
+    sectors, sector = struct.unpack_from("<HI", entry, 6)
+    start = sector * 2048
+    if not sector or start >= size:
+        return False
+    # UEFI 2.11 §13.3 treats 0 and 1 as extending to the end of the disc.
+    if efi and sectors < 2:
+        return start + 2048 <= size
+    return sectors > 0 and start + sectors * 512 <= size
+
+
+def _has_efi_boot(catalog: bytes, size: int) -> bool:
+    # The validation entry describes the default image. Further entries
+    # inherit their platform only from a counted, complete section chain.
+    platform, count, offset = catalog[1], 1, 32
+    found = False
+    final = not any(catalog[64:])
+    while True:
+        end = offset + 32 * count
+        if not count or end > len(catalog):
+            return False
+        for pos in range(offset, end, 32):
+            entry = catalog[pos:pos + 32]
+            if entry[0] not in (0, 0x88):
+                return False
+            if platform == 0xef and entry[0] == 0x88:
+                # Only a single bootable, unconditional no-emulation image.
+                if found or entry[1] or entry[12] or not _boot_extent(entry, size, efi=True):
+                    return False
+                found = True
+        if final:
+            return found and not any(catalog[end:])
+        if end + 32 > len(catalog) or catalog[end] not in (0x90, 0x91):
+            return False
+        final = catalog[end] == 0x91
+        platform, count = struct.unpack_from("<BH", catalog, end + 1)
+        offset = end + 32
+
+
+def _check_iso(fd: int, size: int) -> tuple[str, ...]:
     record = os.pread(fd, 75, 17 * 2048)
     if not record.startswith(b"\x00CD001\x01EL TORITO SPECIFICATION") or len(record) < 75:
         raise ValueError("ISO has no El Torito boot record")
-    catalog = os.pread(fd, 64, int.from_bytes(record[71:75], "little") * 2048)
+    # OVMF scans one 2 KiB catalogue block. Never read a caller-sized table.
+    sector = int.from_bytes(record[71:75], "little")
+    catalog = os.pread(fd, 2048, sector * 2048)
     if (
-        len(catalog) != 64
-        or catalog[:2] != b"\x01\x00"
-        or catalog[30:33] != b"\x55\xaa\x88"
+        not sector or len(catalog) != 2048
+        or catalog[0] != 1
+        or catalog[30:32] != b"\x55\xaa"
         or sum(struct.unpack_from("<16H", catalog)) % 65536
     ):
-        raise ValueError("ISO has no valid x86 BIOS default boot entry")
-    sectors, sector = struct.unpack_from("<HI", catalog, 38)
-    if not sector or not sectors or sector * 2048 + sectors * 512 > size:
-        raise ValueError("ISO boot image is outside the disc")
+        raise ValueError("ISO has no valid El Torito boot catalogue")
+    # Keep a working BIOS default even if optional sections are unsupported.
+    bios = catalog[1] == 0 and catalog[32] == 0x88 and _boot_extent(catalog[32:64], size, efi=False)
+    efi = _has_efi_boot(catalog, size)
+    if bios:
+        return ("bios", "uefi") if efi else ("bios",)
+    if efi:
+        return ("uefi",)
+    raise ValueError("ISO has no supported BIOS or UEFI boot entry")
 
 
-def _identify(fd: int, size: int) -> str:
+def _probe(fd: int, size: int) -> tuple[str, tuple[str, ...]]:
     header = os.pread(fd, 512, 0)
     if header.startswith(b"fission.archive."):
         raise ValueError("Use restore-archive to create a machine before booting this archive.")
     if header.startswith(b"QFI\xfb"):
         _check_qcow2(header, size, lambda length, offset: os.pread(fd, length, offset))
-        return "qcow2"
+        return "qcow2", _DISK_MODES
     # A hybrid ISO can also carry a valid hard disk boot signature.
     if os.pread(fd, 7, 16 * 2048) == b"\x01CD001\x01":
-        _check_iso(fd, size)
-        return "iso"
+        return "iso", _check_iso(fd, size)
     if header[510:] == b"\x55\xaa" and size % 512 == 0:
-        return "raw"
-    raise ValueError("expected a BIOS disk, bootable ISO or standalone qcow2 image")
+        return "raw", _DISK_MODES
+    raise ValueError("expected a raw disk with a boot signature, bootable ISO or standalone qcow2 image")
+
+
+def _identify(fd: int, size: int) -> str:
+    return _probe(fd, size)[0]
 
 
 @contextmanager
@@ -141,8 +191,8 @@ def open_media(path: str) -> Iterator[Media]:
         os.close(ref)
     with os.fdopen(fd, "rb", buffering=0) as owner:
         original = os.fstat(fd)
-        kind = _identify(fd, original.st_size)
-        image = _Selection(fd, kind, original.st_size, owner=owner, original=original)
+        kind, modes = _probe(fd, original.st_size)
+        image = _Selection(fd, kind, original.st_size, owner=owner, original=original, boot_modes=modes)
         _check_version(image)
         yield image
 
@@ -166,7 +216,7 @@ def check_source(image: Media) -> os.stat_result:
         _check_version(image)
         flags = fcntl.fcntl(image.fd, fcntl.F_GETFL)
         if (flags & os.O_PATH or flags & os.O_ACCMODE != os.O_RDONLY
-                or _identify(image.fd, image.size) != image.kind):
+                or _probe(image.fd, image.size) != (image.kind, image.boot_modes)):
             raise ValueError("Unexpected image mode or format.")
         return _check_version(image)
     except (OSError, ValueError) as exc:
@@ -240,7 +290,7 @@ def qemu_args(
     disk = _check_drive(media)
     if cdrom is not None:
         if not media.persistent or media.kind != "raw" or cdrom.kind != "iso" or cdrom.persistent:
-            raise ValueError("installation requires a saved raw disk and a read-only BIOS ISO")
+            raise ValueError("installation requires a saved raw disk and a read-only bootable ISO")
         disc = check_source(cdrom)
         if os.path.samestat(disk, disc):
             raise ValueError("invalid or changed installation disc")
