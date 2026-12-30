@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 
 from archives import open_archive
-from bundle import _DISKS, _MARKER, _SNAPSHOT, _directory, descriptor, folder_path
+from bundle import Descriptor, _DISKS, _MARKER, _SNAPSHOT, _directory, descriptor, folder_path
 from machine import open_machine, open_snapshot
 
 
@@ -62,11 +62,12 @@ def _binding(parent, name, category, media):
     before = os.stat(marker, dir_fd=directory, follow_symlinks=False)
     details = descriptor(directory, snapshot=snapshot)
     after = os.stat(marker, dir_fd=directory, follow_symlinks=False)
-    if (_stamp(before) != _stamp(after)
-            or details != (media.kind, media.size, media.digest if snapshot else None)):
+    expected = (Descriptor(media.kind, media.size, media.digest, media.variables_size, media.variables_digest)
+                if snapshot else Descriptor(media.kind, media.size))
+    if _stamp(before) != _stamp(after) or details != expected:
         raise ValueError(_CHANGED)
     disk = _entry(directory, _DISKS[media.kind], media.fd)
-    return _entry(parent, name, directory), _stamp(after), disk, details, None if snapshot else media.variables
+    return _entry(parent, name, directory), _stamp(after), disk, details, media.variables
 
 
 class Library:

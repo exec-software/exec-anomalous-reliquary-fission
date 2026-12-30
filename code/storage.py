@@ -113,18 +113,18 @@ def _measure(parent, name, snapshot):
     folder = os.open(name, _DIRECTORY | os.O_RDONLY, dir_fd=parent)
     try:
         _private(folder, directory=True)
-        kind, capacity, _ = descriptor(folder, snapshot=snapshot)
-        with _file(folder, _DISKS[kind], os.O_RDONLY) as fd:
-            if kind == "raw":
+        disk = descriptor(folder, snapshot=snapshot)
+        with _file(folder, _DISKS[disk.kind], os.O_RDONLY) as fd:
+            if disk.kind == "raw":
                 actual = os.fstat(fd).st_size
             else:
                 header = os.pread(fd, 32, 0)
                 if len(header) != 32 or not header.startswith(b"QFI\xfb"):
                     raise StorageError("Invalid qcow2 header.")
                 actual = int.from_bytes(header[24:32], "big")
-            if actual != capacity:
+            if actual != disk.capacity:
                 raise StorageError("The disk capacity disagrees with its descriptor.")
-        return capacity
+        return disk.capacity
     finally:
         os.close(folder)
 

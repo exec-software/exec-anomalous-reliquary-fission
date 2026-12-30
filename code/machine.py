@@ -14,8 +14,8 @@ import stat
 import tempfile
 from typing import Iterator
 
-from bundle import (_CREATE, _DIRECTORY, _DISKS, _MARKER, _SNAPSHOT, _capacity, _directory,
-                    _file, _private, _publish, descriptor, folder_path)
+from bundle import (Descriptor, _CREATE, _DIRECTORY, _DISKS, _MARKER, _SNAPSHOT, _capacity,
+                    _directory, _file, _private, _publish, _variables_size, descriptor, folder_path)
 from media import QCOW_METADATA_BYTES, Media, MediaChanged, _check_drive, _identify, check_source, validate_disk
 from storage import admit_disk
 
@@ -40,6 +40,10 @@ class Machine(Media):
 
     directory: int
     variables: tuple | None = None
+
+    @property
+    def variables_size(self):
+        return self.variables[2] if self.variables is not None else 0
 
 
 def default_firmware(media, modes):
@@ -124,13 +128,61 @@ def saved_variables(machine, template):
 
 @dataclass(frozen=True)
 class Snapshot:
-    """A pinned, read-only disk with a recorded capacity and file checksum."""
+    """A pinned read-only disk and, for v2, a separately measured firmware store."""
 
     fd: int
     kind: str
     size: int
     digest: str
     directory: int = -1
+    variables_size: int = 0
+    variables_digest: str = ""
+    variables: tuple | None = None
+
+
+def check_backup_variables(source):
+    """Bind presence as well as identity to the locked machine or snapshot."""
+    _private(source.directory, directory=True)
+    if _variables_at(source.directory) != source.variables:
+        raise ValueError("UEFI settings changed. Reopen the machine or snapshot.")
+    if source.variables is not None:
+        _variables_size(source.variables_size)
+        if source.variables[2] != source.variables_size:
+            raise ValueError("Snapshot UEFI settings length mismatch.")
+    elif source.variables_size:
+        raise ValueError("Snapshot UEFI settings are missing.")
+
+
+def backup_variables(source):
+    """Read a single bounded store. Offline copies never consult host firmware."""
+    check_backup_variables(source)
+    if source.variables is None:
+        return b""
+    with _file(source.directory, _VARS, os.O_RDONLY) as fd:
+        _lock(fd, snapshot=isinstance(source, Snapshot))
+        if _identity(_private(fd)) != source.variables:
+            raise ValueError("UEFI settings changed before copying.")
+        data = os.pread(fd, source.variables_size, 0)
+        if len(data) != source.variables_size or _identity(_private(fd)) != source.variables:
+            raise ValueError("UEFI settings changed while copying.")
+        check_backup_variables(source)
+    if isinstance(source, Snapshot) and hashlib.sha256(data).hexdigest() != source.variables_digest:
+        raise ValueError("Snapshot UEFI settings checksum mismatch.")
+    return data
+
+
+def _write_variables(directory, data):
+    _variables_size(len(data))
+    fd = os.open(_VARS, _CREATE | os.O_RDWR, 0o600, dir_fd=directory)
+    try:
+        if os.write(fd, data) != len(data):
+            raise OSError("Incomplete copy of UEFI settings.")
+        os.fsync(fd)
+        if _private(fd).st_size != len(data) or os.pread(fd, len(data), 0) != data:
+            raise ValueError("Copied UEFI settings do not match the original.")
+        return _identity(_private(fd))
+    finally:
+        os.close(fd)
 
 
 def capacity_bytes(source: Media) -> int:
@@ -167,20 +219,20 @@ def _open_bundle(path, *, snapshot):
     with _directory(path) as directory:
         _private(directory, directory=True)
         _lock(directory, snapshot=snapshot)
-        kind, capacity, digest = descriptor(directory, snapshot=snapshot)
-        with _file(directory, _DISKS[kind], os.O_RDONLY if snapshot else os.O_RDWR) as fd:
+        details = descriptor(directory, snapshot=snapshot)
+        with _file(directory, _DISKS[details.kind], os.O_RDONLY if snapshot else os.O_RDWR) as fd:
             _lock(fd, snapshot=snapshot)
             _private(fd)
-            validate_disk(fd, kind, capacity)
-            yield directory, fd, kind, capacity, digest
+            validate_disk(fd, details.kind, details.capacity)
+            yield directory, fd, details
 
 
 @contextmanager
 def open_machine(path) -> Iterator[Machine]:
     """Keep the directory and disk locked through the entire review and run."""
-    with _open_bundle(path, snapshot=False) as (directory, fd, kind, capacity, _):
+    with _open_bundle(path, snapshot=False) as (directory, fd, details):
         try:
-            yield Machine(fd, kind, capacity, persistent=True, directory=directory,
+            yield Machine(fd, details.kind, details.capacity, persistent=True, directory=directory,
                           variables=_variables_at(directory))
         finally:
             os.fsync(fd)
@@ -189,8 +241,15 @@ def open_machine(path) -> Iterator[Machine]:
 @contextmanager
 def open_snapshot(path) -> Iterator[Snapshot]:
     """Check format and geometry now. Verify the full checksum on restore."""
-    with _open_bundle(path, snapshot=True) as fields:
-        yield Snapshot(*fields[1:], directory=fields[0])
+    with _open_bundle(path, snapshot=True) as (directory, fd, details):
+        snapshot = Snapshot(fd, details.kind, details.capacity, details.digest, directory,
+                            details.variables_size, details.variables_digest, _variables_at(directory))
+        check_backup_variables(snapshot)
+        if snapshot.variables is not None:
+            with _file(directory, _VARS, os.O_RDONLY) as store:
+                if _identity(_private(store)) != snapshot.variables:
+                    raise ValueError("Snapshot UEFI settings changed.")
+        yield snapshot
 
 
 def _version(fd):
@@ -228,10 +287,11 @@ def _verify(fd, expected):
         raise ValueError("Snapshot checksum mismatch. The disk may be damaged.")
 
 
-def verify_snapshot(snapshot: Snapshot) -> None:
-    """Check the complete snapshot disk without creating a machine."""
+def verify_snapshot(snapshot: Snapshot) -> bytes:
+    """Check both payloads and return any verified firmware for archive export."""
     _check_snapshot(snapshot)
     _verify(snapshot.fd, snapshot.digest)
+    return backup_variables(snapshot)
 
 
 def _copy_disk(source, target):
@@ -281,16 +341,16 @@ def create_machine(destination, source: Media, capacity: int, *, initialize=None
             raise ValueError("The requested capacity does not match the source disk.")
         kind = source.kind
 
-    with _create_bundle(destination, source, kind, capacity, initialize=initialize) as (directory, fd, _):
-        yield Machine(fd, kind, capacity, persistent=True, directory=directory)
+    with _create_bundle(destination, source, kind, capacity, initialize=initialize) as (machine, _):
+        yield machine
 
 
 def create_snapshot(destination, source: Media) -> str:
     """Copy an exclusively held saved machine to a new offline snapshot."""
-    if not isinstance(source, Media) or not source.persistent:
+    if not isinstance(source, Machine) or not source.persistent:
         raise ValueError("Choose a saved machine to snapshot.")
     _check_drive(source)
-    with _create_bundle(destination, source, source.kind, source.size, snapshot=True) as (_, _, digest):
+    with _create_bundle(destination, source, source.kind, source.size, snapshot=True) as (_, digest):
         return digest
 
 
@@ -298,8 +358,8 @@ def create_snapshot(destination, source: Media) -> str:
 def restore_snapshot(destination, snapshot: Snapshot) -> Iterator[Machine]:
     """Verify the restored copy before publishing it as a new machine."""
     _check_snapshot(snapshot)
-    with _create_bundle(destination, snapshot, snapshot.kind, snapshot.size) as (directory, fd, _):
-        yield Machine(fd, snapshot.kind, snapshot.size, persistent=True, directory=directory)
+    with _create_bundle(destination, snapshot, snapshot.kind, snapshot.size) as (machine, _):
+        yield machine
 
 
 @contextmanager
@@ -326,9 +386,15 @@ def _create_bundle(destination, source, kind, capacity, *, snapshot=False, initi
             fd = os.open(_DISKS[kind], _CREATE | os.O_RDWR, 0o600, dir_fd=directory)
             held.callback(os.close, fd)
             _lock(fd)
+            copying = snapshot or isinstance(source, Snapshot)
+            if copying:
+                version = _version(source.fd)
+                variables = backup_variables(source)
+            else:
+                variables = b""
             if unpack is not None:
                 # Stream directly into the quota-approved, unpublished disk.
-                unpack(fd)
+                variables = unpack(fd)
             elif source.kind == "iso":
                 os.ftruncate(fd, capacity)
             else:
@@ -336,17 +402,19 @@ def _create_bundle(destination, source, kind, capacity, *, snapshot=False, initi
             _private(fd)
             validate_disk(fd, kind, capacity)
             os.fsync(fd)
+            identity = _write_variables(directory, variables) if variables else None
             digest = None
             if snapshot:
                 # Check the bytes on both sides of the copy. Recording only
                 # the target's digest would bless a faulty write.
                 digest = _digest(source.fd)
                 _verify(fd, digest)
-                data = f"fission.snapshot.v1 {kind} {capacity} {digest}\n".encode("ascii")
+                checksum = hashlib.sha256(variables).hexdigest() if variables else ""
+                data = Descriptor(kind, capacity, digest, len(variables), checksum).encode()
             else:
                 if isinstance(source, Snapshot) or unpack is not None:
                     _verify(fd, source.digest)
-                data = f"fission.machine.v1 {kind} {capacity}\n".encode("ascii")
+                data = Descriptor(kind, capacity).encode()
             name = _SNAPSHOT if snapshot else _MARKER
             marker = os.open(name, _CREATE | os.O_WRONLY, 0o600, dir_fd=directory)
             try:
@@ -358,15 +426,23 @@ def _create_bundle(destination, source, kind, capacity, *, snapshot=False, initi
                 os.close(marker)
             # Publish an opted-in profile and its new disk together. A
             # failed settings write must not reserve the chosen name.
+            # Retain the staged identity through the first setup review.
+            machine = Machine(fd, kind, capacity, persistent=True, directory=directory, variables=identity)
             if initialize is not None:
-                initialize(Machine(fd, kind, capacity, persistent=True, directory=directory))
+                initialize(machine)
             os.fsync(directory)
+            if _variables_at(directory) != identity:
+                raise ValueError("Recovered UEFI settings changed before publication.")
+            if copying:
+                check_backup_variables(source)
+                if version != _version(source.fd):
+                    raise ValueError("Disk changed during backup or recovery.")
             if isinstance(source, Media) and not source.persistent:
                 check_source(source)
             _publish(parent, staging, path.name)
             os.fsync(parent)
         try:
-            yield directory, fd, digest
+            yield machine, digest
         finally:
             if not snapshot:
                 os.fsync(fd)

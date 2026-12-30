@@ -4,6 +4,7 @@
 """Exercise saved firmware through private machine directories without QEMU."""
 
 import fcntl
+import hashlib
 import os
 from pathlib import Path
 import stat
@@ -17,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from archives import create_archive, read_archive
 from library import open_library
 from machine import (check_variables, create_machine, create_snapshot, default_firmware,
-                     open_machine, open_snapshot, restore_snapshot, saved_variables)
+                     open_machine, open_snapshot, restore_snapshot, saved_variables, verify_snapshot)
 from media import open_media
 from test_media import bios_disk, change_payload
 
@@ -174,8 +175,7 @@ class SavedVariablesTests(unittest.TestCase):
             with library.open(refreshed) as guest:
                 self.assertEqual(default_firmware(guest, guest.boot_modes), "uefi")
 
-    def test_snapshot_and_archive_restore_only_the_disk(self):
-        self.install()
+    def test_without_saved_firmware_both_formats_remain_disk_only(self):
         snapshot = self.base / "Before.fission-snapshot"
         archive = self.base / "Before.fission-archive"
         restored = self.base / "Recovered.fission"
@@ -192,4 +192,119 @@ class SavedVariablesTests(unittest.TestCase):
                 self.assertIsNone(guest.variables)
                 self.assertEqual(default_firmware(guest, guest.boot_modes), "bios")
                 self.assertEqual((path / "disk.img").read_bytes(), bios_disk())
-        self.assertEqual(self.variables.read_bytes(), TEMPLATE)
+        self.assertFalse(self.variables.exists())
+
+    def snapshot(self):
+        path = self.base / "Before.fission-snapshot"
+        with open_machine(self.machine) as guest:
+            create_snapshot(path, guest)
+        return path
+
+    def test_snapshot_records_two_checksums_and_restores_private_independent_copies(self):
+        self.install()
+        (self.machine / "preferences").mkdir()
+        snapshot = self.snapshot()
+        store = snapshot / self.variables.name
+        digest = hashlib.sha256(bios_disk()).hexdigest()
+        settings = hashlib.sha256(TEMPLATE).hexdigest()
+        self.assertEqual((snapshot / "snapshot.fission").read_text(),
+                         f"fission.snapshot.v2 raw 512 {digest} 4096 {settings}\n")
+        self.assertEqual(stat.S_IMODE(store.stat().st_mode), 0o600)
+        self.assertFalse(store.samefile(self.variables))
+        change_payload(self.variables)
+        recovered = self.base / "Copy.fission"
+        with open_snapshot(snapshot) as source:
+            self.assertEqual(verify_snapshot(source), TEMPLATE)
+            with restore_snapshot(recovered, source) as machine:
+                self.assertEqual(default_firmware(machine, machine.boot_modes), "uefi")
+                check_variables(machine, len(TEMPLATE))
+                self.assertEqual({p.name for p in recovered.iterdir()}, {"machine.fission", "disk.img", "uefi-vars.fd"})
+                restored = recovered / store.name
+                self.assertEqual(restored.read_bytes(), TEMPLATE)
+                self.assertFalse(store.samefile(restored))
+                self.assertEqual(stat.S_IMODE(restored.stat().st_mode), 0o600)
+                change_payload(restored)
+            self.assertEqual(verify_snapshot(source), TEMPLATE)
+
+    def test_snapshot_refuses_missing_undeclared_or_unsafe_store(self):
+        snapshot = self.snapshot()
+        store = snapshot / self.variables.name
+        self.install(store)
+        with self.assertRaises(ValueError), open_snapshot(snapshot):
+            self.fail("Used a store not declared by a v1 snapshot")
+        marker = snapshot / "snapshot.fission"
+        v1 = marker.read_bytes()
+        v2 = v1.replace(b"v1", b"v2")[:-1] + b" 4096 " + hashlib.sha256(TEMPLATE).hexdigest().encode() + b"\n"
+        for data in (v2.replace(b"v2", b"v1"), v2.replace(b" 4096 ", b" 0 "), v2.replace(b" 4096 ", b" 8192 "),
+                     v2.replace(b" 4096 ", b" 04096 "), v2 + b"x", v2.replace(b" 4096 ", b" 4097 ")):
+            marker.write_bytes(data)
+            with self.subTest(data=data), self.assertRaises(ValueError), open_snapshot(snapshot):
+                self.fail("Opened a malformed v2 descriptor")
+        marker.write_bytes(v2)
+        store.unlink()
+        self.install()
+        for item in ("missing", "symlink", "hardlink", "shared", "pipe"):
+            if item == "symlink":
+                store.symlink_to(self.variables)
+            if item == "hardlink":
+                store.hardlink_to(self.variables)
+            if item == "shared":
+                self.install(store)
+                store.chmod(0o644)
+            if item == "pipe":
+                os.mkfifo(store, 0o600)
+            with self.subTest(item=item), self.assertRaises(ValueError), open_snapshot(snapshot):
+                self.fail("Opened an invalid settings file")
+            store.unlink(missing_ok=True)
+
+    def test_changed_snapshot_store_invalidates_review_check_and_restore(self):
+        self.install()
+        snapshot = self.snapshot()
+        store = snapshot / self.variables.name
+        recovered = self.base / "Copy.fission"
+        with open_library(self.base) as library:
+            row, = (item for item in library.scan() if item.category == "snapshot")
+            with open_snapshot(snapshot) as source:
+                change_payload(store)
+                with self.assertRaisesRegex(ValueError, "changed"):
+                    verify_snapshot(source)
+            with self.assertRaisesRegex(ValueError, "changed"), library.open(row):
+                self.fail("Accepted an in-place firmware edit after library review")
+        with open_snapshot(snapshot) as source:
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                verify_snapshot(source)
+            with self.assertRaisesRegex(ValueError, "checksum"), restore_snapshot(recovered, source):
+                self.fail("Restored a damaged variable store")
+        self.assertEqual(set(self.base.iterdir()), {self.source, self.machine, snapshot})
+
+    def test_snapshot_rechecks_firmware_after_disk_copy_and_cleans_up_failed_writes(self):
+        from machine import _copy_disk
+
+        def mutate(source, target):
+            _copy_disk(source, target)
+            change_payload(self.variables)
+
+        self.install()
+        with patch("machine._copy_disk", side_effect=mutate), self.assertRaisesRegex(ValueError, "changed"):
+            self.snapshot()
+        write = os.write
+        for fault in ("partial", "corrupt"):
+            def damaged(fd, data):
+                return write(fd, data[:-1] if fault == "partial" else bytes(len(data)))
+
+            with self.subTest(fault=fault), patch("machine.os.write", side_effect=damaged), \
+                    self.assertRaises((OSError, ValueError)):
+                self.snapshot()
+        self.assertEqual(set(self.base.iterdir()), {self.source, self.machine})
+
+    def test_snapshot_refuses_locked_or_out_of_bounds_machine_store(self):
+        self.install()
+        with self.variables.open("rb") as store:
+            fcntl.flock(store, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(ValueError, "already in use"):
+                self.snapshot()
+        for size in (0, 4097, 2 * 1024**2):
+            os.truncate(self.variables, size)
+            with self.subTest(size=size), self.assertRaisesRegex(ValueError, "length"):
+                self.snapshot()
+        self.assertEqual(set(self.base.iterdir()), {self.source, self.machine})
