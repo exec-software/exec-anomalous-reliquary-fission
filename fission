@@ -498,8 +498,14 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None, l
                     else:
                         cd_path = choose_installer()
                         if cd_path is not None:
-                            disk_firmware = choice.firmware
-                            cdrom = installer(optical, media, cd_path)
+                            try:
+                                cdrom = installer(optical, media, cd_path)
+                            except (OSError, ValueError) as exc:
+                                optical.close()
+                                cd_path = None
+                                show_error(str(exc), title="Cannot attach ISO")
+                            else:
+                                disk_firmware = choice.firmware
                     continue
 
                 if choice.action != "start" or isinstance(media, (Snapshot, ArchiveSelection)):

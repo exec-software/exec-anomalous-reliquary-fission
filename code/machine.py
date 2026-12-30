@@ -345,8 +345,11 @@ def _blank_qcow2(fd, capacity):
             raise StorageError(f"Could not {action} the new qcow2 disk. Check free space and qemu-img.") from exc
 
     run("create", str(capacity))
-    _private(fd)
-    validate_disk(fd, "qcow2", capacity)
+    try:
+        _private(fd)
+        validate_disk(fd, "qcow2", capacity)
+    except (OSError, ValueError) as exc:
+        raise StorageError("qemu-img did not create a usable private qcow2 disk. Check the tool or choose raw.") from exc
     run("check")
 
 

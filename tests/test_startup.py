@@ -435,6 +435,26 @@ class SelectionTests(unittest.TestCase):
                                    ("uefi", "both", "uefi-vars")])
         self.run_desk.assert_not_called()
 
+    def test_invalid_installer_keeps_disk_and_edits_for_another_review(self):
+        machine = self.base / "Lab.fission"
+        valid = self.base / "Retry.iso"
+        valid.write_bytes(hybrid_disc())
+        with open_media(self.disk) as image, create_machine(machine, image, image.size):
+            pass
+        self.args.image = machine
+        choice = Choice("cdrom", "512", "2", "tcg", False, True, "saved")
+        with patch("startup.review_machine", side_effect=[choice, choice, None]) as review, \
+                patch("chooser.choose_installer", side_effect=[self.disk, valid]), patch("chooser.show_error") as error:
+            self.launch()
+        first, retry, attached = review.call_args_list
+        self.assertIs(first.args[3], retry.args[3])
+        self.assertIs(first.args[3], attached.args[3])
+        self.assertEqual(retry.args[-1], choice)
+        self.assertNotIn("cdrom", retry.kwargs)
+        self.assertEqual(attached.kwargs["cdrom"], valid)
+        self.assertEqual(error.call_args.kwargs["title"], "Cannot attach ISO")
+        self.run_desk.assert_not_called()
+
     def test_changed_installer_is_ejected_without_falling_through_to_disk_boot(self):
         machine = self.base / "Lab.fission"
         iso = self.base / "install.iso"
@@ -525,6 +545,37 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(raw, qcow[:-1])
         self.run_desk.assert_not_called()
         self.assertEqual(list(self.base.iterdir()), [self.disk])
+
+    def test_mismatched_disk_plan_never_creates_or_substitutes_an_image(self):
+        self.disk.write_bytes(hybrid_disc())
+        target = self.base / "New.fission"
+        with open_media(self.disk) as source, patch.object(host, "create_machine") as create:
+            for reply in ({"capacity": 1024**3}, {"capacity": 1024**3, "format": "raw"}):
+                with self.subTest(reply=reply), self.assertRaisesRegex(Refused, "selected format"):
+                    host.new_machine(Mock(return_value=reply), source, target, "1", disk_format="qcow2")
+            create.assert_not_called()
+
+    def test_missing_formatter_keeps_iso_and_edited_target_for_review(self):
+        self.disk.write_bytes(hybrid_disc())
+        target = self.base / "New.fission"
+        choice = Choice("start", "512", "2", "tcg", 2, True, "create", "1", False, "bios", "qcow2")
+        plan = self.planner.side_effect
+
+        def with_format(command, *args):
+            if command == "storage":
+                self.assertEqual(args, ("iso", "0", "1", "qcow2"))
+                return {"capacity": 1024**3, "format": "qcow2"}
+            return plan(command, *args)
+
+        self.planner.side_effect = with_format
+        with patch("startup.review_machine", side_effect=[choice, None]) as review, \
+                patch("chooser.choose_machine", return_value=target), patch("chooser.show_error") as error, \
+                patch("machine.shutil.which", return_value=None):
+            self.launch()
+        self.assertIn("qemu-img", error.call_args.args[0])
+        self.assertEqual(review.call_args.args[-1], choice)
+        self.assertEqual(list(self.base.iterdir()), [self.disk])
+        self.run_desk.assert_not_called()
 
     def test_new_machine_has_its_own_descriptor_before_guest_dispatch(self):
         dest = self.base / "Copy.fission"

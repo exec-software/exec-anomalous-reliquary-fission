@@ -3,6 +3,7 @@
 
 """Blank installation disks stay private and unpublished until every check passes."""
 
+import fcntl
 import os
 from pathlib import Path
 import shutil
@@ -82,7 +83,7 @@ class InstallDiskTests(unittest.TestCase):
         for fault in (OSError("cannot run"), subprocess.CalledProcessError(1, "qemu-img"),
                       subprocess.TimeoutExpired("qemu-img", 30), wrong_size, None):
             with self.subTest(fault=fault), patch("machine.subprocess.run", side_effect=fault), \
-                    self.assertRaises(ValueError):
+                    self.assertRaises(StorageError):
                 self.create()
             self.assertEqual(list(self.folder.iterdir()), [])
 
@@ -96,6 +97,8 @@ class InstallDiskTests(unittest.TestCase):
             path = f"/proc/self/fd/{fd}"
             self.assertFalse(self.target.exists())
             self.assertEqual(os.fstat(fd).st_mode & 0o777, 0o600)
+            with open(path, "rb") as another, self.assertRaises(BlockingIOError):
+                fcntl.flock(another, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.assertEqual(args[2:6], ["-q", "-f", "qcow2", path])
             self.assertEqual(args[6:], [str(32 * GIB)] if args[1] == "create" else [])
             calls.append(args[1])
@@ -111,6 +114,18 @@ class InstallDiskTests(unittest.TestCase):
             self.assertEqual((disk.kind, disk.size), ("qcow2", 32 * GIB))
             self.assertLess(os.fstat(disk.fd).st_size, GIB)
         self.assertEqual(self.source.read_bytes(), original)
+
+    def test_replaced_disk_name_cannot_publish_a_different_image(self):
+        def replace(machine):
+            root = Path(f"/proc/self/fd/{machine.directory}")
+            disk = root / "disk.img"
+            disk.rename(root / "other.img")
+            disk.write_bytes(b"replacement")
+            disk.chmod(0o600)
+
+        with self.assertRaisesRegex(ValueError, "replaced"):
+            self.create(kind="raw", initialize=replace)
+        self.assertEqual(list(self.folder.iterdir()), [])
 
     @unittest.skipUnless(shutil.which("qemu-img"), "Needs qemu-img")
     def test_failed_consistency_check_or_changed_media_discards_staging(self):
