@@ -133,7 +133,7 @@ def disk_progress(message):
 
 def choose_installer() -> str | None:
     return _path(_dialog("--file-selection", "--title=Fission — Attach installer for this boot",
-                         "--file-filter=BIOS installer | *.iso *.ISO", "--file-filter=All Files | *"))
+                         "--file-filter=Bootable installer | *.iso *.ISO", "--file-filter=All Files | *"))
 
 
 def _path(output: bytes | None, *, directory=False) -> str | None:

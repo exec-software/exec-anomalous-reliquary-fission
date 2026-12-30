@@ -62,6 +62,28 @@ pub fn plan_launch(media: text, memory: text, cores: text, requested: text,
   })
 end fn
 
+# The host describes the actual boot source, including an attached
+# installer. A dual disc keeps the same default as earlier releases.
+pub fn boot_firmware(modes: text, requested: text, ovmf: bool) -> Result<text, text>
+  if modes != "bios" and modes != "uefi" and modes != "both" then
+    return Result.Error("No supported firmware for this medium.")
+  end if
+  let mut selected = requested
+  if requested == "auto" then
+    selected = if modes == "uefi" then "uefi" else "bios" end if
+  end if
+  if selected != "bios" and selected != "uefi" then
+    return Result.Error("Choose auto, bios or uefi for firmware.")
+  end if
+  if modes != "both" and selected != modes then
+    return Result.Error("The disc has no compatible boot entry for this firmware.")
+  end if
+  if selected == "uefi" and not ovmf then
+    return Result.Error("UEFI needs the x86-64 OVMF 4 MiB firmware and variable template in /usr/share/OVMF.")
+  end if
+  return Result.Ok(selected)
+end fn
+
 # This predicts the next allowed state. Only a new observation from the
 # provider can confirm it. Machine state conveys no caller authority.
 pub fn next_state(observed: text, action: text) -> Result<text, text>
@@ -109,6 +131,20 @@ test "guest pointer movement, clicks, dragging and scrolling require a running m
   assert.true(next_state("running", "guest-up").is_error())
   assert.true(next_state("running", "wheel-up").is_error())
   assert.true(next_state("running", "wheel-down").is_error())
+end test
+
+test "firmware selection respects the boot source and never falls back from UEFI"
+  assert.equal(boot_firmware("bios", "auto", false).unwrap(), "bios")
+  assert.equal(boot_firmware("both", "auto", true).unwrap(), "bios")
+  assert.equal(boot_firmware("uefi", "auto", true).unwrap(), "uefi")
+  assert.equal(boot_firmware("both", "uefi", true).unwrap(), "uefi")
+  assert.equal(boot_firmware("both", "bios", false).unwrap(), "bios")
+  assert.true(boot_firmware("uefi", "auto", false).is_error())
+  assert.true(boot_firmware("both", "uefi", false).is_error())
+  assert.true(boot_firmware("uefi", "bios", true).is_error())
+  assert.true(boot_firmware("bios", "uefi", true).is_error())
+  assert.true(boot_firmware("unknown", "auto", true).is_error())
+  assert.true(boot_firmware("both", "file", true).is_error())
 end test
 
 test "choose media profiles and provide a software fallback"

@@ -34,6 +34,8 @@ struct settings
   digest_bottom: text
   remember: bool
   packed_size: text
+  firmware: text
+  switchable: bool
 end struct
 
 fn toggle(c: canvas, x: i32, y: i32, name: text, value: text, action: text, on: bool)
@@ -131,8 +133,17 @@ fn draw_setup(output: i64, p: settings, edge: i32, hover: text) -> text
   if p.profile == "iso" then medium = "Boot CD" end if
   label(c, 247, 257, medium, text_reading, role_display)
   label(c, 247, 328, p.size + "   /   x86-64", text_label, role_ink)
-  label(c, 247, 392, if saved then "Saved machine   /   BIOS" else "BIOS boot" end if, text_label, role_ink)
-  label(c, 43, 532, p.file, text_label, role_display)
+  let firmware = if p.firmware == "uefi" then "UEFI" else "BIOS" end if
+  if p.switchable then
+    sized_button(c, 247, 371, 210, "firmware", "Boot with " + firmware, "F", false)
+  else
+    label(c, 247, 392, firmware + " boot only", text_label, role_display)
+  end if
+  if p.firmware == "uefi" then
+    label(c, 247, 461, "Secure Boot off", text_label, role_ink)
+    label(c, 247, 498, "UEFI settings reset on exit.", text_label, role_ink)
+  end if
+  label(c, 43, 552, p.file, text_label, role_display)
   stroke(c, 43, 600, edge - 43, 600, role_line)
   if saved then
     label(c, 43, 641, "Writes go directly to this machine's disk.", text_label, role_ink)
@@ -235,6 +246,7 @@ fn target_at(p: settings, edge: i32, x: i32, y: i32) -> text
     if pos >= 222 and pos <= 414 then return "cancel" end if
   end if
   if recovery then return "" end if
+  if p.switchable and x >= 247 and x <= 457 and y >= 371 and y <= 447 then return "firmware" end if
   if p.storage == "create" and p.profile == "iso" and y >= 679 and y <= 744 then
     if x >= 353 and x <= 399 and p.capacity > 1 then return "smaller" end if
     if x >= 410 and x <= 456 and p.capacity < 32 then return "larger" end if
@@ -274,6 +286,7 @@ fn key_action(key: i64, storage: text) -> text
   end if
   if key == 100 and storage == "create" then return "remember" end if
   if key == 115 then return "start" end if
+  if key == 102 then return "firmware" end if
   if key == 109 then return "more" end if
   if key == 110 then return "less" end if
   if key == 99 then return "add" end if
@@ -305,7 +318,13 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
   let parts = split(read.unwrap(), "|")
   let reviewing = vec_length(parts) == 24
   let archive = vec_length(parts) == 18
-  if vec_length(parts) != 17 and not reviewing and not archive then return "Invalid machine settings." end if
+  let boot = vec_length(parts) == 19
+  if vec_length(parts) != 17 and not reviewing and not archive and not boot then return "Invalid machine settings." end if
+  let firmware = if boot then vec_get(parts, 17).unwrap() else "bios" end if
+  let modes = if boot then vec_get(parts, 18).unwrap() else "bios" end if
+  if (firmware != "bios" and firmware != "uefi") or (modes != "both" and modes != firmware) then
+    return "Invalid boot firmware."
+  end if
   let console = vec_get(parts, 8).unwrap()
   if console != "1" and console != "0" and console != "2" then return "Invalid guest display." end if
   let folder = folder_values(parts)
@@ -319,8 +338,12 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
     cdrom: vec_get(parts, 12).unwrap(), notice: vec_get(parts, 13).unwrap(),
     digest_top: vec_get(parts, 14).unwrap(), digest_bottom: vec_get(parts, 15).unwrap(),
     remember: vec_get(parts, 16).unwrap() == "1",
-    packed_size: if archive then vec_get(parts, 17).unwrap() else "" end if
+    packed_size: if archive then vec_get(parts, 17).unwrap() else "" end if,
+    firmware: firmware, switchable: modes == "both"
   }
+  if boot and p.storage != "saved" and p.storage != "temporary" and p.storage != "create" then
+    return "Invalid boot settings."
+  end if
   if (p.storage == "archive") != archive then return "Invalid archive settings." end if
   if reviewing and ((p.storage != "saved" and p.storage != "snapshot") or not valid_folder(folder)) then
     return "Invalid folder usage."
@@ -396,8 +419,9 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
       let engine = if p.kvm then "kvm" else "tcg" end if
       let dark = if p.dark then "1" else "0" end if
       let keep = if p.storage == "create" and p.remember then " remember" else "" end if
+      let mode = if boot then " " + p.firmware else "" end if
       writeln(action + " " + Convert.i64_to_text(p.memory) + " " + Convert.i64_to_text(p.cores) +
-              " " + engine + " " + p.console + " " + dark + " " + p.storage + " " + Convert.i64_to_text(p.capacity) + keep)
+              " " + engine + " " + p.console + " " + dark + " " + p.storage + " " + Convert.i64_to_text(p.capacity) + keep + mode)
       return ""
     else if action == "cancel" then
       writeln(action)
@@ -408,6 +432,9 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
     if action == "fewer" and p.cores > 1 then p.cores = p.cores - 1 end if
     if action == "add" and p.cores < 4 then p.cores = p.cores + 1 end if
     if action == "engine" and p.hardware then p.kvm = not p.kvm end if
+    if action == "firmware" and p.switchable then
+      p.firmware = if p.firmware == "uefi" then "bios" else "uefi" end if
+    end if
     if p.storage == "saved" and (action == "more" or action == "less" or action == "add" or
        action == "fewer" or action == "engine") then
       p.notice = "Changes apply once unless you save defaults."

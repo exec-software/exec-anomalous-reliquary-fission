@@ -125,6 +125,10 @@ def check(prefix, work):
     plan = run("planner.native", "plan", "raw", "auto", "auto", "auto", "unavailable")
     if json.loads(plan) != dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg"):
         raise RuntimeError("Unexpected native planner response.")
+    for modes, expected in (("both", "bios"), ("uefi", "uefi")):
+        selected = run("planner.native", "firmware", modes, "auto", "available")
+        if json.loads(selected) != {"firmware": expected}:
+            raise RuntimeError("Incorrect native firmware choice.")
     if json.loads(run("planner.native", "storage", "iso", "0", "8")) != {"capacity": 8 * 1024**3}:
         raise RuntimeError("Incorrect native disk capacity.")
     if run("approval.native", declaration, data=b"invalid\n") != b"denied\n":
@@ -180,6 +184,8 @@ def check(prefix, work):
         run("desk.native", runtime / "linux-nested.so", declaration, panel, "--library-once")
     setup = work / "setup"
     setup.write_text("anomalous|256|1|tcg|test.img|0.5 KiB|0|0|2|0|temporary|8|-|-|-|-|0", encoding="ascii")
+    run("desk.native", runtime / "linux-nested.so", declaration, setup, "--setup-once")
+    setup.write_text("iso|512|1|tcg|test.iso|2 MiB|0|0|2|0|temporary|8|-|-|-|-|0|uefi|uefi", encoding="ascii")
     run("desk.native", runtime / "linux-nested.so", declaration, setup, "--setup-once")
     for view, transport in (("watch", "ready"), ("watch", "stream"), ("watch", "fallback"), ("compose", "stream")):
         panel.write_text(f"3|anomalous|256|1|tcg|running|none|0|-|off|AABBCCDDEE|1|temporary|{view}|12:01:02|2|"

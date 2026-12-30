@@ -2,7 +2,7 @@
 
 Follow the [host setup](readme.md) first. Run these checks from the project
 root with `NIL_SDK` set. GNU binutils supplies the assembler and linker for
-the disposable BIOS guest in the integration tests.
+the disposable BIOS and UEFI guests in the integration tests.
 
 ```sh
 .execute/djinn.an inspect
@@ -17,6 +17,28 @@ Check the test summary for skips. The live tests require the SDK, QEMU,
 it under TCG. Its serial marker follows a successful BIOS disk write.
 The tests compare the complete base disk before and after, check state
 transitions and verify cleanup on timeout and input closure.
+
+### Verify firmware selection
+
+The [UEFI fixture](tests/uefi_fixture.py) builds a small x86-64 EFI
+application with GNU ld's `i386pep` target and places it on a FAT12
+volume in a raw disk or ISO. It uses no downloaded image. The dual
+disc's default entry emits `bios.ready`. Its EFI section emits
+`boot.ready`. Treat these as different boot proofs. Reaching the
+QEMU running state alone cannot distinguish them.
+
+```sh
+python3 -I -B -m unittest discover -s tests -p test_iso_firmware.py
+python3 -I -B -m unittest discover -s tests -p 'test_firmware*.py'
+FISSION_TEST_KVM=1 python3 -I -B -m unittest discover -s tests -p test_firmware_session.py
+FISSION_TEST_FIRMWARE=1 tests/desk-smoke.sh
+```
+
+Live boots require the standard x86-64 OVMF 4 MiB pair. TCG is the
+default. The KVM option repeats the checks with hardware acceleration.
+Use `FISSION_LAUNCHER` for a packaged build. The private X11 setup
+test exercises keyboard selection, pointer selection, single-mode
+media and cancellation before launch. See [ADR 0036](docs/adr/0036-uefi-boot.md).
 
 ## Build the NIL SDK
 
@@ -279,9 +301,14 @@ The tested development revisions are
 [Dimension 62e8453](https://github.com/exec-software/exec-anomalous-dimension/tree/62e8453fe9e7b731ad8f5d57ce3574ed3cc2a566)
 from `sdk/dimension-v1-rc.1`,
 [Lambda c6ee778](https://github.com/exec-software/exec-lambda/tree/c6ee7786690390bcf22a93077cc0bc7623dc1ece),
-and [NIL Display 9aa8a1d](https://github.com/exec-software/exec-nilf-display/tree/9aa8a1d470e530977e67a8ae5aa5911bf2bf33d6)
-from `codex/display-text-commits`. Build with these Matrix declarations
-for `ND_TEXT_COMMITTED`. At runtime the desk also works with earlier
+and [NIL Display 0c78300](https://github.com/exec-software/exec-nilf-display/tree/0c78300d7c7ed032ab269285223b467a8addbc90)
+from `codex/display-x11-close`. Build with these Matrix declarations
+for `ND_TEXT_COMMITTED` and the matching provider for X11. On SDL 2.30.0,
+closing a setup window immediately after a keystroke could interrupt the
+return to the library with `BadWindow` on `X_SendEvent`. Run
+`make -C ../exec-nilf-display check-x11-close` on a host with Xvfb,
+then `FISSION_TEST_LIBRARY=1 tests/desk-smoke.sh` with that provider.
+At runtime the desk also works with earlier
 providers. [2f525cd](https://github.com/exec-software/exec-nilf-display/tree/2f525cd17b613f78cc637f696468b6b287aee6ed)
 supports Physical keys and AltGr without the US Intl option. Display
 [56b8eba](https://github.com/exec-software/exec-nilf-display/tree/56b8eba7928360429e4d75e9a85bbe8ccb727752)

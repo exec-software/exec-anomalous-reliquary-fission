@@ -14,7 +14,7 @@ from startup_smoke import before_boot, window, xdo
 from test_saved_session import boot_sector
 
 
-def review(desk, base, machine, memory, cpus, notice=None):
+def review(desk, base, machine, memory, cpus, notice=None, *, firmware="bios"):
     if notice:
         # The previous SDL window can remain visible after the keypress.
         # Wait for the new setup record before finding and focusing its window.
@@ -36,6 +36,8 @@ def review(desk, base, machine, memory, cpus, notice=None):
         raise RuntimeError(f"Expected the saved machine {machine.name}, saw {fields}")
     if fields[1:3] != [str(memory), str(cpus)] or (notice and notice not in fields[13]):
         raise RuntimeError(f"Expected {memory} MiB, {cpus} vCPUs and notice {notice!r}, saw {fields}")
+    if fields[17:] != [firmware, "both"]:
+        raise RuntimeError(f"Expected the one-boot choice {firmware}, saw {fields[17:]}")
 
 
 def exercise(launcher, base):
@@ -47,12 +49,13 @@ def exercise(launcher, base):
 
     with graphical(launcher, machine, base) as desk:
         review(desk, base, machine, 256, 1)
-        xdo("key", "m", "c", "d")
-        review(desk, base, machine, 512, 2, "Defaults saved")
+        # Keep UEFI through setup dialogs, but save only the resource choices.
+        xdo("key", "m", "c", "f", "d")
+        review(desk, base, machine, 512, 2, "Defaults saved", firmware="uefi")
         xdo("key", "m", "o")
         focus_dialog("Choose an image for setup")
         xdo("key", "Escape")
-        review(desk, base, machine, 1024, 2, "apply once")
+        review(desk, base, machine, 1024, 2, "apply once", firmware="uefi")
         xdo("key", "Escape")
 
     with graphical(launcher, machine / "machine.fission", base) as desk:
@@ -73,7 +76,7 @@ def exercise(launcher, base):
         raise RuntimeError("Editing settings changed the disk or source image.")
     if list(base.glob("fission-*")):
         raise RuntimeError("Closing settings left guest scratch behind.")
-    print("Saved defaults survived reopening and cancelled edits. Reset persisted without starting a guest.")
+    print("Reopening kept saved resources and reset firmware. Defaults reset without starting a guest.")
 
 
 if __name__ == "__main__":

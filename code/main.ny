@@ -30,6 +30,13 @@ fn main() -> i32
     reply = object_set(reply, "memory_mib", integer_value(Convert.i64_to_text(plan.memory_mib)).unwrap()).unwrap()
     reply = object_set(reply, "cpus", integer_value(Convert.i64_to_text(plan.cpus)).unwrap()).unwrap()
     reply = object_set(reply, "accelerator", string_value(plan.accelerator).unwrap()).unwrap()
+  else if arg(0) == "firmware" and arg_count() == 4 then
+    if arg(3) != "available" and arg(3) != "unavailable" then
+      return refused("Expected a host OVMF observation.")
+    end if
+    let selected = boot_firmware(arg(1), arg(2), arg(3) == "available")
+    if selected.is_error() then return refused(selected.unwrap_error()) end if
+    reply = object_set(reply, "firmware", string_value(selected.unwrap()).unwrap()).unwrap()
   else if arg(0) == "storage" and arg_count() == 4 then
     let capacity = saved_capacity(arg(1), arg(2), arg(3))
     if capacity.is_error() then return refused(capacity.unwrap_error()) end if

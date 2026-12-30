@@ -188,6 +188,17 @@
   matched the system XKB layout. A BIOS fixture received the 22 expected
   strokes and rendered the same 11 characters under TCG and KVM.
 
+- [UEFI boot](adr/0036-uefi-boot.md) supports EFI-only installers and
+  an explicit choice on dual discs or guest disks. The default on dual
+  media remains BIOS. The two boot entries in a generated ISO emitted
+  distinct readiness events on TCG and KVM. OVMF variables last for one
+  launch. Persistent firmware settings remain future work.
+
+- [NIL Display #17](https://github.com/exec-software/exec-nilf-display/pull/17)
+  fixes an X11 shutdown race seen when leaving setup with Escape.
+  Verified that returning from machine, snapshot and archive settings
+  preserves the selected library page and filter.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
