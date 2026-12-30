@@ -506,6 +506,24 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(reviewed[12], "-")
         self.assertEqual(reviewed[17:], ("uefi", "both", "uefi-vars"))
 
+    def test_reattaching_after_return_clears_the_detached_notice_only_on_success(self):
+        target = self.base / "Repair.fission"
+        with open_media(self.disk) as image, create_machine(target, image, image.size):
+            pass
+        self.args.image = target
+        self.disk.write_bytes(hybrid_disc())
+        attach = b"cdrom 256 1 tcg 1 0 saved 8 bios\n"
+        replies = (attach, b"start 256 1 tcg 1 0 saved 8 bios\n", attach, attach, b"cancel\n")
+        self.run_desk.side_effect = lambda *args, **kwargs: args[4]
+        with patch("startup._display", side_effect=replies) as display, \
+                patch("chooser.choose_installer", side_effect=[self.disk, None, self.disk]):
+            self.launch()
+        detached, cancelled, attached = [call.args[2][12:14] for call in display.call_args_list[2:]]
+        self.assertEqual(detached, ("-", "ISO detached. Review the disk before starting."))
+        self.assertEqual(cancelled, detached)
+        self.assertEqual(attached, (self.disk.name, "-"))
+        self.run_desk.assert_called_once()
+
     def test_machine_replaced_during_returned_review_cannot_start(self):
         target = self.base / "Repair.fission"
         with open_media(self.disk) as image, create_machine(target, image, image.size):

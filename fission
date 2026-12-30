@@ -506,6 +506,7 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None, l
                                 show_error(str(exc), title="Cannot attach ISO")
                             else:
                                 disk_firmware = choice.firmware
+                                notice = ""  # A prior "ISO detached" notice is no longer true.
                     continue
 
                 if choice.action != "start" or isinstance(media, (Snapshot, ArchiveSelection)):
