@@ -72,7 +72,8 @@ def exercise(launcher, base):
         xdo("key", "Escape")
         window(desk)
         snapshot, = base.glob("fission-ny-*/setup")
-        if not snapshot.read_text().endswith("|create|4|-|-|-|-|1") or destination.exists():
+        fields = snapshot.read_text(encoding="ascii").split("|")
+        if fields[10:] != ["create", "4", "-", "-", "-", "-", "1", "bios", "bios"] or destination.exists():
             raise RuntimeError("Cancelling the save lost settings or published a machine.")
         before_boot(desk, base)
         xdo("key", "s")
@@ -109,7 +110,8 @@ def exercise(launcher, base):
         window(desk)
         snapshot, = base.glob("fission-ny-*/setup")
         fields = snapshot.read_text(encoding="ascii").split("|")
-        if fields[1:3] != ["512", "2"] or fields[8] != "1" or fields[12] != "-":
+        if (fields[1:3] != ["512", "2"] or fields[8] != "1" or fields[12] != "-"
+                or fields[17:] != ["bios", "both"]):
             raise RuntimeError("Reopening should retain resources and forget console visibility and installer.")
         xdo("key", "v", "s")
         if wait_panel(desk, base, "running")[STORAGE_FIELD] != "saved":
