@@ -64,8 +64,9 @@ Keep the private `uefi-vars.fd` file with the powered-off machine when
 moving or backing up the whole folder. Disk snapshots and portable
 archives omit it. After restoring a disk you may need to select UEFI
 and choose its loader again if the disk lacks the fallback loader
-(`EFI/BOOT/BOOTX64.EFI`). Fission refuses an incompatible variable file
-and leaves it in place.
+(`EFI/BOOT/BOOTX64.EFI`). Fission refuses to use a variable file with
+unsafe permissions or a different size from the host template. Matching
+sizes alone cannot guarantee compatibility across firmware releases.
 
 The CLI accepts `--firmware auto`, `--firmware bios` or `--firmware uefi`
 with `inspect`, `desk`, `run` and `verify`. An incompatible request stops

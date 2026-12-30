@@ -41,7 +41,9 @@ small fixed cost outside the virtual disk capacity quota. This choice
 keeps the original machine descriptor and Dimension resource format.
 Disk snapshots and portable archives remain disk-only. A restored
 machine needs a fresh UEFI store and may require selecting its loader
-again. No automatic migration or reset of an incompatible store.
+again. The host checks file identity, privacy and length. It cannot
+detect every firmware format change of the same length. There is no
+automatic migration or reset of a store.
 
 ## Verification
 
