@@ -182,6 +182,12 @@
   changing guest pixels, Freeze, restart and isolation from the request
   pipe with a BIOS test guest on a private X display.
 
+- [Composed typing](adr/0035-guest-composition.md) sends a single
+  committed character to a US International guest. [NIL Display #16](https://github.com/exec-software/exec-nilf-display/pull/16)
+  delivers text events and resets pending accents. All 145 mappings
+  matched the system XKB layout. A BIOS fixture received the 22 expected
+  strokes and rendered the same 11 characters under TCG and KVM.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
@@ -190,7 +196,7 @@
    before accepting requests from a connected assistant service.
 2. **Install into the direct Lambda guest.** Add verified Fission
    registration to the installed host, which currently accepts Monitor
-   and Signal. The embedded console still needs composed text input and
-   a native streaming path on Anomalous.
+   and Signal. The embedded console still needs a native streaming path
+   on Anomalous and support for more guest layouts.
 3. **Ship on Anomalous.** Replace the Linux development adapter with a native
    provider, sign a Reliquary and verify normal installation and execution.

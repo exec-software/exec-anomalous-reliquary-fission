@@ -1187,13 +1187,91 @@ class DeskTests(unittest.TestCase):
     def arm_typing(self):
         return self.arm_input("typing")
 
+    def arm_compose(self):
+        self.arm_typing()
+        return self.switch_layout("compose", "compose")
+
+    def switch_layout(self, command, view):
+        self.press(f"{command} {self.desk.captures}")
+        self.assertEqual(self.desk.view, view)
+        self.advance_watch(250)
+        self.press(f"shown {self.desk.captures}")
+        return self.desk.captures
+
+    def test_composition_is_private_and_restarts_the_sequence_on_each_switch(self):
+        history = self.record_session()
+        self.begin_watch()
+        frame = self.arm_compose()
+        plan = dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg")
+        initial = self.desk.snapshot(plan)
+        self.press(f"glyph 1 {frame} 233")
+        self.press(f"glyph 2 {frame} 209")
+        self.assertEqual(self.desk.snapshot(plan), initial)
+        self.advance_watch(250)
+        self.press("shown 4")
+        self.press("glyph 3 4 34")
+        self.switch_layout("standard", "typing")
+        self.press("press 1 5 13 0")
+        self.assertEqual(self.sent[3:], [("apostrophe", "e"), ("shift", "grave_accent", "shift", "n"),
+                                         "screendump", ("shift", "apostrophe", "spc"), "screendump", ("ret",)])
+        self.assertFalse(read_history(history).entries)
+        self.worker.assert_not_called()
+        self.emit.assert_not_called()
+
+    def test_composition_requires_its_own_fresh_frame_and_matching_mode(self):
+        self.begin_watch()
+        self.arm_typing()
+        self.press("compose 2")
+        self.press("glyph 1 2 233")
+        self.assertTrue(self.desk.typing_stopped)
+        frame = self.arm_typing()
+        self.press(f"glyph 1 {frame} 233")
+        self.assertTrue(self.desk.typing_stopped)
+        frame = self.arm_typing()
+        self.clock += INPUT_FRAME_MS
+        self.press(f"compose {frame}")
+        self.assertTrue(self.desk.typing_stopped)
+        frame = self.arm_compose()
+        self.press(f"standard {frame}")
+        self.press(f"press 1 {frame} 13 0")
+        self.assertTrue(self.desk.typing_stopped)
+        self.assertEqual(self.sent, ["screendump"] * self.desk.captures)
+
+    def test_a_gap_replay_wrong_mode_or_bad_character_stops_the_word(self):
+        self.begin_watch()
+        for invalid in ("glyph 1 {} 233", "glyph 3 {} 233", "glyph 2 1 233", "glyph 2 {} 0233",
+                        "glyph 2 {} 233 0", "glyph 2 {} 13", "glyph 2 {} 937", "glyph 2 {} 233 233",
+                        "press 2 {} 13 0", "position 2 {} 4 0", "level3 2 {} 4 1", "physical {}"):
+            with self.subTest(invalid=invalid):
+                frame = self.arm_compose()
+                self.press(f"glyph 1 {frame} 233")
+                count = len(self.sent)
+                self.press(invalid.format(frame))
+                self.press(f"glyph 2 {frame} 98")
+                self.assertEqual(self.desk.view, "watch")
+                self.assertTrue(self.desk.typing_stopped)
+                self.assertEqual(len(self.sent), count)
+
+    def test_composition_rechecks_the_operator_guest_and_frame_before_both_strokes(self):
+        self.begin_watch()
+        for target, field, value in ((self.desk, "operator", "other"), (self.desk.guest, "incarnation", "new"),
+                                     (self, "live", False), (self, "clock", None)):
+            with self.subTest(field=field):
+                frame = self.arm_compose()
+
+                def delayed(*args):
+                    setattr(target, field, self.clock + INPUT_FRAME_MS if field == "clock" else value)
+                    return self.plan(*args)
+
+                with patch.object(target, field, getattr(target, field)), patch.object(self.desk.guest, "planner", delayed):
+                    self.press(f"glyph 1 {frame} 233")
+                self.assertTrue(self.desk.typing_stopped)
+        self.assertEqual(self.sent, ["screendump"] * self.desk.captures)
+
     def select_positions(self, command="physical"):
         expected = self.desk.captures + 1
-        self.press(f"{command} {self.desk.captures}")
-        self.assertEqual(self.desk.view, "altgr" if command == "altgr" else "physical")
-        self.advance_watch(250)
-        self.press(f"shown {expected}")
-        self.assertEqual(self.desk.captures, expected)
+        actual = self.switch_layout(command, "altgr" if command == "altgr" else "physical")
+        self.assertEqual(actual, expected)
         return expected
 
     def arm_altgr(self):
@@ -1555,12 +1633,12 @@ class DeskTests(unittest.TestCase):
 
     def test_typing_is_never_a_pipe_or_model_operation(self):
         for request in (b"typing", b"guest-type", b"press 1 2 97 0", b"physical 2", b"position 1 2 4 0",
-                        b"altgr 3", b"plain 4", b"level3 1 4 20 0"):
+                        b"altgr 3", b"plain 4", b"level3 1 4 20 0", b"compose 2", b"standard 3", b"glyph 1 3 233"):
             self.desk.request(request)
             self.emit.assert_called_once_with("denied")
             self.emit.reset_mock()
         model = self.local_assistant()
-        for action in ("guest-type", "physical", "position", "altgr", "plain", "level3"):
+        for action in ("guest-type", "physical", "position", "altgr", "plain", "level3", "compose", "standard", "glyph"):
             model.poll.return_value = action
             self.press("ask Type a letter")
             self.desk.poll_model()

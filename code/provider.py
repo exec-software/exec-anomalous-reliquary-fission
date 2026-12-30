@@ -48,8 +48,32 @@ _TYPING_POSITIONS = {
 }
 
 
+# Expand a single committed scalar into one or two US International
+# strokes. A dead key followed by Space types the literal punctuation.
+_SHIFTED = dict(zip("~!@#$%^&*()_+{}|:\"<>?ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+                    "`1234567890-=[]\\;',./abcdefghijklmnopqrstuvwxyz", strict=True))
+_COMPOSED = {n: chr(n) for n in range(32, 127)}
+for _accent, _bases, _letters in (
+    ("'", "aeiouy", "áéíóúý"), ("`", "aeiou", "àèìòù"), ("^", "aeiou", "âêîôû"),
+    ("~", "ano", "ãñõ"), ('"', "aeiouy", "äëïöüÿ"),
+):
+    _COMPOSED[ord(_accent)] = _accent + " "
+    for _base, _letter in zip(_bases, _letters, strict=True):
+        _COMPOSED[ord(_letter)] = _accent + _base
+        _COMPOSED[ord(_letter.upper())] = _accent + _base.upper()
+
+
 def _key_event(code, down):
     return {"type": "key", "data": {"key": {"type": "qcode", "data": code}, "down": down}}
+
+
+def _stroke(code, shift, altgr=False):
+    events = [_key_event(code, True), _key_event(code, False)]
+    if shift:
+        events = [_key_event("shift", True), *events, _key_event("shift", False)]
+    if altgr:
+        events = [_key_event("alt_r", True), *events, _key_event("alt_r", False)]
+    return events
 
 
 def _button_event(button, down):
@@ -317,6 +341,16 @@ class Session:
         """Pair right Alt with one printable position, never a standalone modifier."""
         self._type_checked(position, shift, guard, physical=True, altgr=True)
 
+    def type_composed(self, codepoint, *, guard):
+        """Keep the dead key and its completion in the same guarded request."""
+        if type(codepoint) is not int or codepoint not in _COMPOSED:
+            raise Refused("Unsupported guest character.")
+        events = []
+        for char in _COMPOSED[codepoint]:
+            code = _TYPING_KEYS[ord(_SHIFTED.get(char, char))]
+            events.extend(_stroke(code, char in _SHIFTED))
+        self._send_typing(events, guard)
+
     def _type_checked(self, key, shift, guard, *, physical, altgr=False):
         """Pair one key and its modifiers with their releases in one QMP call."""
         keys = _TYPING_POSITIONS if physical else _TYPING_KEYS
@@ -326,12 +360,9 @@ class Session:
         # accepts them. Right Alt can act as a shortcut in some guest layouts.
         if altgr and (not physical or not (4 <= key <= 39 or 45 <= key <= 56 or key == 100)):
             raise Refused("AltGr needs a printable guest key position.")
-        code = keys[key]
-        events = [_key_event(code, True), _key_event(code, False)]
-        if shift:
-            events = [_key_event("shift", True), *events, _key_event("shift", False)]
-        if altgr:
-            events = [_key_event("alt_r", True), *events, _key_event("alt_r", False)]
+        self._send_typing(_stroke(keys[key], shift, altgr), guard)
+
+    def _send_typing(self, events, guard):
         try:
             self._check_input("guest-type", guard)
             self.monitor.execute("input-send-event", {"events": events})

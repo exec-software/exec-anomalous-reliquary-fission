@@ -32,12 +32,18 @@ INPUT_FRAME_MS = 1_000
 DRAG_LIMIT_MS = 15_000
 STREAMING = ("live", "pull")
 POINTER_VIEWS = ("trackpad", "drag", *STREAMING)
-TYPING_VIEWS = ("typing", "physical", "altgr")
+TYPING_VIEWS = ("typing", "physical", "altgr", "compose")
 _TYPING_SWITCHES = {
+    ("typing", b"compose"): "compose",
+    ("compose", b"standard"): "typing",
     ("typing", b"physical"): "physical",
     ("physical", b"altgr"): "altgr",
     ("altgr", b"plain"): "physical",
 }
+_LAYOUT_BUTTONS = tuple(button for _, button in _TYPING_SWITCHES)
+_PRESS_PREFIX = rb"([1-9][0-9]{0,17}) ([1-9][0-9]{0,17}) "
+_PRESS = re.compile(_PRESS_PREFIX + rb"([1-9][0-9]{0,9}) ([01])")
+_GLYPH = re.compile(_PRESS_PREFIX + rb"([1-9][0-9]{0,6})")
 INPUT_VIEWS = ("keys", *TYPING_VIEWS, *POINTER_VIEWS)
 AUTOMATIC = ("watch", *INPUT_VIEWS)
 PROPOSALS = ("status", "pause", "resume", "shutdown")
@@ -449,7 +455,7 @@ class Desk:
         self.input_notice = "-"
 
     def type_press(self, button):
-        # The display emits one numbered keydown, never a text buffer.
+        # The display emits one numbered press or one committed scalar.
         # Losing a character must also block a trailing Enter in that batch.
         mode = self.view
         verb, _, args = button.partition(b" ")
@@ -462,7 +468,9 @@ class Desk:
             send = self.guest.type_position
         elif mode == "altgr" and verb == b"level3":
             send = self.guest.type_altgr
-        match = re.fullmatch(rb"([1-9][0-9]{0,17}) ([1-9][0-9]{0,17}) ([1-9][0-9]{0,9}) ([01])", args)
+        elif mode == "compose" and verb == b"glyph":
+            send = self.guest.type_composed
+        match = (_GLYPH if mode == "compose" else _PRESS).fullmatch(args)
         if send is None or not match or self.input_frame is None:
             self.stop_typing(failed=True)
             return
@@ -483,7 +491,10 @@ class Desk:
             self.stop_typing(failed=True)
             return
         try:
-            send(int(match[3]), match[4] == b"1", guard=current)
+            if mode == "compose":
+                send(int(match[3]), guard=current)
+            else:
+                send(int(match[3]), match[4] == b"1", guard=current)
         except MonitorError:
             raise
         except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
@@ -646,11 +657,11 @@ class Desk:
                 # The window has already selected Live drag. If its frame
                 # expired in transit, retire both sides of that selection.
                 self.finish_drag("Drag not confirmed")
-            elif self.view in TYPING_VIEWS and button.startswith((b"physical", b"altgr", b"plain")):
+            elif self.view in TYPING_VIEWS and button.startswith(_LAYOUT_BUTTONS):
                 self.switch_typing(button)
             elif self.view in TYPING_VIEWS and button in (b"done", b"missed"):
                 self.stop_typing(failed=button == b"missed")
-            elif self.view in TYPING_VIEWS and button.startswith((b"press", b"position", b"level3")):
+            elif self.view in TYPING_VIEWS and button.startswith((b"press", b"position", b"level3", b"glyph")):
                 self.type_press(button)
             elif self.view == "pull" and button == b"release" and self.drag_handle is not None:
                 self.finish_drag("Sent drag")
