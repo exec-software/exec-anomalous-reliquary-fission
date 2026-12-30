@@ -19,7 +19,8 @@ import time
 
 from admission import authorize
 from history import recording
-from monitor import MonitorError
+from machine import after_install
+from monitor import MonitorClosed, MonitorError
 from provider import CaptureError, Refused, launch
 
 
@@ -66,6 +67,10 @@ class Review:
     force: bool = False
 
 
+class _ObservationClosed(MonitorError):
+    """The guest disconnected during a status read or a display capture."""
+
+
 class Desk:
     def __init__(self, guest, worker, requests, emit, attended, connected, model=None, recorder=None,
                  registration=None, preview_dir=None):
@@ -92,6 +97,7 @@ class Desk:
         self.generation = 1
         self.revision = 1
         self.review = None
+        self.power_requested = False
         self.notice = "-"
         self.state = "prelaunch"
         self.view = "desk"
@@ -231,6 +237,9 @@ class Desk:
             with ExitStack() as held:
                 if action == "shutdown" and self.saved and not proposal.force:
                     self.guest.powerdown(guard=guard)
+                    # ACPI is asynchronous. Even a much later exit may be
+                    # the result of the operator's request to close the VM.
+                    self.power_requested = True
                 else:
                     self.state = self.guest.act(action, guard=guard)
         except Refused:
@@ -316,7 +325,10 @@ class Desk:
         self.check_registration(full=bool(self.thinking or self.review))
         # The optional separate GTK console can also change machine state.
         # Invalidate any displayed request before publishing a fresh reading.
-        state = self.guest.state()
+        try:
+            state = self.guest.state()
+        except MonitorClosed as exc:
+            raise _ObservationClosed(str(exc)) from exc
         if state != self.state:
             self.hide_screen()
             self.cancel("Guest state changed. Previous requests expired.")
@@ -407,8 +419,10 @@ class Desk:
                 self.watch_until = now_ms() + WATCH_TIMEOUT_MS
         except CaptureError:
             pass
-        except MonitorError:
+        except MonitorError as exc:
             self.drag_handle = None  # Unusable monitor. The session must end.
+            if isinstance(exc, MonitorClosed):
+                raise _ObservationClosed(str(exc)) from exc
             raise
         except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
             # Failed planning and refused captures leave a usable desk.
@@ -884,9 +898,29 @@ def request_pipe():
     return os.readlink(f"/proc/self/fd/{sys.stdin.fileno()}").startswith("pipe:[")
 
 
+def _guest_exit(desk, result):
+    pending = desk.review is not None
+    if pending:
+        desk.cancel("Guest exited.")
+    if result:
+        raise MonitorError("The guest process failed.")
+    # A forced stop leaves the loop with state "stopped" instead.
+    if not pending and not desk.power_requested and desk.state == "running" and desk.attended():
+        return True
+
+
 def control(desk, display, path, plan):
     try:
-        _control_loop(desk, display, path, plan)
+        return _control_loop(desk, display, path, plan)
+    except _ObservationClosed as exc:
+        # QEMU can close QMP before poll() sees its exit. Never issue a
+        # second command or infer success from a lost action reply.
+        desk.drag_handle = None
+        try:
+            result = desk.guest.process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            raise MonitorError("Lost the guest display connection while QEMU was still running.") from exc
+        return _guest_exit(desk, result)
     except MonitorError:
         # Never attempt more QMP writes after losing synchronization.
         desk.drag_handle = None
@@ -913,12 +947,9 @@ def _control_loop(desk, display, path, plan):
     viewing = False
     next_poll = now_ms() + 1000
     while desk.state != "stopped":
-        if desk.guest.process.poll() is not None:
-            if desk.review:
-                desk.cancel("Guest exited.")
-            if desk.guest.process.returncode:
-                raise MonitorError("The guest process failed.")
-            return
+        result = desk.guest.process.poll()
+        if result is not None:
+            return _guest_exit(desk, result)
         if caller and (desk.pipe != "open" or not desk.connected()):
             desk.pipe = "closed"
             caller = None
@@ -973,7 +1004,7 @@ def _control_loop(desk, display, path, plan):
 
 
 def run_desk(commands, scratch, args, executable, media, plan, planner, emit, dark=False, cdrom=None,
-             registration=None):
+             registration=None, *, review_install=False):
     if not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
         raise Refused("The desktop needs a graphical display. Use run for a headless guest.")
     if args.requests and not request_pipe():
@@ -991,8 +1022,15 @@ def run_desk(commands, scratch, args, executable, media, plan, planner, emit, da
             command.append("--dark")
         with launch(executable, media, plan, planner, args.window, cdrom=cdrom,
                     stream=getattr(args, "stream", False)) as guest:
-            supervise(command, guest, worker, model, args.requests, emit, path, plan, recorder,
-                      registration if model is not None else None)
+            exited = supervise(command, guest, worker, model, args.requests, emit, path, plan, recorder,
+                               registration if model is not None else None)
+            if (exited is True and review_install and media.persistent and cdrom is not None
+                    and source is None and registration is None and recorder is None):
+                # The writable flash descriptor belongs to this launch.
+                # Validate it before leaving the provider's context.
+                if (plan.get("firmware", "bios") == "uefi") != (guest._variables is not None):
+                    raise Refused("The guest firmware changed. Reopen the saved machine.")
+                return after_install(media, guest._variables)
 
 
 def supervise(command, guest, worker, model, requests, emit, path, plan, recorder=None, registration=None):
@@ -1010,7 +1048,7 @@ def supervise(command, guest, worker, model, requests, emit, path, plan, recorde
     finally:
         os.close(directory)
     try:
-        control(desk, display, path, plan)
+        return control(desk, display, path, plan)
     finally:
         if desk.review and desk.review.subject[1] == "agent":
             desk.record("cancelled")

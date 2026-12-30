@@ -156,6 +156,45 @@ bounded at 32 GiB. The per-file limit allows up to 1 GiB of additional
 qcow2 metadata. Ordinary overlays still have a 2 GiB file limit.
 See [the disk contract](docs/adr/0010-saved-machines.md).
 
+### Verify the first boot after installation
+
+Run `FISSION_TEST_SAVED=1 tests/desk-smoke.sh` with `qemu-img` available.
+The BIOS test guest waits for Enter, then shuts itself down. At the
+second setup screen only the display process should remain. A separate
+`inspect` must still find the machine busy. The test removes the ISO
+before clicking Start and checks the next guest's command line, new
+guest tag and third disk sector. That sector is written only after the
+disk boot reads both installed sectors. The operator power tests must
+still exit without a second setup screen.
+
+For a full offline installation, use a verified
+[Alpine Linux Extended x86-64 ISO](https://alpinelinux.org/downloads/).
+We used 3.25.1 on KVM with UEFI, an 8 GiB qcow2 disk, 2048 MiB of
+memory and two CPUs. The smaller Virtual ISO lacked the bootloader
+packages for an offline install.
+
+1. In a private test folder, open the ISO, select **Save machine**,
+   **QCOW2** and **UEFI**, and save the resources. Choose a new name.
+2. Inside the guest, confirm that the sole writable target is the new
+   empty VirtIO disk. Install in system mode from the disc packages.
+   Use a unique hostname to distinguish the installed system from the
+   live environment. Set a local password for any machine you keep.
+3. On successful completion, reboot from inside the guest. Confirm that
+   setup shows the saved disk, its UEFI settings and no attached ISO.
+   At this point the operator can also take an offline snapshot.
+4. Start the disk. In the guest, check the hostname and
+   `df -h / /boot/efi`. We saw the root filesystem on `/dev/vda2` and
+   the EFI partition on `/dev/vda1`. Shut down in the guest before
+   running `qemu-img check` on the offline disk.
+
+On a second run with a recovery ISO, QEMU closed the monitor between
+the host's process poll and its status query. A broken pipe alone
+does not prove that the guest shut down. Exercise this race with
+`test_desk_exit.py` and the stream fallback in `test_desk.py`.
+
+See [ADR 0040](docs/adr/0040-installer-return.md). The release tests
+use generated boot sectors and never download a distribution.
+
 ### Prove offline recovery
 
 The [snapshot tests](tests/test_snapshot.py) cover sparse disks, damaged

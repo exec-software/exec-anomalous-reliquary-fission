@@ -59,6 +59,15 @@ def focus_dialog(title):
     raise RuntimeError(f"Expected a visible Zenity dialog matching {title!r}.")
 
 
+def save_as(name):
+    xdo("key", "s")
+    focus_dialog("Save a new machine")
+    xdo("key", "ctrl+a")
+    xdo("type", "--delay", "20", name)
+    time.sleep(0.35)
+    xdo("key", "Return")
+
+
 def attach_and_eject(desk, base, source):
     def review(name, modes):
         deadline = time.monotonic() + 20
@@ -114,12 +123,7 @@ def exercise(launcher, base, *, qcow2=False):
         if fields[10:] != expected or destination.exists():
             raise RuntimeError("Cancelling the save lost settings or published a machine.")
         before_boot(desk, base)
-        xdo("key", "s")
-        focus_dialog("Save a new machine")
-        xdo("key", "ctrl+a")
-        xdo("type", "--delay", "20", name)
-        time.sleep(0.35)
-        xdo("key", "Return")
+        save_as(name)
         panel = wait_panel(desk, base, "running")
         disk = destination / ("disk.qcow2" if qcow2 else "disk.img")
         if panel[STORAGE_FIELD] != "saved" or panel[1] != profile:
@@ -179,9 +183,69 @@ def exercise(launcher, base, *, qcow2=False):
     print(f"Installed and reopened {disk.name}. Confirmed disk writes, lock, ACPI request and operator force.")
 
 
+def finish_guest(desk, *, optical):
+    # Inspect the running child independently of what the setup record said.
+    children = Path(f"/proc/{desk.pid}/task/{desk.pid}/children").read_text().split()
+    guest, = [Path("/proc") / pid for pid in children
+              if (Path("/proc") / pid / "exe").resolve().name == "qemu-system-x86_64"]
+    command = (guest / "cmdline").read_bytes()
+    if b"format=qcow2,if=virtio" not in command or (b"media=cdrom" in command) != optical:
+        raise RuntimeError("The running guest has the wrong disk or CD attachment.")
+    # The fixture powers off only after Enter. The firmware can consume an
+    # early keystroke, so repeat it only while this QEMU still owns a window.
+    console = xdo("search", "--onlyvisible", "--name", "Fission - Lambda disk")
+    deadline = time.monotonic() + 15
+    while guest.exists() and time.monotonic() < deadline:
+        try:
+            xdo("windowfocus", "--sync", console, "key", "Return")
+        except subprocess.CalledProcessError:
+            break  # The guest may have already closed its window.
+        time.sleep(0.5)
+
+
+def review_after_install(launcher, base):
+    sector = boot_sector(base, review=True)
+    source = base / "Finish.iso"
+    source.write_bytes(installer(sector))
+    source.chmod(0o400)
+    name = "Finished"
+    destination = base / "private" / (name + ".fission")
+    disk = destination / "disk.qcow2"
+    with graphical(launcher, source, base) as desk:
+        window(desk)
+        xdo("key", "k", "q", "bracketleft", "c", "d", "t")
+        save_as(name)
+        first = wait_panel(desk, base, "running")
+        finish_guest(desk, optical=True)
+        window(desk)
+        before_boot(desk, base)
+        setup, = base.glob("fission-ny-*/setup")
+        fields = setup.read_text(encoding="ascii").split("|")
+        if (fields[:4] != first[1:5] or fields[4] != destination.name or fields[8:11] != ["1", "1", "saved"]
+                or fields[12:14] != ["-", "ISO detached. Review the disk before starting."]
+                or fields[17:] != ["bios", "both"]):
+            raise RuntimeError(f"Expected disk-only review after guest exit, saw {fields}")
+        busy = subprocess.run([launcher, "inspect", destination], capture_output=True, timeout=10)
+        if busy.returncode != 1 or b"already in use" not in busy.stderr:
+            raise RuntimeError("The machine was unlocked during disk review.")
+        if source.read_bytes() != installer(sector) or qcow_sectors(disk, base, count=3) != sector * 2 + bytes(512):
+            raise RuntimeError("Expected an unchanged installer and only the two installed sectors.")
+        source.unlink()
+        before_boot(desk, base)
+        xdo("key", "s")
+        second = wait_panel(desk, base, "running")
+        if second[10] == first[10] or second[1:5] != first[1:5] or second[STORAGE_FIELD] != "saved":
+            raise RuntimeError("Expected a new guest with the saved resources.")
+        finish_guest(desk, optical=False)
+    if qcow_sectors(disk, base, count=3) != sector * 3 or list(base.glob("fission-*")):
+        raise RuntimeError("Missing the disk boot marker or the guest left scratch behind.")
+    print("Guest exited to locked setup. Started a fresh guest without the ISO and confirmed disk readback.")
+
+
 if __name__ == "__main__":
     exercise(Path(sys.argv[1]).resolve(), Path(sys.argv[2]))
     if shutil.which("qemu-img"):
         exercise(Path(sys.argv[1]).resolve(), Path(sys.argv[2]), qcow2=True)
+        review_after_install(Path(sys.argv[1]).resolve(), Path(sys.argv[2]))
     else:
         print("Skipped the optional qcow2 desktop installation check. Install qemu-img to run it.")

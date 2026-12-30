@@ -360,7 +360,8 @@ class SelectionTests(unittest.TestCase):
             self.disk.write_bytes(b"other image")
             return Choice("start", "512", "2", "tcg", False, True)
 
-        def confirm(commands, scratch, args, executable, media, *rest):
+        def confirm(commands, scratch, args, executable, media, *rest, review_install):
+            self.assertFalse(review_install)
             self.assertEqual(os.fstat(media.fd).st_ino, inode)
             self.assertFalse(args.window)
 
@@ -434,6 +435,114 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(choices, [("uefi", "both", "uefi-vars"), ("bios", "bios", "uefi-vars"),
                                    ("uefi", "both", "uefi-vars")])
         self.run_desk.assert_not_called()
+
+    def test_new_install_releases_iso_and_panel_before_review_and_cancel(self):
+        self.disk.write_bytes(hybrid_disc())
+        target = self.base / "Installed.fission"
+        plan = self.planner.side_effect
+        self.planner.side_effect = lambda cmd, *args: ({"capacity": 1024**3} if cmd == "storage"
+                                                       else plan(cmd, *args))
+        panels = []
+
+        def install(commands, scratch, args, executable, disk, *rest, review_install):
+            self.assertTrue(review_install)
+            self.assertEqual(rest[-2].kind, "iso")
+            (scratch / "panel").touch()
+            panels.append(scratch)
+            return disk
+
+        def display(command, scratch, fields):
+            if not panels:
+                return b"start 512 2 tcg 2 1 create 1 bios\n"
+            self.assertFalse(panels[0].exists())
+            self.assertTrue(self.run_desk.call_args.args[-2].owner.closed)
+            self.assertEqual(fields[1:5], ("256", "1", "tcg", target.name))
+            self.assertEqual(fields[8:14], (2, 1, "saved", "8", "-", "ISO detached. Review the disk before starting."))
+            self.assertEqual(fields[16:], (0, "bios", "both"))
+            with self.assertRaisesRegex(ValueError, "already in use"), open_machine(target):
+                self.fail("The new disk must stay locked through setup.")
+            return b"cancel\n"
+
+        self.run_desk.side_effect = install
+        with patch("startup._display", side_effect=display), patch("chooser.choose_machine", return_value=target) as save:
+            self.launch()
+        save.assert_called_once()
+        self.run_desk.assert_called_once()
+        with open_machine(target) as machine:
+            self.assertEqual(machine.size, 1024**3)
+
+    def test_repair_returns_to_saved_uefi_and_waits_for_another_start(self):
+        target = self.base / "Repair.fission"
+        with open_media(self.disk) as image, create_machine(target, image, image.size):
+            pass
+        self.args.image = target / "machine.fission"
+        variables = target / "uefi-vars.fd"
+        variables.write_bytes(bytes(4096))
+        variables.chmod(0o600)
+        self.disk.write_bytes(hybrid_disc())
+        replies = iter((b"cdrom 512 2 tcg 1 0 saved 8 uefi\n", b"start 512 2 tcg 1 0 saved 8 bios\n",
+                        b"start 256 1 tcg 1 0 saved 8 uefi\n"))
+        launches = []
+
+        def run(commands, scratch, args, executable, disk, plan, *rest, review_install):
+            launches.append((scratch, disk, rest[-2]))
+            if len(launches) == 1:
+                self.assertTrue(review_install)
+                self.assertEqual(plan["firmware"], "bios")
+                return disk
+            self.assertFalse(review_install)
+            self.assertIsNone(rest[-2])
+            self.assertTrue(launches[0][2].owner.closed)
+            self.assertIs(launches[0][1], disk)
+            self.assertFalse(launches[0][0].exists())
+            self.assertEqual(plan["firmware"], "uefi")
+
+        self.run_desk.side_effect = run
+        with patch("startup._display", side_effect=replies) as display, patch.object(host, "inspect_variables"), \
+                patch("chooser.choose_installer", return_value=self.disk):
+            self.launch()
+        self.assertEqual(len(launches), 2)
+        reviewed = display.call_args.args[2]
+        self.assertEqual(reviewed[12], "-")
+        self.assertEqual(reviewed[17:], ("uefi", "both", "uefi-vars"))
+
+    def test_reattaching_after_return_clears_the_detached_notice_only_on_success(self):
+        target = self.base / "Repair.fission"
+        with open_media(self.disk) as image, create_machine(target, image, image.size):
+            pass
+        self.args.image = target
+        self.disk.write_bytes(hybrid_disc())
+        attach = b"cdrom 256 1 tcg 1 0 saved 8 bios\n"
+        replies = (attach, b"start 256 1 tcg 1 0 saved 8 bios\n", attach, attach, b"cancel\n")
+        self.run_desk.side_effect = lambda *args, **kwargs: args[4]
+        with patch("startup._display", side_effect=replies) as display, \
+                patch("chooser.choose_installer", side_effect=[self.disk, None, self.disk]):
+            self.launch()
+        detached, cancelled, attached = [call.args[2][12:14] for call in display.call_args_list[2:]]
+        self.assertEqual(detached, ("-", "ISO detached. Review the disk before starting."))
+        self.assertEqual(cancelled, detached)
+        self.assertEqual(attached, (self.disk.name, "-"))
+        self.run_desk.assert_called_once()
+
+    def test_machine_replaced_during_returned_review_cannot_start(self):
+        target = self.base / "Repair.fission"
+        with open_media(self.disk) as image, create_machine(target, image, image.size):
+            pass
+        self.args.image = target
+        self.disk.write_bytes(hybrid_disc())
+        replies = iter(("cdrom", "start", "start"))
+
+        def review(*args, **options):
+            if self.run_desk.called:
+                target.rename(self.base / "Moved.fission")
+                target.mkdir(mode=0o700)
+            return Choice(next(replies), "256", "1", "tcg", 1, False, "saved")
+
+        self.run_desk.side_effect = lambda *args, **kwargs: args[4]
+        with patch("startup.review_machine", side_effect=review), patch("chooser.choose_installer", return_value=self.disk):
+            with self.assertRaisesRegex(ValueError, "moved or replaced"):
+                self.launch()
+        self.run_desk.assert_called_once()
 
     def test_invalid_installer_keeps_disk_and_edits_for_another_review(self):
         machine = self.base / "Lab.fission"
@@ -581,7 +690,8 @@ class SelectionTests(unittest.TestCase):
         dest = self.base / "Copy.fission"
         create = Choice("start", "512", "2", "tcg", False, True, "create")
 
-        def inspect(commands, scratch, args, executable, disk, *rest):
+        def inspect(commands, scratch, args, executable, disk, *rest, review_install):
+            self.assertFalse(review_install)
             self.assertTrue(disk.persistent)
             self.assertNotEqual(os.fstat(disk.fd).st_ino, self.disk.stat().st_ino)
             self.assertEqual(os.fstat(disk.fd).st_ino, (dest / "disk.img").stat().st_ino)

@@ -16,7 +16,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
 from desk import DRAG_LIMIT_MS, Desk, INPUT_FRAME_MS, Lines, REVIEW_MS, WATCH_TIMEOUT_MS, channel_open, control, request_pipe
 from history import recording, read_history
-from monitor import CommandError, MonitorError
+from monitor import CommandError, MonitorClosed, MonitorError
 from provider import Session
 
 
@@ -164,6 +164,24 @@ class DeskTests(unittest.TestCase):
         self.advance_stream()
         self.assertEqual(self.sent, ["screendump"] * 3)
         guest.monitor.connect_display.assert_called_once()
+
+    def test_exit_during_stream_fallback_retires_viewer_without_more_qmp(self):
+        guest, viewer, frame = self.streaming_desk()
+
+        def disconnect(**kwargs):
+            guest.monitor.execute.reset_mock()
+            guest.monitor.execute.side_effect = MonitorClosed("closed")
+            raise ConnectionResetError
+
+        viewer.frame.side_effect = disconnect
+        guest.process.wait.return_value = 0
+        with patch("desk._control_loop", side_effect=lambda *_: self.advance_stream()):
+            self.assertTrue(control(self.desk, None, None, None))
+        guest.monitor.execute.assert_called_once_with("query-status")
+        guest.process.wait.assert_called_once_with(timeout=2)
+        viewer.close.assert_called_once()
+        self.assertFalse(frame.exists())
+        self.assertEqual(self.sent, ["screendump"])
 
     def test_stream_rechecks_after_connect_before_first_frame(self):
         guest, viewer, frame = self.streaming_desk()
