@@ -26,8 +26,8 @@ sys.path.insert(0, str(ROOT / "code"))
 RUNTIME = None if (ROOT / "nil.project.nildata").is_file() else ROOT / "runtime"
 
 from archives import ArchiveSelection, export_archive, open_archive, restore_archive, verify_archive
-from machine import (Machine, Snapshot, capacity_bytes, create_machine, create_snapshot, default_firmware, open_machine,
-                     open_snapshot, restore_snapshot, verify_snapshot)
+from machine import (Machine, Snapshot, capacity_bytes, check_machine_path, create_machine, create_snapshot,
+                     default_firmware, open_machine, open_snapshot, restore_snapshot, verify_snapshot)
 from media import MediaChanged, check_source, open_media
 from monitor import MonitorError
 from provider import Refused, has_ovmf, inspect_variables, launch
@@ -337,7 +337,7 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None, l
     from chooser import (choose_archive, choose_copy, choose_image, choose_installer, choose_machine,
                          confirm_shared_archive, disk_progress, show_error)
     from desk import run_desk
-    from startup import LibraryView, desktop_commands, review_folder, review_library, review_machine
+    from startup import Choice, LibraryView, desktop_commands, review_folder, review_library, review_machine
 
     if not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
         raise Refused("Select a graphical session to open Fission.")
@@ -517,8 +517,10 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None, l
                 try:
                     if not media.persistent:
                         check_source(media)
-                    elif cdrom is not None:
-                        check_source(cdrom)
+                    else:
+                        check_machine_path(media, image)
+                        if cdrom is not None:
+                            check_source(cdrom)
                     try:
                         firmware = choose_firmware(planner, media, choice.firmware, cdrom)
                     except Refused as exc:
@@ -573,9 +575,30 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None, l
                 session = argparse.Namespace(**vars(args))
                 session.window = choice.console == 1
                 session.stream = choice.console == 2
-                run_desk(commands, scratch, session, executable, disk, plan, planner, emit, choice.dark, cdrom,
-                         registration)
-                return
+                # A later Start must never inherit a panel or a frame from this guest.
+                with tempfile.TemporaryDirectory(prefix="fission-ny-") as work:
+                    reviewed = run_desk(commands, Path(work), session, executable, disk, plan, planner, emit,
+                                        choice.dark, cdrom, registration, review_install=cdrom is not None)
+                if reviewed is None:
+                    return
+
+                # Keep both locks. For a new machine the original selection
+                # owns the disc. For a repair it owns the disk instead.
+                if installing:
+                    selected.close()
+                    image = destination
+                else:
+                    optical.close()
+                cdrom = cd_path = disk_firmware = None
+                media = reviewed
+                check_machine_path(media, image)
+                defaults = resources.read(media)
+                kvm = has_kvm()
+                suggested = defaults.plan(planner, media.kind, kvm)
+                choice = Choice("start", str(suggested["memory_mib"]), str(suggested["cpus"]),
+                                suggested["accelerator"], choice.console, choice.dark, "saved",
+                                firmware=default_firmware(media, media.boot_modes))
+                notice = "ISO detached. Review the disk before starting."
 
 
 def session_planner(sdk, scratch):
