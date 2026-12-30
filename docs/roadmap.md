@@ -209,6 +209,10 @@
   after restoring a snapshot, a direct archive and an archive of that
   snapshot on TCG and KVM. Disk-only backups remain readable.
 
+- [ISO installation on qcow2](adr/0039-qcow2-installation.md) is in
+  progress. Add blank VirtIO disks and let saved qcow2 machines boot
+  a read-only installer or recovery disc for one session.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
