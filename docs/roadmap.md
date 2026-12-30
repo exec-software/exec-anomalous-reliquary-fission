@@ -182,6 +182,10 @@
   changing guest pixels, Freeze, restart and isolation from the request
   pipe with a BIOS test guest on a private X display.
 
+- [Composed typing](adr/0035-guest-composition.md) is in development
+  for US International guests. It needs committed text from NIL Display
+  and verification against a guest that interprets dead keys.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
