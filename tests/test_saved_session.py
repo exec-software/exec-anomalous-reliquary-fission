@@ -1,7 +1,7 @@
 # Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
 # SPDX-License-Identifier: MIT
 
-"""Check bytes written and read by separate, disposable TCG processes."""
+"""Check bytes written and read by separate, disposable QEMU processes."""
 
 import json
 import os
@@ -48,6 +48,14 @@ def installer(sector):
     return bytes(disc)
 
 
+def qcow_sectors(disk, base):
+    """Inspect the two guest-visible sectors after QEMU releases the disk."""
+    target = base / "sectors.raw"
+    subprocess.run(["qemu-img", "dd", "-f", "qcow2", "-O", "raw", f"if={disk}", f"of={target}",
+                    "bs=512", "count=2"], check=True, timeout=15)
+    return target.read_bytes()
+
+
 class SavedSessionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -82,8 +90,8 @@ class SavedSessionTests(unittest.TestCase):
         self.assertEqual(list(self.scratch.iterdir()), [])
         return [json.loads(row) for row in reply.stdout.splitlines()]
 
-    def boot(self, machine, event, *extra):
-        rows = self.invoke("verify", machine, "--accel", "tcg", "--settle", "0",
+    def boot(self, machine, event, *extra, accel="tcg"):
+        rows = self.invoke("verify", machine, "--accel", accel, "--settle", "0",
                            "--expect-event", event, *extra)
         self.assertTrue(rows[0]["persistent"])
         self.assertEqual(rows[0]["cdrom"], "--cdrom" in extra)
@@ -151,3 +159,29 @@ class SavedSessionTests(unittest.TestCase):
         with disk.open("rb") as stream:
             self.assertEqual(stream.read(1024), self.sector * 2)
         self.boot(self.entry, "fixture.restored")
+
+    @unittest.skipUnless(shutil.which("qemu-img"), "Missing qemu-img")
+    def test_install_from_read_only_cd_to_blank_qcow2_then_boot_without_it(self):
+        engines = ("tcg", "kvm") if os.environ.get("FISSION_TEST_KVM") == "1" else ("tcg",)
+        before = installer(self.sector)
+        for accel in engines:
+            with self.subTest(accel=accel):
+                source = self.base / f"setup-{accel},one.iso"
+                source.write_bytes(before)
+                source.chmod(0o400)
+                target = self.base / f"QCOW2 guest,{accel}.fission"
+                created = self.invoke("create", source, target, "--disk-format", "qcow2", "--capacity", "1")
+                self.assertEqual(created, [dict(event="created", media="qcow2", capacity=1024**3, installer=True)])
+                disk = target / "disk.qcow2"
+                info = json.loads(subprocess.check_output(
+                    ["qemu-img", "info", "-f", "qcow2", "--output=json", disk], timeout=15))
+                self.assertEqual(info["virtual-size"], 1024**3)
+                self.assertNotIn("backing-filename", info)
+                self.assertLess(disk.stat().st_size, info["virtual-size"])
+                self.assertEqual(qcow_sectors(disk, self.base), bytes(1024))
+                self.boot(target, "fixture.installed", "--cdrom", source, accel=accel)
+                self.assertEqual(source.read_bytes(), before)
+                source.unlink()
+                self.assertEqual(qcow_sectors(disk, self.base), self.sector * 2)
+                self.boot(target / "machine.fission", "fixture.restored", accel=accel)
+                subprocess.run(["qemu-img", "check", "-q", "-f", "qcow2", disk], check=True, timeout=15)

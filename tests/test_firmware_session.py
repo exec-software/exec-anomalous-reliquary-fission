@@ -93,6 +93,30 @@ class FirmwareSessionTests(unittest.TestCase):
             self.boot(source, "uefi", "--firmware", "uefi", event="vars.created")
         self.assertEqual((source.read_bytes(), disc.read_bytes()), original)
 
+    @unittest.skipUnless(shutil.which("qemu-img"), "Missing qemu-img")
+    def test_installer_precedes_bootable_qcow2_then_disk_uses_its_saved_uefi_store(self):
+        raw = build_disk(self.base / "probe.img", variables=True)
+        source = self.base / "probe.qcow2"
+        subprocess.run(["qemu-img", "convert", "-f", "raw", "-O", "qcow2", raw, source],
+                       check=True, timeout=15)
+        disc = build_iso(self.base / "installer.iso", dual=True)
+        disc.chmod(0o400)
+        original = source.read_bytes(), disc.read_bytes()
+        for accel in self.accels:
+            target = self.base / f"Bootable-{accel}.fission"
+            self.invoke("create", source, target)
+            self.boot(target, "uefi", "--firmware", "uefi", event="vars.created", engines=(accel,))
+            store = target / "uefi-vars.fd"
+            identity = store.stat()
+            # The CD can report boot.ready only in UEFI mode. A disk-first
+            # boot here would instead find the original nonvolatile marker.
+            self.boot(target, "uefi", "--cdrom", disc, event="boot.ready", engines=(accel,))
+            self.boot(target, "uefi", event="vars.found", engines=(accel,))
+            self.assertTrue(os.path.samestat(identity, store.stat()))
+            subprocess.run(["qemu-img", "compare", "-q", "-f", "qcow2", "-F", "raw",
+                            target / "disk.qcow2", raw], check=True, timeout=15)
+        self.assertEqual((source.read_bytes(), disc.read_bytes()), original)
+
     def test_an_installer_writes_the_target_store_before_disk_only_boot(self):
         source = build_disk(self.base / "probe.img", variables=True)
         disc = build_iso(self.base / "install.iso", variables=True)
