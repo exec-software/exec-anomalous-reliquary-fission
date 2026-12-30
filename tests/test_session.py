@@ -88,6 +88,10 @@ class GuestTests(unittest.TestCase):
         self.assertEqual([r["event"] for r in rows], ["plan", "start"])
 
     def test_refused_before_boot(self):
+        rows, error = self.invoke("desk", self.disk, "--stream", "--window", success=False)
+        self.assertEqual(rows, [])
+        self.assertIn("--stream", error)
+        self.assertIn("--window", error)
         rows, error = self.invoke("run", self.disk, "--memory", "9999", success=False)
         self.assertEqual(rows, [])
         self.assertIn("4096", error)

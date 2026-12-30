@@ -26,7 +26,7 @@ COMMANDS = {
 }
 HOST_FILES = ("admission.py", "archives.py", "bundle.py", "catalogue.py", "chooser.py", "desk.py", "history.py",
               "launcher.py", "library.py", "local_model.py", "machine.py", "media.py", "monitor.py", "provider.py",
-              "resources.py", "startup.py", "storage.py", "toolchain.py", "fission.nildata")
+              "resources.py", "screen_stream.py", "startup.py", "storage.py", "toolchain.py", "fission.nildata")
 RUNTIME_FILES = ("approval.native", "catalogue.native", "desk.native", "linux-nested.so",
                  "planner.native", "preferences.native")
 _EXECUTABLES = {"Fission", "lib/fission/fission", *(f"lib/fission/runtime/{name}" for name in RUNTIME_FILES)}

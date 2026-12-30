@@ -68,13 +68,21 @@ if [[ ${FISSION_TEST_HISTORY:-0} == 1 ]]; then
     python3 -I -B "$root/tests/history_smoke.py" "$launcher" "$image" "$work"
 fi
 
-if [[ ${FISSION_TEST_PREVIEW:-0} == 1 ]]; then
+if [[ ${FISSION_TEST_PREVIEW:-0} == 1 || ${FISSION_TEST_STREAM:-0} == 1 ]]; then
     # Always use a known VGA pattern, even when the main test was given an image.
     as --32 "$root/tests/preview_guest.s" -o "$work/preview.o"
     ld -m elf_i386 -Ttext 0x7c00 --oformat binary -o "$work/preview.img" "$work/preview.o"
     truncate -s 1M "$work/preview.img"
     cp -- "$work/preview.img" "$work/preview-original.img"
+fi
+
+if [[ ${FISSION_TEST_PREVIEW:-0} == 1 ]]; then
     python3 -I -B "$root/tests/preview_smoke.py" "$launcher" "$work"
+    cmp "$work/preview-original.img" "$work/preview.img"
+fi
+
+if [[ ${FISSION_TEST_STREAM:-0} == 1 ]]; then
+    python3 -I -B "$root/tests/stream_smoke.py" "$launcher" "$work"
     cmp "$work/preview-original.img" "$work/preview.img"
 fi
 

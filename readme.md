@@ -32,7 +32,9 @@ On an x86-64 Linux desktop, launch **Fission** from an unpacked
 1. Pick a trusted, offline BIOS image. You can also pass the file directly
    with `fission open IMAGE`. Fission checks the file and shows the settings
    before starting QEMU.
-2. Adjust memory, processors, hardware acceleration and the guest console.
+2. Adjust memory, processors, hardware acceleration and **Guest display**.
+   Click the display setting or press **V** to cycle through **Separate
+   window**, **Desk preview** and [**Local stream**](#stream-in-the-desk).
    **Change image** opens the picker again. Dismissing it keeps your
    previous selection and settings. **Esc** in setup exits without a VM.
 3. Choose **Start guest**. The controls open in a Lambda window. The
@@ -477,6 +479,24 @@ The viewer starts read-only. Fission keeps the image in the private
 session directory while you view it. The assistant cannot open the viewer,
 read the image or send guest keys or mouse events. The request pipe declines proposals
 while the viewer is open. Finish or dismiss a pending review before viewing.
+
+### Stream in the desk
+
+Choose **Local stream** in setup or run `./fission desk IMAGE --stream`.
+After starting the guest, press **V** to review a still. Press **A** to
+start streaming. The header reads **Streaming locally**. Press **A**
+again to disconnect and freeze the last image, or **Esc** to return
+to the controls. Keyboard and pointer input still require a separate
+selection. Paused guests use stills.
+
+The stream runs over a private connection to this QEMU process. It
+does not listen on a port or expose a remote control service. Each new
+frame waits for the desk to display the previous one. If the stream
+stalls or sends an unusable image, **Using stills** indicates the desk
+has switched to ordinary automatic refresh for the rest of the session.
+Streaming requires a Linux QEMU build with VNC support. If startup
+fails, select **Desk preview** instead. The separate GTK window and
+`--stream` are mutually exclusive.
 
 ### Navigate a guest menu
 

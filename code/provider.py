@@ -14,11 +14,12 @@ import subprocess
 import tempfile
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from media import QCOW_METADATA_BYTES, check_source, qemu_args
 from monitor import CommandError, Monitor, MonitorError
+from screen_stream import ScreenStream
 
 
 # NIL Display's nested provider reports SDL keycodes. The printable keys
@@ -170,7 +171,7 @@ class _LiveDrag:
 class Session:
     _drag = None
 
-    def __init__(self, process, planner, witness, scratch, persistent=False, source=None):
+    def __init__(self, process, planner, witness, scratch, persistent=False, source=None, *, control=None):
         # Separate from the public guest label and changing state revision.
         self.incarnation = secrets.token_hex(16)
         self.process = process
@@ -179,7 +180,10 @@ class Session:
         self.scratch = scratch
         self.persistent = persistent
         self.source = source
-        self.monitor = Monitor(process.stdout, process.stdin)
+        self.monitor = Monitor(control, control) if control is not None else Monitor(process.stdout, process.stdin)
+        self.stream_status = "ready" if control is not None else None
+        self._viewer = None
+        self._renew = False
 
     def state(self):
         response = self.monitor.execute("query-status")
@@ -195,10 +199,48 @@ class Session:
             if time.monotonic() >= deadline:
                 raise MonitorError(f"Timed out waiting for serial event {self.witness.event!r}")
 
-    def _screen(self, destination):
+    def close_stream(self):
+        if self._viewer is not None:
+            self._viewer.close()
+            self._viewer = None
+        if self.stream_status == "stream":
+            self.stream_status = "ready"
+        self._renew = False
+
+    def _stream_frame(self, guard):
+        if self._renew:
+            self.close_stream()
+        if self._viewer is None:
+            self._viewer = ScreenStream(self.monitor.connect_display())
+        # Establishing a viewer can take time. Recheck before requesting pixels.
+        if not guard("running"):
+            raise Refused("Guest changed while opening the display.")
+        started = time.monotonic()
+        frame = self._viewer.frame(timeout=0.5)
+        # QEMU backs off on an idle VGA surface, eventually beyond the
+        # input deadline. Renew on the next acknowledged request only.
+        self._renew = time.monotonic() - started > 0.175
+        self.stream_status = "stream"
+        return frame
+
+    def _screen(self, destination, *, stream_guard=None):
         # QEMU only sees our private path. No monitor input is taken from the guest.
         if destination is None:
             raise Refused("Specify --capture FILE.png when opening this session.")
+        if stream_guard is not None:
+            try:
+                frame = self._stream_frame(stream_guard)
+            except Refused:
+                self.close_stream()
+                raise
+            except (OSError, ValueError, CommandError):
+                self.close_stream()
+                self.stream_status = "fallback"
+                if not stream_guard("running"):
+                    raise Refused("Guest changed during display fallback.") from None
+            else:
+                self._write_frame(destination, frame)
+                return
         source = self.scratch / "frame.png"
         try:
             self.monitor.execute("screendump", {"filename": str(source), "format": "png"})
@@ -209,6 +251,10 @@ class Session:
             raise CaptureError("QEMU declined the screen capture") from exc
         finally:
             source.unlink(missing_ok=True)
+        self._write_frame(destination, frame)
+
+    @staticmethod
+    def _write_frame(destination, frame):
         if not frame.startswith(b"\x89PNG\r\n\x1a\n"):
             raise CaptureError("QEMU did not produce a PNG frame")
         # Exclusive creation prevents overwriting a guest disk or an existing capture.
@@ -378,8 +424,11 @@ class Session:
             raise Refused("The reviewed shutdown request is no longer current.")
         self.monitor.execute("system_powerdown")
 
-    def act(self, action, capture=None, *, guard=None):
+    def act(self, action, capture=None, *, guard=None, stream=False):
         before = self.state()
+        if stream and (action != "screen" or guard is None or before != "running"
+                       or self.stream_status not in ("ready", "stream")):
+            raise Refused("A stream needs an active local guest viewer.")
         expected = self.planner("transition", before, action)["expected"]
         # The child starts paused. Setup, the first frame and approval can
         # take time after the image was handed to QEMU.
@@ -393,7 +442,7 @@ class Session:
         if action in ("start", "pause", "resume"):
             self.monitor.execute({"start": "cont", "pause": "stop", "resume": "cont"}[action])
         elif action == "screen":
-            self._screen(capture)
+            self._screen(capture, stream_guard=guard if stream else None)
         elif action == "shutdown":
             self.monitor.execute("quit")
             if self.process.wait(timeout=5) != 0:
@@ -442,20 +491,32 @@ def _reap(process):
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
-    process.stdout.close()
-    process.stdin.close()
+    if process.stdout is not None:
+        process.stdout.close()
+    if process.stdin is not None:
+        process.stdin.close()
 
 
 @contextmanager
-def launch(executable, media, plan, planner, window=False, event=None, cdrom=None):
+def launch(executable, media, plan, planner, window=False, event=None, cdrom=None, *, stream=False):
+    if type(stream) is not bool or (stream and window):
+        raise Refused("Choose either the local stream or the separate console.")
     args = qemu_args(media, plan["profile"], plan["memory_mib"], plan["cpus"],
                      plan["accelerator"], window, cdrom)
     limit = _file_limit(media)
     # These are inherited private channels, never network endpoints.
     parent, child = socket.socketpair()
-    with parent, child, tempfile.TemporaryDirectory(prefix="fission-") as scratch:
-        args += ["-S", "-qmp", "stdio", "-chardev", f"socket,id=guest,fd={child.fileno()}",
-                 "-serial", "chardev:guest"]
+    with parent, child, ExitStack() as channels, tempfile.TemporaryDirectory(prefix="fission-") as scratch:
+        args += ["-S", "-chardev", f"socket,id=guest,fd={child.fileno()}", "-serial", "chardev:guest"]
+        control = None
+        if stream:
+            control, monitor_peer = socket.socketpair()
+            channels.enter_context(control)
+            channels.enter_context(monitor_peer)
+            args += ["-vnc", "none", "-chardev", f"socket,id=control,fd={monitor_peer.fileno()}",
+                     "-mon", "chardev=control,mode=control"]
+        else:
+            args += ["-qmp", "stdio"]
         env = {"PATH": os.defpath, "TMPDIR": scratch, "HOME": scratch, "LC_ALL": "C"}
         if window:
             # GTK otherwise tries to spawn a session bus, which is forbidden
@@ -468,21 +529,31 @@ def launch(executable, media, plan, planner, window=False, event=None, cdrom=Non
             env.setdefault("XAUTHORITY", str(Path.home() / ".Xauthority"))
         owner = os.getpid()
         pass_fds = (media.fd, child.fileno())
+        if stream:
+            pass_fds += (monitor_peer.fileno(),)
         if cdrom is not None:
             pass_fds += (cdrom.fd,)
         process = subprocess.Popen(
             [executable, *args], cwd=scratch, env=env, start_new_session=True,
             preexec_fn=lambda: _prepare_child(owner, limit), pass_fds=pass_fds,
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0,
+            stdin=subprocess.DEVNULL if stream else subprocess.PIPE,
+            stdout=subprocess.DEVNULL if stream else subprocess.PIPE, bufsize=0,
         )
         child.close()
+        if stream:
+            monitor_peer.close()
         witness = SerialWitness(parent, event)
         thread = threading.Thread(target=witness.watch, daemon=True)
         try:
             thread.start()
             session = Session(process, planner, witness, Path(scratch), media.persistent,
-                              source=cdrom if media.persistent else media)
+                              source=cdrom if media.persistent else media, control=control)
+            channels.callback(session.close_stream)
             session.monitor.handshake()
+            if stream:
+                display = session.monitor.execute("query-vnc")
+                if not isinstance(display, dict) or display.get("enabled") is not False:
+                    raise MonitorError("Could not verify that the display listener is disabled.")
             kvm = session.monitor.execute("query-kvm")
             if kvm.get("enabled") is not (plan["accelerator"] == "kvm"):
                 raise MonitorError("QEMU did not activate the selected accelerator")

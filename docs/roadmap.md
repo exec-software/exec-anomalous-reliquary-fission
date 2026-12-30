@@ -177,6 +177,11 @@
   press and release bytes for all 49 supported positions with and
   without Shift on both KVM and TCG.
 
+- [Local screen streaming](adr/0034-local-screen-stream.md) delivers
+  raw frames over a private socket pair to the hosted desk. Verified
+  changing guest pixels, Freeze, restart and isolation from the request
+  pipe with a BIOS test guest on a private X display.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
@@ -185,7 +190,7 @@
    before accepting requests from a connected assistant service.
 2. **Install into the direct Lambda guest.** Add verified Fission
    registration to the installed host, which currently accepts Monitor
-   and Signal. A general interactive console inside Fission still needs
-   a streaming display path and composed text input.
+   and Signal. The embedded console still needs composed text input and
+   a native streaming path on Anomalous.
 3. **Ship on Anomalous.** Replace the Linux development adapter with a native
    provider, sign a Reliquary and verify normal installation and execution.
