@@ -82,10 +82,14 @@ class ComposeSessionTests(unittest.TestCase):
                 with self.assertRaises(Refused):
                     guest.type_composed(ord("é"), guard=lambda _: False)
                 sample = "éñüêàÉÑÜ'\"^"
-                for character in sample:
+                expected = b"'e~n\"u^e`a'E~N\"U' \" ^ "
+                self.assertEqual(len(expected), 2 * len(sample))
+                for index, character in enumerate(sample, 1):
                     guard = Mock(return_value=True)
                     guest.type_composed(ord(character), guard=guard)
                     guard.assert_called_once_with("running")
-                final = wait_for_keys(b"'e~n\"u^e`a'E~N\"U' \" ^ ")
+                    # QMP acknowledges a request before the BIOS necessarily
+                    # reads it. Check each pair in the guest without resending.
+                    final = wait_for_keys(expected[:2 * index])
                 self.assertEqual(glyphs(final, 9).tobytes(), target.tobytes())
                 guest.act("shutdown")

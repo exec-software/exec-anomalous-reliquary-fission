@@ -650,6 +650,10 @@ Compose table. It needs no display. The [BIOS test](tests/test_compose_session.p
 compares 22 raw keystrokes and 11 rendered glyphs with a reference row
 in a [small test guest](tests/compose_guest.s). It uses TCG by default.
 Set `FISSION_TEST_KVM=1` to repeat it with an accessible KVM device.
+When the test sent all eleven characters in a burst, a KVM run lost
+the twentieth key but displayed the final two. A monitor reply alone
+does not show what the BIOS read. Check each cumulative pair in the
+guest before sending the next character. Never retry a missing stroke.
 
 The [trackpad test](tests/pointer_smoke.py) uses the same Pillow setup.
 The [PS/2 guest](tests/pointer_guest.s) draws coordinates and button
