@@ -188,6 +188,9 @@
   matched the system XKB layout. A BIOS fixture received the 22 expected
   strokes and rendered the same 11 characters under TCG and KVM.
 
+- [UEFI boot](adr/0036-uefi-boot.md) is in development for the hosted
+  desktop and CLI. Preserve the existing BIOS default on dual media.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
