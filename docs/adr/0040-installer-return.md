@@ -1,6 +1,6 @@
 # 0040 · Review the saved disk after an installer exits
 
-Proposed for the hosted Linux desktop on 2026-12-29. Extends
+Accepted for the hosted Linux desktop on 2026-12-29. Extends
 [0039](0039-qcow2-installation.md).
 
 ## Problem
@@ -40,4 +40,5 @@ Exercise new and existing saved machines, cancellation, changed disks
 and firmware, explicit shutdown and failed sessions. Install from an
 ISO on a private display, observe a powered-off machine in setup, and
 check a new disk-only session after Start. Verify the same workflow
-with a full Linux install and a writable UEFI store.
+with a full Linux install and a writable UEFI store. See the
+[reproduction steps](../../seed.md#verify-the-first-boot-after-installation).

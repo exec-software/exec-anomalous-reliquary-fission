@@ -215,6 +215,13 @@
   disc. A UEFI recovery disc started before an existing disk and the
   next disk boot found its saved variable. Both TCG and KVM passed.
 
+- [Return from an installer](adr/0040-installer-return.md) brings the
+  operator back to the locked disk in setup after a clean guest exit.
+  An Alpine Linux 3.25.1 Extended installation on KVM returned with the
+  ISO detached and its saved UEFI settings intact. After a separate
+  Start the guest mounted its root and EFI filesystems from VirtIO.
+  The BIOS desktop test verifies a fresh guest and a disk readback.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted

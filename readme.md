@@ -150,6 +150,19 @@ choose **Eject ISO** or press **I** again. The disc is read-only and
 detaches when the session ends. **An installer can overwrite the saved
 disk.** Take a snapshot first and select the firmware your guest uses.
 
+When the installer reboots or shuts down on its own, the ordinary
+desktop returns to setup. Look for **ISO detached** and the name of the
+saved machine. Check the firmware and resources, then press **S** to
+boot from disk. Press **I** if the next installation stage needs the
+disc again. **Esc** leaves the machine off. The guest may have exited
+before installation finished, so check the installer's own result.
+
+The disk stays locked until you leave setup. This return to setup is
+available from **Open** and the machine library. A power command from
+Fission, an outstanding approval, or an error ends the session instead.
+Catalogue launches, assistant sessions, recordings and direct
+`desk` or `run` commands remain single-session.
+
 ```sh
 # Create a writable clone, then review and start it.
 ./fission create /path/to/offline.img Lab.fission
