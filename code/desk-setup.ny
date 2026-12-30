@@ -37,7 +37,12 @@ struct settings
   firmware: text
   switchable: bool
   variables: bool
+  qcow2: bool
 end struct
+
+fn can_attach(p: settings) -> bool
+  return p.storage == "saved" and (p.profile == "anomalous" or p.profile == "lambda")
+end fn
 
 fn toggle(c: canvas, x: i32, y: i32, name: text, value: text, action: text, on: bool)
   label(c, x, y + 20, name, text_label, role_ink)
@@ -129,6 +134,10 @@ fn draw_setup(output: i64, p: settings, edge: i32, hover: text) -> text
     sized_button(c, 313, 131, 144, "snapshot", "Snapshot", "B", false)
   else
     label(c, 43, 154, "BOOT IMAGE", text_ambient, role_ink)
+    if creating and p.profile == "iso" then
+      sized_button(c, 247, 131, 210, "format", if p.qcow2 then "Disk format   /   QCOW2"
+                   else "Disk format   /   Raw" end if, "Q", false)
+    end if
   end if
   machine(c, true)
   let mut medium = "Raw disk"
@@ -154,18 +163,20 @@ fn draw_setup(output: i64, p: settings, edge: i32, hover: text) -> text
   label(c, 43, 552, p.file, text_label, role_display)
   stroke(c, 43, 600, edge - 43, 600, role_line)
   if saved then
-    label(c, 43, 641, "Writes go directly to this machine's disk.", text_label, role_ink)
+    label(c, 43, 641, if p.profile == "lambda" and p.cdrom != "-" then "Disk writes persist. Requires a VirtIO driver."
+          else "Writes go directly to this machine's disk." end if, text_label, role_ink)
     if p.cdrom != "-" then
       label(c, 43, 695, "CD   /   " + p.cdrom, text_label, role_accent)
     else
       label(c, 43, 695, "Boot from the saved disk.", text_label, role_ink)
     end if
-    if p.profile == "anomalous" then
+    if can_attach(p) then
       button(c, 265, 779, "cdrom", if p.cdrom == "-" then "Attach ISO" else "Eject ISO" end if, "I", false)
     end if
   else
     if creating and p.profile == "iso" then
-      label(c, 43, 627, "Install from this CD onto a new saved disk.", text_label, role_accent)
+      label(c, 43, 627, if p.qcow2 then "The guest needs a VirtIO disk driver."
+            else "Install from this CD onto a new saved disk." end if, text_label, role_accent)
       step(c, 43, 679, "New disk", Convert.i64_to_text(p.capacity) + " GiB",
            if p.capacity > 1 then "smaller" else "" end if, if p.capacity < 32 then "larger" else "" end if)
     else if creating then
@@ -230,6 +241,8 @@ fn target_at(p: settings, edge: i32, x: i32, y: i32) -> text
     else if p.storage == "snapshot" then
       if x >= 43 and x <= 235 then return "usage" end if
       if x >= 265 and x <= 457 then return "archive" end if
+    else if p.storage == "create" and p.profile == "iso" and x >= 247 and x <= 457 then
+      return "format"
     end if
   end if
   let pos = x - edge - 43
@@ -246,7 +259,7 @@ fn target_at(p: settings, edge: i32, x: i32, y: i32) -> text
     if x >= 265 and x <= 457 then
       if recovery then return "check" end if
       if p.storage != "saved" then return "storage" end if
-      if p.profile == "anomalous" then return "cdrom" end if
+      if can_attach(p) then return "cdrom" end if
     end if
     if pos >= 0 and pos <= 192 then
       return if recovery then "restore" else "start" end if
@@ -293,6 +306,7 @@ fn key_action(key: i64, storage: text) -> text
     if key == 114 then return "reset" end if
   end if
   if key == 100 and storage == "create" then return "remember" end if
+  if key == 113 and storage == "create" then return "format" end if
   if key == 115 then return "start" end if
   if key == 102 then return "firmware" end if
   if key == 109 then return "more" end if
@@ -326,9 +340,10 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
   let parts = split(read.unwrap(), "|")
   let count = vec_length(parts)
   if count < 17 then return "Invalid machine settings." end if
-  # An optional suffix describes the stored copy independently of the boot mode.
+  # A saved store and an ISO's new disk choice are mutually exclusive.
   let variables = count >= 18 and count <= 20 and vec_get(parts, count - 1).unwrap() == "uefi-vars"
-  let fields = if variables then count - 1 else count end if
+  let qcow2 = count == 20 and vec_get(parts, 19).unwrap() == "qcow2"
+  let fields = if variables or qcow2 then count - 1 else count end if
   let reviewing = fields == 24
   let archive = fields == 18
   let boot = fields == 19
@@ -352,7 +367,7 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
     digest_top: vec_get(parts, 14).unwrap(), digest_bottom: vec_get(parts, 15).unwrap(),
     remember: vec_get(parts, 16).unwrap() == "1",
     packed_size: if archive then vec_get(parts, 17).unwrap() else "" end if,
-    firmware: firmware, switchable: modes == "both", variables: variables
+    firmware: firmware, switchable: modes == "both", variables: variables, qcow2: qcow2
   }
   if boot and p.storage != "saved" and p.storage != "temporary" and p.storage != "create" then
     return "Invalid boot settings."
@@ -361,6 +376,7 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
   if variables and not archive and p.storage != "snapshot" and not (boot and p.storage == "saved") then
     return "Invalid UEFI settings."
   end if
+  if qcow2 and (p.storage != "create" or p.profile != "iso") then return "Invalid disk format." end if
   if reviewing and ((p.storage != "saved" and p.storage != "snapshot") or not valid_folder(folder)) then
     return "Invalid folder usage."
   end if
@@ -431,13 +447,15 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
     end if
     if action == "start" or action == "choose" or action == "snapshot" or action == "restore" or action == "check" or
        action == "save" or action == "reset" or action == "usage" or action == "archive" or
-       (action == "cdrom" and p.storage == "saved" and p.profile == "anomalous") then
+       (action == "cdrom" and can_attach(p)) then
       let engine = if p.kvm then "kvm" else "tcg" end if
       let dark = if p.dark then "1" else "0" end if
       let keep = if p.storage == "create" and p.remember then " remember" else "" end if
       let mode = if boot then " " + p.firmware else "" end if
+      let disk = if p.qcow2 then " qcow2" else "" end if
       writeln(action + " " + Convert.i64_to_text(p.memory) + " " + Convert.i64_to_text(p.cores) +
-              " " + engine + " " + p.console + " " + dark + " " + p.storage + " " + Convert.i64_to_text(p.capacity) + keep + mode)
+              " " + engine + " " + p.console + " " + dark + " " + p.storage + " " +
+              Convert.i64_to_text(p.capacity) + keep + mode + disk)
       return ""
     else if action == "cancel" then
       writeln(action)
@@ -458,9 +476,11 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
     if action == "remember" and p.storage == "create" then p.remember = not p.remember end if
     if action == "storage" and p.storage != "saved" then
       p.remember = false
+      p.qcow2 = false
       p.storage = if p.storage == "create" then "temporary" else "create" end if
     end if
     if p.storage == "create" and p.profile == "iso" then
+      if action == "format" then p.qcow2 = not p.qcow2 end if
       if action == "smaller" and p.capacity > 1 then p.capacity = p.capacity / 2 end if
       if action == "larger" and p.capacity < 32 then p.capacity = p.capacity * 2 end if
     end if

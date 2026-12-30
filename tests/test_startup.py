@@ -108,6 +108,49 @@ class SettingsTests(unittest.TestCase):
                 review_machine([], None, "image.iso", Namespace(size=512, boot_modes=modes), plan, False, False)
             display.assert_not_called()
 
+    def test_qcow2_requires_a_new_iso_disk_and_an_explicit_firmware(self):
+        valid = b"start 512 2 tcg 2 1 create 16 remember bios qcow2\n"
+        for action in (b"start", b"choose"):
+            reply = valid.replace(b"start", action)
+            choice = parse_setup(reply, boot_modes=("bios",), iso_source=True)
+            self.assertEqual(choice, Choice(action.decode(), "512", "2", "tcg", 2, True,
+                                            "create", "16", True, "bios", "qcow2"))
+        with self.assertRaises(Refused):
+            parse_setup(valid, boot_modes=("bios",))
+        for bad in (b"unknown", b"raw", b"qcow2 qcow2", b"qcow2 remember", b"-f qcow2", b"file.img"):
+            with self.subTest(suffix=bad), self.assertRaises(Refused):
+                parse_setup(valid.replace(b"qcow2", bad), boot_modes=("bios",), iso_source=True)
+        for storage in (b"temporary", b"saved", b"snapshot", b"archive"):
+            with self.subTest(storage=storage), self.assertRaises(Refused):
+                parse_setup(valid.replace(b"create", storage).replace(b" remember", b""),
+                            boot_modes=("bios",), iso_source=True)
+        with self.assertRaises(Refused):
+            parse_setup(valid.replace(b" bios", b""), iso_source=True)
+        with self.assertRaises(Refused):
+            parse_setup(valid.replace(b"start", b"cdrom"), boot_modes=("bios",), iso_source=True)
+
+    def test_disk_copies_and_saved_machines_cannot_request_conversion(self):
+        for kind, profile in (("raw", "anomalous"), ("qcow2", "lambda")):
+            plan = dict(profile=profile, memory_mib=256, cpus=1, accelerator="tcg")
+            for saved in (False, True):
+                disk = Namespace(size=512, kind=kind, persistent=saved, boot_modes=("bios", "uefi"))
+                with self.subTest(kind=kind, saved=saved), self.assertRaises(Refused), \
+                        patch("startup._display", return_value=b"start 256 1 tcg 0 0 create 8 uefi qcow2\n"):
+                    review_machine([], None, "Guest", disk, plan, False, False)
+
+    def test_qcow2_machine_can_attach_and_eject_an_installer(self):
+        disk = Namespace(size=512, kind="qcow2", persistent=True, boot_modes=("bios", "uefi"))
+        plan = dict(profile="lambda", memory_mib=512, cpus=1, accelerator="tcg")
+        with patch("startup._display", side_effect=[b"cdrom 512 1 tcg 1 0 saved 8 bios\n",
+                                                   b"cdrom 512 1 tcg 1 0 saved 8 uefi\n"]) as display:
+            attach = review_machine([], None, "Guest", disk, plan, False, False)
+            eject = review_machine([], None, "Guest", disk, plan, False, False, attach,
+                                   cdrom="Disc.iso", boot_modes=("uefi",))
+        self.assertEqual([choice.action for choice in (attach, eject)], ["cdrom", "cdrom"])
+        self.assertTrue(all(choice.disk_format is None for choice in (attach, eject)))
+        self.assertEqual(display.call_args.args[2][12], "Disc.iso")
+        self.assertEqual(display.call_args.args[2][17:], ("uefi", "uefi"))
+
     def test_stream_is_an_exclusive_display_choice_and_survives_a_dialog(self):
         previous = parse_setup(b"choose 256 1 tcg 2 1 saved 8\n")
         self.assertEqual(previous.console, 2)
@@ -200,7 +243,7 @@ class SettingsTests(unittest.TestCase):
             for media, mode, action in (
                 (snapshot, "snapshot", "start"), (snapshot, "saved", "start"),
                 (snapshot, "snapshot", "cdrom"), (snapshot, "snapshot", "snapshot"),
-                (saved, "saved", "restore"), (saved, "saved", "check"), (saved, "saved", "cdrom"),
+                (saved, "saved", "restore"), (saved, "saved", "check"),
                 (plain, "create", "snapshot"), (plain, "temporary", "check"),
                 (plain, "temporary", "archive"), (plain, "create", "archive"),
                 (saved, "archive", "restore"), (snapshot, "archive", "check"),
@@ -463,6 +506,23 @@ class SelectionTests(unittest.TestCase):
         first, second = review.call_args_list
         self.assertIs(first.args[3], second.args[3])
         self.assertEqual(second.args[-1], create)
+        self.run_desk.assert_not_called()
+        self.assertEqual(list(self.base.iterdir()), [self.disk])
+
+    def test_cancel_iso_destination_keeps_qcow2_until_the_operator_switches_back(self):
+        self.disk.write_bytes(hybrid_disc())
+        self.planner.return_value["profile"] = "iso"
+        replies = [b"start 512 2 tcg 2 1 create 16 remember bios qcow2\n",
+                   b"start 512 2 tcg 2 1 create 16 remember bios\n", b"cancel\n"]
+        with patch("chooser.choose_machine", return_value=None) as choose, \
+                patch("startup._display", side_effect=replies) as display:
+            self.launch()
+        self.assertEqual(choose.call_count, 2)
+        initial, qcow, raw = (call.args[2] for call in display.call_args_list)
+        self.assertEqual(initial[10], "temporary")
+        self.assertEqual(qcow[10:12], ("create", "16"))
+        self.assertEqual(qcow[16:], (1, "bios", "bios", "qcow2"))
+        self.assertEqual(raw, qcow[:-1])
         self.run_desk.assert_not_called()
         self.assertEqual(list(self.base.iterdir()), [self.disk])
 
