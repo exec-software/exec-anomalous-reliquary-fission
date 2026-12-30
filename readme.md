@@ -409,7 +409,8 @@ is required. The archive includes no guest images or model weights.
 UEFI requires the host's `OVMF_CODE_4M.fd` and `OVMF_VARS_4M.fd`
 in `/usr/share/OVMF`. On Ubuntu these files ship in the `ovmf` package.
 Check the `ovmf` field in `./fission --json status`. BIOS boots work
-without those files.
+without those files. If the firmware check fails, setup keeps your edits
+so you can choose another image or switch to BIOS on compatible media.
 
 For a source checkout, add a
 [NIL Framework](https://github.com/exec-software/exec-nilf)

@@ -296,6 +296,19 @@ class SelectionTests(unittest.TestCase):
         self.assertIn(firmware[0][3], ("available", "unavailable"))
         self.assertEqual(self.run_desk.call_args.args[5]["firmware"], "uefi")
 
+    def test_firmware_refusal_returns_to_setup_before_creating_a_disk(self):
+        request = Choice("start", "512", "2", "tcg", 2, True, "create", firmware="uefi")
+        self.planner.side_effect = [self.planner.return_value, Refused("UEFI needs OVMF")]
+        with patch("startup.review_machine", side_effect=[request, None]) as review, \
+                patch("chooser.show_error") as error, patch("chooser.choose_machine") as save:
+            self.launch()
+        error.assert_called_once_with("UEFI needs OVMF", title="Cannot start with this firmware")
+        self.assertEqual(review.call_count, 2)
+        self.assertIs(review.call_args.args[3], review.call_args_list[0].args[3])
+        self.assertEqual(review.call_args.args[7], request)
+        save.assert_not_called()
+        self.run_desk.assert_not_called()
+
     def test_file_replacement_cannot_retarget_the_reviewed_guest(self):
         inode = self.disk.stat().st_ino
 
