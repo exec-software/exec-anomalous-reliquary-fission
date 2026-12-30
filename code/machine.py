@@ -4,7 +4,7 @@
 """Private Linux machines, their writable disks and per-machine firmware variables."""
 
 from contextlib import contextmanager, ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import errno
 import fcntl
 import hashlib
@@ -209,8 +209,42 @@ def _lock(fd, *, snapshot=False):
         raise ValueError(f"This {label} is already in use.") from None
 
 
-@contextmanager
-def _open_bundle(path, *, snapshot):
+def _check_machine_files(machine):
+    directory = machine.directory
+    if descriptor(directory, snapshot=False) != Descriptor(machine.kind, machine.size):
+        raise ValueError("The saved machine descriptor changed during installation.")
+    disk = _check_drive(machine)
+    if not os.path.samestat(disk, os.stat(_DISKS[machine.kind], dir_fd=directory, follow_symlinks=False)):
+        raise ValueError("The saved disk was replaced during installation.")
+
+
+def after_install(machine: Machine, store: SavedVariables | None) -> Machine:
+    """Refresh a stopped guest for disk review while its launch descriptors are still held."""
+    if not isinstance(machine, Machine) or not machine.persistent:
+        raise ValueError("Choose a saved machine to review.")
+    directory = machine.directory
+    _private(directory, directory=True)
+    _lock(directory)
+    _lock(machine.fd)
+    os.fsync(machine.fd)
+    _check_machine_files(machine)
+    if store is None:
+        check_variables(machine, machine.variables_size)
+        return machine
+    if (store.directory != directory or store.name != _VARS or not store.keep
+            or (machine.variables is not None and store.identity != machine.variables)):
+        raise ValueError("The UEFI settings do not belong to this installation.")
+    _lock(store.fd)
+    os.fsync(store.fd)
+    # Firmware writes change timestamps. The published device, inode and
+    # length must still match the flash file handed to this guest.
+    current = _identity(_private(store.fd))
+    if current[:3] != store.identity[:3] or _variables_at(directory) != current:
+        raise ValueError("UEFI settings changed. Reopen the saved machine.")
+    return replace(machine, variables=current)
+
+
+def _bundle_path(path, *, snapshot):
     path = Path(path)
     name = _SNAPSHOT if snapshot else _MARKER
     suffix = ".fission-snapshot" if snapshot else ".fission"
@@ -218,7 +252,20 @@ def _open_bundle(path, *, snapshot):
         path = path.parent
     if path.suffix != suffix:
         raise ValueError(f"Select a {suffix} directory or its {name} file.")
-    with _directory(path) as directory:
+    return path
+
+
+def check_machine_path(machine: Machine, path) -> None:
+    """The name displayed in setup must still refer to the held installer target."""
+    with _directory(_bundle_path(path, snapshot=False)) as directory:
+        if not os.path.samestat(_private(machine.directory, directory=True), os.fstat(directory)):
+            raise ValueError("The saved machine was moved or replaced. Reopen it before starting.")
+        _check_machine_files(machine)
+
+
+@contextmanager
+def _open_bundle(path, *, snapshot):
+    with _directory(_bundle_path(path, snapshot=snapshot)) as directory:
         _private(directory, directory=True)
         _lock(directory, snapshot=snapshot)
         details = descriptor(directory, snapshot=snapshot)
