@@ -202,7 +202,11 @@
   entries with each machine and select UEFI again on reopening. An
   EFI guest wrote a marker, booted a separate installer and read the
   marker after ejection. Temporary guests and disk-only restores start
-  fresh. Secure Boot and portable firmware backups remain future work.
+  fresh. Secure Boot remains future work.
+
+- [UEFI recovery](adr/0038-uefi-recovery.md) is in progress. Preserve
+  private boot entries alongside the disk in snapshots and portable
+  archives while keeping existing disk-only backups readable.
 
 ## Remaining release work
 
