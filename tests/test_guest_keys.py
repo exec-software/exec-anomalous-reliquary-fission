@@ -97,6 +97,37 @@ class GuestKeyTests(unittest.TestCase):
                     for down in (True, False)
                 ]})
 
+    def test_composed_characters_balance_each_stroke_in_one_guarded_packet(self):
+        for char, strokes in (
+                ("a", ("a",)), ("?", ("+slash",)), ("|", ("+backslash",)),
+                ("'", ("apostrophe", "spc")), ('"', ("+apostrophe", "spc")),
+                ("^", ("+6", "spc")), ("~", ("+grave_accent", "spc")), ("`", ("grave_accent", "spc")),
+                ("É", ("apostrophe", "+e")), ("Ñ", ("+grave_accent", "+n")),
+                ("ü", ("+apostrophe", "u")), ("î", ("+6", "i")), ("à", ("grave_accent", "a"))):
+            with self.subTest(char=char):
+                self.send.reset_mock()
+                self.guard.reset_mock()
+                self.guest.planner.reset_mock()
+                self.guest.type_composed(ord(char), guard=self.guard)
+                self.guest.planner.assert_called_once_with("transition", "running", "guest-type")
+                self.guard.assert_called_once_with("running")
+                events = []
+                for stroke in strokes:
+                    keys = ["shift", stroke[1:]] if stroke.startswith("+") else [stroke]
+                    for down, codes in ((True, keys), (False, reversed(keys))):
+                        events.extend({"type": "key", "data": {"key": {"type": "qcode", "data": code},
+                                                              "down": down}} for code in codes)
+                self.send.assert_called_once_with("input-send-event", {"events": events})
+
+    def test_composed_input_refuses_buffers_controls_and_unsupported_scalars_before_planning(self):
+        for value in (True, 233.0, "é", "233", [233], b"abc", 0, 8, 9, 13, 27, 31, 127, 0x301,
+                      ord("Ω"), 0xd800, 0x110000, -1, 1073741903):
+            with self.subTest(value=value), self.assertRaises(Refused):
+                self.guest.type_composed(value, guard=self.guard)
+        self.guest.planner.assert_not_called()
+        self.guard.assert_not_called()
+        self.send.assert_not_called()
+
     def test_physical_positions_follow_keyboard_rows_including_both_iso_keys(self):
         rows = (
             (range(4, 30), "abcdefghijklmnopqrstuvwxyz"),
