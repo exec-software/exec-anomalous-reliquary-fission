@@ -368,6 +368,29 @@ class SelectionTests(unittest.TestCase):
         self.choose_image.assert_called_once()
         self.run_desk.assert_not_called()
 
+    def test_ejecting_a_bios_only_installer_restores_the_saved_uefi_choice(self):
+        machine = self.base / "Lab.fission"
+        iso = self.base / "bios.iso"
+        iso.write_bytes(hybrid_disc())
+        with open_media(self.disk) as image, create_machine(machine, image, image.size):
+            pass
+        variables = machine / "uefi-vars.fd"
+        variables.write_bytes(bytes(4096))
+        variables.chmod(0o600)
+        self.args.image = machine
+        choices = []
+
+        def display(command, scratch, fields):
+            choices.append(fields[17:])
+            if len(choices) == 3:
+                return b"cancel\n"
+            return f"cdrom 256 1 tcg 1 0 saved 8 {fields[17]}\n".encode()
+
+        with patch("startup._display", side_effect=display), patch("chooser.choose_installer", return_value=iso):
+            self.launch()
+        self.assertEqual(choices, [("uefi", "both"), ("bios", "bios"), ("uefi", "both")])
+        self.run_desk.assert_not_called()
+
     def test_changed_installer_is_ejected_without_falling_through_to_disk_boot(self):
         machine = self.base / "Lab.fission"
         iso = self.base / "install.iso"

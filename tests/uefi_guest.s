@@ -1,8 +1,8 @@
 # Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
 # SPDX-License-Identifier: MIT
 
-# Two independent entries for a disposable disc. Only the EFI application
-# can report boot.ready. Neither guest writes to a disk or firmware store.
+# The default BIOS and UEFI guests only report which entry booted.
+# The optional VARIABLES build also checks one private OVMF variable.
 .text
 .global _start
 _start:
@@ -40,6 +40,59 @@ _start:
     push %rbx
     sub $32, %rsp
     mov 64(%rdx), %rbx
+.ifdef VARIABLES
+    # RuntimeServices at EFI_SYSTEM_TABLE + 88. The x64 ABI puts argument
+    # five above the home area. Use the remaining stack for the readback.
+    sub $32, %rsp
+    mov 88(%rdx), %r12
+    xor %r13d, %r13d               # No write this boot yet.
+read_marker:
+    lea name(%rip), %rcx
+    lea vendor(%rip), %rdx
+    lea 40(%rsp), %r8              # Attributes
+    movq $8, 48(%rsp)
+    lea 48(%rsp), %r9              # DataSize
+    lea 56(%rsp), %rax
+    mov %rax, 32(%rsp)             # Data
+    call *72(%r12)                 # GetVariable
+    test %rax, %rax
+    jz validate
+    movabs $0x800000000000000e, %rcx
+    cmp %rcx, %rax                 # Only EFI_NOT_FOUND permits a new marker.
+    jne failed
+    test %r13d, %r13d
+    jnz failed
+    lea name(%rip), %rcx
+    lea vendor(%rip), %rdx
+    mov $3, %r8d                   # Nonvolatile, boot services only.
+    mov $8, %r9d
+    lea marker(%rip), %rax
+    mov %rax, 32(%rsp)
+    call *88(%r12)                 # SetVariable
+    test %rax, %rax
+    jnz failed
+    inc %r13d
+    jmp read_marker
+validate:
+    cmpl $3, 40(%rsp)
+    jne failed
+    cmpq $8, 48(%rsp)
+    jne failed
+    mov marker(%rip), %rax
+    cmp %rax, 56(%rsp)
+    jne failed
+    lea found_event(%rip), %rsi
+    lea found_detail(%rip), %r14
+    test %r13d, %r13d
+    jz display
+    lea created_event(%rip), %rsi
+    lea created_detail(%rip), %r14
+    jmp display
+failed:
+    lea failed_event(%rip), %rsi
+    lea failed_detail(%rip), %r14
+display:
+.endif
     mov %rbx, %rcx
     mov $11, %edx
     call *40(%rbx)                # SetAttribute, bright cyan
@@ -52,12 +105,18 @@ _start:
     mov $15, %edx
     call *40(%rbx)
     mov %rbx, %rcx
+.ifdef VARIABLES
+    mov %r14, %rdx
+.else
     lea detail(%rip), %rdx
+.endif
     call *8(%rbx)
     mov %rbx, %rcx
     xor %edx, %edx
     call *64(%rbx)                # EnableCursor(false)
+.ifndef VARIABLES
     lea message(%rip), %rsi
+.endif
 .endif
     cli
     cld
@@ -82,10 +141,36 @@ end_detail:
     .org 510
     .word 0xaa55
 .else
+.ifdef VARIABLES
+    .balign 8
+vendor:
+    .long 0xc6ad313e
+    .short 0x54e4, 0x4498
+    .byte 0xa6, 0xcb, 0x29, 0xb8, 0x84, 0x3d, 0xce, 0x80
+marker:
+    .ascii "Fission!"
+name:
+    .string16 "FissionBootTest"
+heading:
+    .string16 "\r\n\r\n    F I S S I O N     /     UEFI SETTINGS\r\n"
+created_detail:
+    .string16 "\r\n    First boot\r\n\r\n    Saved and verified a firmware variable.\r\n    End this guest and boot the same machine again.\r\n"
+found_detail:
+    .string16 "\r\n    Welcome back\r\n\r\n    Found the firmware variable from an earlier boot.\r\n    The saved settings survived shutdown.\r\n"
+failed_detail:
+    .string16 "\r\n    Firmware variable check failed.\r\n"
+created_event:
+    .asciz "\n{\"schema\":1,\"event\":\"vars.created\"}\n"
+found_event:
+    .asciz "\n{\"schema\":1,\"event\":\"vars.found\"}\n"
+failed_event:
+    .asciz "\n{\"schema\":1,\"event\":\"vars.failed\"}\n"
+.else
     .asciz "\n{\"schema\":1,\"event\":\"boot.ready\"}\n"
     .balign 2
 heading:
     .string16 "\r\n\r\n    F I S S I O N     /     UEFI\r\n"
 detail:
     .string16 "\r\n    Guest ready\r\n\r\n    The firmware loaded EFI\\BOOT\\BOOTX64.EFI.\r\n    Use Fission to end this test.\r\n"
+.endif
 .endif

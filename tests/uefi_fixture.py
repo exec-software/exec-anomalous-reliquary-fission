@@ -9,12 +9,14 @@ import subprocess
 import tempfile
 
 
-def _application(bios=False):
+def _application(bios=False, *, variables=False):
     source = Path(__file__).with_name("uefi_guest.s")
     with tempfile.TemporaryDirectory() as directory:
         obj = Path(directory) / "guest.o"
         binary = Path(directory) / "guest.bin"
         machine = ["--32", "--defsym", "BIOS=1"] if bios else ["--64"]
+        if variables:
+            machine.extend(["--defsym", "VARIABLES=1"])
         linker = (["-m", "elf_i386", "-Ttext", "0x7c00", "--oformat", "binary"] if bios else
                   ["-m", "i386pep", "--subsystem", "10", "--no-insert-timestamp", "--image-base", "0"])
         subprocess.run(["as", *machine, source, "-o", obj], check=True)
@@ -22,9 +24,9 @@ def _application(bios=False):
         return binary.read_bytes()
 
 
-def _esp(hidden=0):
+def _esp(hidden=0, *, variables=False):
     # A 1.44 MiB FAT12 volume with two FATs, 224 root entries and one sector per cluster.
-    app = _application()
+    app = _application(variables=variables)
     image = bytearray(2880 * 512)
     struct.pack_into("<3s8sHBHBHHBHHHII", image, 0, b"\xeb\x3c\x90", b"FISSION ", 512, 1, 1,
                      2, 224, 2880, 0xf0, 9, 18, 2, hidden, 0)
@@ -56,9 +58,9 @@ def _esp(hidden=0):
     return image
 
 
-def build_disk(path):
+def build_disk(path, *, variables=False):
     """Create a raw MBR disk with a removable-media fallback EFI loader."""
-    esp = _esp(hidden=2048)
+    esp = _esp(hidden=2048, variables=variables)
     disk = bytearray(2048 * 512)
     struct.pack_into("<B3sB3sII", disk, 446, 0, b"\xfe\xff\xff", 0xef, b"\xfe\xff\xff", 2048, len(esp) // 512)
     disk[510:512] = b"\x55\xaa"
@@ -68,9 +70,9 @@ def build_disk(path):
     return Path(path)
 
 
-def build_iso(path, *, dual=False):
+def build_iso(path, *, dual=False, variables=False):
     """Create an EFI default entry or a BIOS default with a final EFI section."""
-    esp = _esp()
+    esp = _esp(variables=variables)
     disc = bytearray(24 * 2048)
     for number, kind in ((16, 1), (17, 0), (18, 255)):
         struct.pack_into("<B5sB", disc, number * 2048, kind, b"CD001", 1)
