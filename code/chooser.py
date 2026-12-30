@@ -45,10 +45,26 @@ def choose_image() -> str | None:
     return _path(output)
 
 
-def choose_machine() -> str | None:
+def choose_library() -> str | None:
+    output = _dialog("--file-selection", "--directory", "--title=Fission — Open machine library")
+    return _path(output, directory=True)
+
+
+def confirm_library_item(label: str, name: str) -> bool:
+    """Confirm a visually ambiguous label using the exact, escaped basename."""
+    return _dialog("--question", "--title=Fission — Check library name", "--default-cancel", "--no-markup",
+                   "--ok-label=Review", "--cancel-label=Back",
+                   "--text=Several items look alike in the library. Review this one?\n\n" +
+                   label + "\n\nFull filename\n" + ascii(name)) == b""
+
+
+def choose_machine(directory=None) -> str | None:
     """Choose a name for a new directory. Existing machines are never replaced."""
+    default = Path("New machine.fission")
+    if directory is not None:
+        default = Path(directory).absolute() / default
     output = _dialog("--file-selection", "--save", "--title=Fission — Save a new machine",
-                     "--filename=New machine.fission")
+                     "--filename=" + str(default))
     path = _path(output)
     if path is None or path.endswith(".fission"):
         return path
@@ -120,13 +136,15 @@ def choose_installer() -> str | None:
                          "--file-filter=BIOS installer | *.iso *.ISO", "--file-filter=All Files | *"))
 
 
-def _path(output: bytes | None) -> str | None:
+def _path(output: bytes | None, *, directory=False) -> str | None:
     if output is None:
         return None
     # Discard only Zenity's record terminator. Spaces are part of the filename.
     path = output.removesuffix(b"\n")
-    if (not path.startswith(b"/") or path.startswith(b"//") or path.endswith(b"/")
+    if (not path.startswith(b"/") or path.startswith(b"//") or (not directory and path.endswith(b"/"))
             or any(c in path for c in b"\r\n\0")):
+        if directory:
+            raise RuntimeError("Zenity did not return a single local folder.")
         raise RuntimeError("Zenity did not return a single local image path.")
     return os.fsdecode(path)
 

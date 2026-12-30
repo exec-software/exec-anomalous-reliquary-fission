@@ -5,7 +5,13 @@
 set -eu
 root=$(cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd -P)
 if (( $# > 1 )); then
-    echo "Usage: Fission [IMAGE]" >&2
+    echo "Usage: Fission [IMAGE_OR_FOLDER]" >&2
     exit 2
+fi
+if (( $# == 1 )) && [[ -d $1 ]]; then
+    folder=${1%/}
+    if [[ $folder != *.fission && $folder != *.fission-snapshot ]]; then
+        exec "$root/bin/fission" library --window -- "$1"
+    fi
 fi
 exec "$root/bin/fission" open -- "$@"

@@ -12,3 +12,8 @@ Terminal=false
 Categories=System;Emulator;
 Keywords=Anomalous;virtual machine;virtualization;VM;QEMU;KVM;ISO;disk image;
 MimeType=application/vnd.efi.iso;application/vnd.efi.img;application/x-qemu-disk;
+Actions=Library;
+
+[Desktop Action Library]
+Name=Open Machine Library
+Exec=fission library --window
