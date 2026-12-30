@@ -453,6 +453,7 @@ FISSION_TEST_TYPING=1 tests/desk-smoke.sh
 FISSION_TEST_PHYSICAL_KEYS=1 tests/desk-smoke.sh
 FISSION_TEST_ALTGR=1 tests/desk-smoke.sh
 FISSION_TEST_COMPOSE=1 tests/desk-smoke.sh
+FISSION_TEST_COMPOSE=stream tests/desk-smoke.sh
 python3 -I -B tests/compose_xkb.py
 FISSION_TEST_KVM=1 python3 -I -B -m unittest discover -s tests -p test_compose_session.py
 FISSION_TEST_POINTER=1 tests/desk-smoke.sh

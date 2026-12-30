@@ -98,7 +98,8 @@ if [[ ${FISSION_TEST_TYPING:-0} == 1 ]]; then
     cmp "$work/typing-original.img" "$work/typing.img"
 fi
 
-if [[ ${FISSION_TEST_PHYSICAL_KEYS:-0} == 1 || ${FISSION_TEST_ALTGR:-0} == 1 ]]; then
+if [[ ${FISSION_TEST_PHYSICAL_KEYS:-0} == 1 || ${FISSION_TEST_ALTGR:-0} == 1 ||
+      ${FISSION_TEST_COMPOSE:-0} == 1 || ${FISSION_TEST_COMPOSE:-0} == stream ]]; then
     for tool in setxkbmap xkbcomp; do
         command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }
     done
@@ -116,6 +117,15 @@ if [[ ${FISSION_TEST_ALTGR:-0} == 1 ]]; then
     cp -- "$work/altgr.img" "$work/altgr-original.img"
     python3 -I -B "$root/tests/altgr_smoke.py" "$launcher" "$work"
     cmp "$work/altgr-original.img" "$work/altgr.img"
+fi
+
+if [[ ${FISSION_TEST_COMPOSE:-0} == 1 || ${FISSION_TEST_COMPOSE:-0} == stream ]]; then
+    as --32 "$root/tests/compose_guest.s" -o "$work/compose.o"
+    ld -m elf_i386 -Ttext 0x7c00 --oformat binary -o "$work/compose.img" "$work/compose.o"
+    truncate -s 1M "$work/compose.img"
+    cp -- "$work/compose.img" "$work/compose-original.img"
+    python3 -I -B "$root/tests/compose_smoke.py" "$launcher" "$work"
+    cmp "$work/compose-original.img" "$work/compose.img"
 fi
 
 if [[ ${FISSION_TEST_POINTER:-0} == 1 || ${FISSION_TEST_LIVE_POINTER:-0} == 1 ||
