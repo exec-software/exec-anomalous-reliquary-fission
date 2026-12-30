@@ -194,6 +194,11 @@
   distinct readiness events on TCG and KVM. OVMF variables last for one
   launch. Persistent firmware settings remain future work.
 
+- [NIL Display #17](https://github.com/exec-software/exec-nilf-display/pull/17)
+  fixes an X11 shutdown race seen when leaving setup with Escape.
+  Verified that returning from machine, snapshot and archive settings
+  preserves the selected library page and filter.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
