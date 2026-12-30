@@ -275,6 +275,8 @@ def qemu_args(
     accel: str,
     window: bool,
     cdrom: Media | None = None,
+    *,
+    firmware: str = "bios",
 ) -> list[str]:
     """Build a fixed x86-64 device layout. The caller supplies QMP and serial channels."""
     expected = {"anomalous": "raw", "lambda": "qcow2", "iso": "iso"}
@@ -324,6 +326,15 @@ def qemu_args(
         args += ["-vga", "std"]
         if profile == "iso":
             args += ["-drive", drive + ",format=raw,media=cdrom,readonly=on", "-boot", "order=d"]
+        elif cdrom is not None and firmware == "uefi":
+            # OVMF can prefer the saved disk entry over -boot once=d.
+            # Rank both drives so the disk remains bootable after ejection.
+            args += [
+                "-drive", drive + ",format=raw" + writes + ",if=none,id=systemdisk",
+                "-device", "ide-hd,drive=systemdisk,bus=ide.0,bootindex=2",
+                "-drive", f"file=/proc/self/fd/{cdrom.fd},format=raw,media=cdrom,readonly=on,if=none,id=install",
+                "-device", "ide-cd,drive=install,bus=ide.1,bootindex=1",
+            ]
         else:
             args += ["-drive", drive + ",format=raw" + writes]
             if cdrom is not None:

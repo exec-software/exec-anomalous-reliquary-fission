@@ -66,7 +66,7 @@ def _binding(parent, name, category, media):
             or details != (media.kind, media.size, media.digest if snapshot else None)):
         raise ValueError(_CHANGED)
     disk = _entry(directory, _DISKS[media.kind], media.fd)
-    return _entry(parent, name, directory), _stamp(after), disk, details
+    return _entry(parent, name, directory), _stamp(after), disk, details, None if snapshot else media.variables
 
 
 class Library:

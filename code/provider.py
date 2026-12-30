@@ -18,6 +18,7 @@ import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
+from machine import Machine, check_variables, saved_variables
 from media import QCOW_METADATA_BYTES, check_source, qemu_args
 from monitor import CommandError, Monitor, MonitorError
 from screen_stream import ScreenStream
@@ -195,6 +196,7 @@ class _LiveDrag:
 
 class Session:
     _drag = None
+    _variables = None
 
     def __init__(self, process, planner, witness, scratch, persistent=False, source=None, *, control=None):
         # Separate from the public guest label and changing state revision.
@@ -464,14 +466,20 @@ class Session:
         expected = self.planner("transition", before, action)["expected"]
         # The child starts paused. Setup, the first frame and approval can
         # take time after the image was handed to QEMU.
-        if action == "start" and self.source is not None:
-            check_source(self.source)
+        if action == "start":
+            if self._variables is not None:
+                self._variables.prepare_start()
+            if self.source is not None:
+                check_source(self.source)
         # Planning may wait on a subprocess. Recheck the displayed target
         # and authorization deadline here, immediately before sending QMP.
         if guard is not None and not guard(before):
             raise Refused("The reviewed request is no longer current.")
         # Closed dispatch remains local even if a planner returns a bad operation.
         if action in ("start", "pause", "resume"):
+            if action == "start" and self._variables is not None:
+                # A lost reply cannot prove that the guest never ran.
+                self._variables.keep = True
             self.monitor.execute({"start": "cont", "pause": "stop", "resume": "cont"}[action])
         elif action == "screen":
             self._screen(capture, stream_guard=guard if stream else None)
@@ -521,25 +529,39 @@ def has_ovmf():
         return False
 
 
-def _guest_firmware(stack, scratch, firmware, source):
+def inspect_variables(media):
+    if isinstance(media, Machine):
+        with ExitStack() as files:
+            _, _, length = _ovmf_files(files)
+            check_variables(media, length)
+
+
+def _guest_firmware(stack, scratch, firmware, media, cdrom=None):
+    source = cdrom or media
     if firmware not in ("bios", "uefi") or firmware not in source.boot_modes:
         raise Refused("The selected firmware does not match the boot medium.")
     if firmware == "bios":
-        return [], ()
-    # Firmware settings are writable only in this session. The factory
-    # template is closed before exec and is never passed to QEMU.
+        return [], (), None
+    # The installer determines the firmware. The target machine owns
+    # the store. Never give QEMU the factory template or a directory.
     code, template, length = _ovmf_files(stack)
-    variables = stack.enter_context(tempfile.TemporaryFile(dir=scratch))
     with template:
         data = template.read(length + 1)
     if len(data) != length:
         raise Refused("The OVMF variable template changed during launch.")
-    variables.write(data)
-    variables.flush()
+    store = None
+    if media.persistent:
+        store = stack.enter_context(saved_variables(media, data))
+        fd = store.fd
+    else:
+        variables = stack.enter_context(tempfile.TemporaryFile(dir=scratch))
+        variables.write(data)
+        variables.flush()
+        fd = variables.fileno()
     return [
         "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file=/proc/self/fd/{code.fileno()}",
-        "-drive", f"if=pflash,unit=1,format=raw,file=/proc/self/fd/{variables.fileno()}",
-    ], (code.fileno(), variables.fileno())
+        "-drive", f"if=pflash,unit=1,format=raw,file=/proc/self/fd/{fd}",
+    ], (code.fileno(), fd), store
 
 
 def _file_limit(media):
@@ -586,8 +608,9 @@ def _reap(process):
 def launch(executable, media, plan, planner, window=False, event=None, cdrom=None, *, stream=False):
     if type(stream) is not bool or (stream and window):
         raise Refused("Choose either the local stream or the separate console.")
+    mode = plan.get("firmware", "bios")
     args = qemu_args(media, plan["profile"], plan["memory_mib"], plan["cpus"],
-                     plan["accelerator"], window, cdrom)
+                     plan["accelerator"], window, cdrom, firmware=mode)
     limit = _file_limit(media)
     # These are inherited private channels, never network endpoints.
     parent, child = socket.socketpair()
@@ -613,7 +636,7 @@ def launch(executable, media, plan, planner, window=False, event=None, cdrom=Non
                     env[key] = os.environ[key]
             env.setdefault("XAUTHORITY", str(Path.home() / ".Xauthority"))
         owner = os.getpid()
-        firmware, flash_fds = _guest_firmware(channels, scratch, plan.get("firmware", "bios"), cdrom or media)
+        firmware, flash_fds, store = _guest_firmware(channels, scratch, mode, media, cdrom)
         args += firmware
         pass_fds = (media.fd, child.fileno(), *flash_fds)
         if stream:
@@ -635,6 +658,7 @@ def launch(executable, media, plan, planner, window=False, event=None, cdrom=Non
             thread.start()
             session = Session(process, planner, witness, Path(scratch), media.persistent,
                               source=cdrom if media.persistent else media, control=control)
+            session._variables = store
             channels.callback(session.close_stream)
             session.monitor.handshake()
             if stream:

@@ -7,15 +7,17 @@ from contextlib import ExitStack
 import fcntl
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
+from machine import create_machine, open_machine
 from media import Media, open_media
 from provider import Refused, _guest_firmware, has_ovmf, launch
-from test_media import hybrid_disc
+from test_media import bios_disk, hybrid_disc
 
 
 class FirmwareProviderTests(unittest.TestCase):
@@ -39,7 +41,8 @@ class FirmwareProviderTests(unittest.TestCase):
         self.install()
         self.assertTrue(has_ovmf())
         with ExitStack() as first, ExitStack() as second:
-            args, (code, writable) = _guest_firmware(first, self.folder, "uefi", self.source)
+            args, (code, writable), store = _guest_firmware(first, self.folder, "uefi", self.source)
+            self.assertIsNone(store)
             self.assertEqual(args, [
                 "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file=/proc/self/fd/{code}",
                 "-drive", f"if=pflash,unit=1,format=raw,file=/proc/self/fd/{writable}"])
@@ -49,7 +52,7 @@ class FirmwareProviderTests(unittest.TestCase):
             self.assertEqual(os.fstat(writable).st_nlink, 0)
             self.assertEqual(os.pread(writable, 540673, 0), self.template.read_bytes())
             os.pwrite(writable, b"guest", 0)
-            _, (_, fresh) = _guest_firmware(second, self.folder, "uefi", self.source)
+            _, (_, fresh), _ = _guest_firmware(second, self.folder, "uefi", self.source)
             self.assertEqual(os.pread(writable, 5, 0), b"guest")
             self.assertEqual(os.pread(fresh, 5, 0), b"aaaaa")
             self.assertEqual(self.template.read_bytes(), b"a" * 540672)
@@ -60,7 +63,7 @@ class FirmwareProviderTests(unittest.TestCase):
 
     def test_missing_broken_or_redirected_pair_never_falls_back(self):
         with ExitStack() as files:
-            self.assertEqual(_guest_firmware(files, self.folder, "bios", self.source), ([], ()))
+            self.assertEqual(_guest_firmware(files, self.folder, "bios", self.source), ([], (), None))
         for fault in ("missing", "short", "wrong-size", "link", "pipe"):
             with self.subTest(fault=fault):
                 if fault != "missing":
@@ -90,3 +93,26 @@ class FirmwareProviderTests(unittest.TestCase):
                 with self.subTest(mode=mode), self.assertRaises(Refused), launch("qemu", source, plan, Mock()):
                     self.fail("An incompatible firmware reached the guest.")
             spawn.assert_not_called()
+
+    @unittest.skipUnless(shutil.which("qemu-system-x86_64"), "Needs QEMU")
+    def test_cancelled_display_and_refused_first_dispatch_leave_no_variables(self):
+        self.install()
+        source = self.folder / "source.img"
+        source.write_bytes(bios_disk() + bytes(512))
+        target = self.folder / "Target.fission"
+        with open_media(source) as image, create_machine(target, image, image.size):
+            pass
+        plan = dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg", firmware="uefi")
+        original = set(target.iterdir())
+        for refusal in ("frame", "guard"):
+            with self.subTest(refusal=refusal), open_machine(target) as machine:
+                with launch(shutil.which("qemu-system-x86_64"), machine, plan,
+                            Mock(return_value={"expected": "running"})) as guest:
+                    self.assertFalse((target / "uefi-vars.fd").exists())
+                    if refusal == "guard":
+                        guard = Mock(return_value=False)
+                        with self.assertRaisesRegex(Refused, "no longer current"):
+                            guest.act("start", guard=guard)
+                        guard.assert_called_once_with("prelaunch")
+                    self.assertEqual(guest.state(), "prelaunch")
+                self.assertEqual(set(target.iterdir()), original)

@@ -27,6 +27,12 @@ Only the code and variable file descriptors reach the flash devices.
 The caller supplies neither path. Temporary guests still use an
 anonymous copy. Secure Boot stays off.
 
+For a UEFI installer, give the optical drive first priority and the
+target disk second using [QEMU device boot indices](https://www.qemu.org/docs/master/system/bootindex.html).
+With an existing store, the legacy one-time CD option could boot the
+old disk instead. Ranking only the CD could leave the subsequent
+disk boot at the firmware shell. Keep the BIOS setup unchanged.
+
 ## Tradeoffs
 
 Firmware writes share the saved disk's persistence and failure model.
