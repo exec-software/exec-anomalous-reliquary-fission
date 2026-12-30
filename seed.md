@@ -279,8 +279,11 @@ The tested development revisions are
 [Dimension 62e8453](https://github.com/exec-software/exec-anomalous-dimension/tree/62e8453fe9e7b731ad8f5d57ce3574ed3cc2a566)
 from `sdk/dimension-v1-rc.1`,
 [Lambda c6ee778](https://github.com/exec-software/exec-lambda/tree/c6ee7786690390bcf22a93077cc0bc7623dc1ece),
-and [NIL Display 2f525cd](https://github.com/exec-software/exec-nilf-display/tree/2f525cd17b613f78cc637f696468b6b287aee6ed)
-from `codex/display-physical-keys`. Display
+and [NIL Display 9aa8a1d](https://github.com/exec-software/exec-nilf-display/tree/9aa8a1d470e530977e67a8ae5aa5911bf2bf33d6)
+from `codex/display-text-commits`. Build with these Matrix declarations
+for `ND_TEXT_COMMITTED`. At runtime the desk also works with earlier
+providers. [2f525cd](https://github.com/exec-software/exec-nilf-display/tree/2f525cd17b613f78cc637f696468b6b287aee6ed)
+supports Physical keys and AltGr without the US Intl option. Display
 [56b8eba](https://github.com/exec-software/exec-nilf-display/tree/56b8eba7928360429e4d75e9a85bbe8ccb727752)
 supports standard typing and wheel input. The earlier trackpad provider
 `46c99cd` supports scrolling with the on-screen buttons. The focus-aware
@@ -449,6 +452,9 @@ FISSION_TEST_STREAM=1 tests/desk-smoke.sh
 FISSION_TEST_TYPING=1 tests/desk-smoke.sh
 FISSION_TEST_PHYSICAL_KEYS=1 tests/desk-smoke.sh
 FISSION_TEST_ALTGR=1 tests/desk-smoke.sh
+FISSION_TEST_COMPOSE=1 tests/desk-smoke.sh
+python3 -I -B tests/compose_xkb.py
+FISSION_TEST_KVM=1 python3 -I -B -m unittest discover -s tests -p test_compose_session.py
 FISSION_TEST_POINTER=1 tests/desk-smoke.sh
 FISSION_TEST_WHEEL=1 tests/desk-smoke.sh
 FISSION_TEST_LIVE_POINTER=1 tests/desk-smoke.sh
@@ -564,6 +570,23 @@ Give separate XTest strokes distinct timestamps. On the private X server,
 repeat. With a 10 ms pause SDL reported all 25 as separate events.
 This matters after the pre-held AltGr check. A repeat cannot enable a
 modifier that was already held when the operator switched modes.
+
+The [composition test](tests/compose_smoke.py) uses the private XKB
+layout `us(intl)` and a test-only XCompose file. It reads the real
+BIOS bytes from the screen, including the two strokes for `é`.
+An unfinished accent must not survive a switch to Standard keys and
+back. Reopening the text input context cleared it on X11. Clicking a
+button or calling SDL_ClearComposition alone left it pending.
+The display can also emit text after Alt or Super with an ordinary
+letter. Check the key event for modifiers and repeat before accepting
+the next commit. See [ADR 0035](docs/adr/0035-guest-composition.md).
+
+The optional [XKB check](tests/compose_xkb.py) replays all 145 QEMU
+mappings through libxkbcommon, system XKB data and the en_US.UTF-8
+Compose table. It needs no display. The [BIOS test](tests/test_compose_session.py)
+compares 22 raw keystrokes and 11 rendered glyphs with a reference row
+in a [small test guest](tests/compose_guest.s). It uses TCG by default.
+Set `FISSION_TEST_KVM=1` to repeat it with an accessible KVM device.
 
 The [trackpad test](tests/pointer_smoke.py) uses the same Pillow setup.
 The [PS/2 guest](tests/pointer_guest.s) draws coordinates and button

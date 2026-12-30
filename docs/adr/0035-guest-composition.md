@@ -1,6 +1,6 @@
 # 0035 · Type composed characters into a US International guest
 
-Proposed for the hosted Linux desktop on 2026-12-29.
+Accepted for the hosted Linux desktop on 2026-12-29.
 
 ## Problem
 
@@ -13,7 +13,8 @@ intermediate edits and several characters in one commit.
 
 Offer **US Intl** as a separate choice after the operator clicks
 **Type in guest**. It requires a display that reports committed text,
-key timing and focus. Require a fresh displayed frame after switching.
+key timing and focus. Reset unfinished host composition when entering
+the mode. Require a fresh displayed frame after switching.
 While selected, only a single printable character committed during a
 fresh local key press may request guest typing. Discard intermediate
 edits, repeats and shortcut chords. Keep Escape local. Stop on an
@@ -27,14 +28,22 @@ accept a caller-specified key sequence. Keep the existing checks on
 the guest, person, mode, frame, deadline and operation sequence.
 There is no text buffer, clipboard, history entry or assistant action.
 
+[NIL Display #16](https://github.com/exec-software/exec-nilf-display/pull/16)
+provides the optional text events and reset operation. Subscribe with
+`text_commits`, then check `reset_text_input` at selection. A click
+alone left a pending accent attached to the first letter after
+switching back. The display resets the local input context without
+changing the host layout.
+
 ## Tradeoffs
 
 This mode assumes a guest configured for US International with dead
 keys. A plain US guest sees the individual keystrokes. A guest may
 interpret a sequence differently. A successful monitor response
 confirms delivery to QEMU only. The mode covers printable ASCII and
-a bounded set of Latin letters. Standard
-typing remains available for editing and navigation.
+a bounded set of Latin letters. Standard typing remains available for
+editing and navigation. A commit outside the initiating key press is
+ignored. This excludes some asynchronous input methods.
 
 ## Verification
 

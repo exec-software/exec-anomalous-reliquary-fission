@@ -181,8 +181,8 @@ def check(prefix, work):
     setup = work / "setup"
     setup.write_text("anomalous|256|1|tcg|test.img|0.5 KiB|0|0|2|0|temporary|8|-|-|-|-|0", encoding="ascii")
     run("desk.native", runtime / "linux-nested.so", declaration, setup, "--setup-once")
-    for transport in ("ready", "stream", "fallback"):
-        panel.write_text("3|anomalous|256|1|tcg|running|none|0|-|off|AABBCCDDEE|1|temporary|watch|12:01:02|2|"
+    for view, transport in (("watch", "ready"), ("watch", "stream"), ("watch", "fallback"), ("compose", "stream")):
+        panel.write_text(f"3|anomalous|256|1|tcg|running|none|0|-|off|AABBCCDDEE|1|temporary|{view}|12:01:02|2|"
                          + transport, encoding="ascii")
         run("desk.native", runtime / "linux-nested.so", declaration, panel, "--once")
     setup.write_text(f"anomalous|256|1|tcg|Test.fission-archive|0.5 KiB|0|0|1|0|archive|8|-|-|"

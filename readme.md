@@ -513,7 +513,7 @@ viewer. Choose **Done** or press **K** to return to read-only watching.
 ### Type in the guest
 
 Press **V**, then **A** and click **Type in guest**. Wait for
-**Keyboard connected**. You can now type a command such as
+**Connected**. You can now type a command such as
 `help` and press **Enter**. Fission shortcuts like **P** and **Q**
 go to the guest as letters. The button appears only on a display that
 reports keyboard focus.
@@ -540,7 +540,28 @@ keyboard settings unchanged.
 Physical keys supports the extra ISO key next to left Shift. Earlier
 display providers omit **Physical keys**. An unsupported key such as a
 function key stops typing. Use the separate GTK console for Ctrl, left
-Alt, Meta, held-key repeats, clipboard paste or composed text.
+Alt, Meta, held-key repeats or clipboard paste.
+
+#### Type accented letters
+
+If the **guest** uses US International with dead keys, choose **US Intl**
+after **Type in guest**. Wait for **Accented text**. Type an accented
+letter as you normally would on the host. For example, on a US
+International host, press the apostrophe key and then **E** to type
+`é`. Fission sends the guest its own accent and letter together. On
+a plain US guest you would see `'e` instead.
+
+This mode accepts printable ASCII and the following letters in both
+cases. To type an apostrophe on a US International host, follow it
+with **Space**.
+
+    á é í ó ú ý    à è ì ò ù    â ê î ô û    ã ñ õ    ä ë ï ö ü ÿ
+
+Choose **Standard keys** for Enter, Backspace, Tab and navigation.
+**Esc** releases the keyboard. If your input method submits several
+characters together or a character outside this list, typing stops.
+Only displays that can deliver and reset committed text offer **US Intl**.
+Fission leaves both keyboard layouts unchanged.
 
 #### Type with AltGr
 

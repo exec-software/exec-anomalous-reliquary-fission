@@ -250,11 +250,11 @@ fn pointer_view(p: panel) -> bool
 end fn
 
 fn typing_view(p: panel) -> bool
-  return p.view == "typing" or p.view == "physical" or p.view == "altgr"
+  return p.view == "typing" or p.view == "physical" or p.view == "altgr" or p.view == "compose"
 end fn
 
 fn layout_switch(target: text) -> bool
-  return target == "physical" or target == "altgr" or target == "plain"
+  return target == "physical" or target == "altgr" or target == "plain" or target == "compose" or target == "standard"
 end fn
 
 fn automatic(p: panel) -> bool
@@ -264,6 +264,8 @@ end fn
 struct keyboard
   available: bool
   physical: bool
+  commits: bool
+  awaiting_text: bool
   selected: text
   sequence: i64
   right_alt: bool
@@ -413,10 +415,11 @@ fn show_screen(output: i64, p: panel, dark: bool, hover: text, image: i32, keys:
   if p.transport == "fallback" then watch_label = "Using stills" end if
   if typing then
     c.page = ring(c.page, depth_surface, role_accent, 428, 50, 7, true)
-    let mode = if p.view == "typing" then "TYPING IN GUEST" else "PHYSICAL KEYS" end if
+    let mut mode = if p.view == "typing" then "TYPING IN GUEST" else "PHYSICAL KEYS" end if
+    if p.view == "compose" then mode = "US INTERNATIONAL" end if
     label(c, 446, 37, if p.notice == "pending" then "WAITING FOR FRAME" else mode end if,
           text_ambient, role_accent)
-    if p.view != "typing" and p.notice == "-" then
+    if (p.view == "physical" or p.view == "altgr") and p.notice == "-" then
       label(c, 575, 37, if p.view == "altgr" then "AltGr enabled" else "Sending key positions" end if,
             text_label, role_display)
     end if
@@ -459,10 +462,16 @@ fn show_screen(output: i64, p: panel, dark: bool, hover: text, image: i32, keys:
   if typing then
     let ready = image > 0 and p.notice == "-"
     if p.view == "typing" then
-      label(c, 43, 829, if ready then "Keyboard connected" else "Wait before typing" end if, text_reading, role_display)
+      label(c, 43, 829, if ready then "Connected" else "Waiting" end if, text_reading, role_display)
+      if keys.commits then
+        sized_button(c, 213, 808, 124, if ready then "compose" else "" end if, "US Intl", "", false)
+      end if
       if keys.physical then
         sized_button(c, 347, 808, 166, if ready then "physical" else "" end if, "Physical keys", "", false)
       end if
+    else if p.view == "compose" then
+      label(c, 43, 829, if ready then "Accented text" else "Waiting" end if, text_reading, role_display)
+      sized_button(c, 347, 808, 166, if ready then "standard" else "" end if, "Standard keys", "", false)
     else
       let enabled = p.view == "altgr"
       let target = if enabled then "plain" else "altgr" end if
@@ -474,6 +483,8 @@ fn show_screen(output: i64, p: panel, dark: bool, hover: text, image: i32, keys:
     label(c, 43, 945, "Guest " + p.target + "   /   " + caption, text_label, role_ink)
     let mut hint = "Esc or switching windows releases the keyboard."
     if keys.physical then hint = "Choose Physical keys to use the guest layout." end if
+    if keys.commits then hint = "US Intl requires a US International guest layout." end if
+    if p.view == "compose" then hint = "Use Standard keys for Enter and navigation." end if
     if p.view == "physical" then hint = "Enable AltGr if the guest uses Right Alt for text." end if
     if p.view == "altgr" then hint = "Hold Right Alt while typing. Esc stops typing." end if
     label(c, 543, 945, hint, text_label, role_ink)
@@ -602,10 +613,13 @@ fn hit(p: panel, edge: i32, x: i32, y: i32, can_view: bool, image: i32, keys: ke
       if x >= 765 and x <= 957 then return "back" end if
       if typing_view(p) then
         if x >= 543 and x <= 735 then return "done" end if
-        if keys.selected == p.view and keys.physical and image > 0 and p.notice == "-" then
+        if keys.selected == p.view and image > 0 and p.notice == "-" then
           if p.view == "typing" then
-            if x >= 347 and x <= 513 then return "physical" end if
-          else if x >= 213 and x <= 337 then
+            if keys.commits and x >= 213 and x <= 337 then return "compose" end if
+            if keys.physical and x >= 347 and x <= 513 then return "physical" end if
+          else if p.view == "compose" then
+            if x >= 347 and x <= 513 then return "standard" end if
+          else if keys.physical and x >= 213 and x <= 337 then
             return if p.view == "altgr" then "plain" else "altgr" end if
           end if
         end if
@@ -721,12 +735,31 @@ fn guest_press(output: i64, handle: i64, key: i64, p: panel, image: i32, keys: k
      p.view != keys.selected or p.notice != "-" or dp_output_field(output, "keyboard_focus").unwrap_or(0) != 1 then
     return "missed"
   end if
+  if p.view == "compose" then
+    # Only let the immediately following text commit consume this press.
+    # Hosts may report a dead key without a usable logical keycode.
+    keys.awaiting_text = key == 0 or (key >= 32 and key != 127)
+    return ""
+  end if
   if value <= 0 then return "missed" end if
   let shift = if mods % 4 != 0 then "1" else "0" end if
   let mut verb = if physical then "position " else "press " end if
   if right then verb = "level3 " end if
   keys.sequence = keys.sequence + 1
   return verb + Convert.i64_to_text(keys.sequence) + " " + p.frame_number + " " + Convert.i64_to_text(value) + " " + shift
+end fn
+
+fn guest_text(output: i64, handle: i64, p: panel, image: i32, keys: keyboard) -> text
+  if not keys.awaiting_text then return "" end if
+  keys.awaiting_text = false
+  let age = dp_event_field(handle, "text_age_ms").unwrap_or(-1)
+  if p.view != "compose" or keys.selected != p.view or p.notice != "-" or image <= 0 or
+     age < 0 or age >= 500 or dp_output_field(output, "keyboard_focus").unwrap_or(0) != 1 or
+     dp_event_field(handle, "text_length").unwrap_or(0) != 1 then return "missed" end if
+  let scalar = dp_event_field(handle, "text_scalar").unwrap_or(-1)
+  if scalar < 32 or scalar > 1114111 then return "missed" end if
+  keys.sequence = keys.sequence + 1
+  return "glyph " + Convert.i64_to_text(keys.sequence) + " " + p.frame_number + " " + Convert.i64_to_text(scalar)
 end fn
 
 fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dark: bool) -> text
@@ -752,6 +785,9 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
   }
   let keys = keyboard {
     available: can_type, selected: "", sequence: 0, right_alt: false,
+    commits: pad.available and dp_output_field(output, "text_commits").unwrap_or(0) == 1 and
+             dp_output_field(output, "reset_text_input").unwrap_or(0) == 1,
+    awaiting_text: false,
     physical: pad.available and dp_output_field(output, "physical_keys").unwrap_or(0) == 1
   }
   let mut block_shortcuts = false
@@ -777,6 +813,7 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
       pressed = ""
       hover = ""
       keys.right_alt = false
+      keys.awaiting_text = false
       pad.dragging = false
       pad.carrying = false
       if not pointer_view(p) then pad.active = false end if
@@ -856,6 +893,7 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
     let event = dp_wait(session, if sample then 0 else interval end if)
     if event.is_error() then return event.unwrap_error() end if
     let handle = event.unwrap()
+    if handle == 0 then keys.awaiting_text = false end if
     # Drain queued releases and interruptions first. Never flush leftover
     # motion from a released stroke. Keep only the most recent position.
     if handle == 0 and sample then
@@ -881,6 +919,7 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
     end if
     if handle != 0 then
       let kind = dp_event_field(handle, "kind").unwrap_or(-1)
+      if kind != ND_TEXT_COMMITTED then keys.awaiting_text = false end if
       let mut action = ""
       if kind == ND_CLOSE_REQUESTED then
         action = if p.view == "desk" then "end" else "back" end if
@@ -969,10 +1008,17 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
                   action = release_pad(pad, output, target, x, y, p)
                 else if target == "typing" or layout_switch(target) then
                   if dp_output_field(output, "keyboard_focus").unwrap_or(0) == 1 then
-                    keys.selected = if target == "plain" then "physical" else target end if
-                    keys.right_alt = false
-                    keys.sequence = 0
-                    if layout_switch(target) then action = target + " " + p.frame_number end if
+                    # A pointer click alone does not cancel a pending host accent.
+                    if target == "compose" and dp_output_field(output, "reset_text_input").unwrap_or(0) != 1 then
+                      action = "missed"
+                      block_shortcuts = true
+                    else
+                      keys.selected = if target == "plain" then "physical" else target end if
+                      if target == "standard" then keys.selected = "typing" end if
+                      keys.right_alt = false
+                      keys.sequence = 0
+                      if layout_switch(target) then action = target + " " + p.frame_number end if
+                    end if
                   else
                     action = ""
                   end if
@@ -985,6 +1031,9 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
               pressed = ""
             end if
           end if
+        else if kind == ND_TEXT_COMMITTED then
+          action = guest_text(output, handle, p, image, keys)
+          if action == "missed" then block_shortcuts = true end if
         else if kind == ND_KEY_PRESSED or kind == ND_KEY_RELEASED then
           let key = dp_event_field(handle, "keycode").unwrap_or(0)
           if kind == ND_KEY_RELEASED then
