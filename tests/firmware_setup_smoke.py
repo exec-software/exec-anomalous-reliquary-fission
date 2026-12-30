@@ -53,7 +53,9 @@ def exercise(launcher, base):
                 raise RuntimeError(f"Unexpected {firmware}/{modes} setup result after {keys}: {reply!r}")
 
         review("temporary", "bios", "both", ("click", "s"), "start 512 1 tcg 0 0 temporary 8 uefi")
+        review("saved", "uefi", "both", ("s",), "start 512 1 tcg 0 0 saved 8 uefi")
         review("saved", "uefi", "both", ("f", "s"), "start 512 1 tcg 0 0 saved 8 bios")
+        review("temporary", "uefi", "uefi", ("k", "s"), "start 512 1 tcg 0 0 create 8 uefi")
         review("temporary", "bios", "both", ("f", "k", "d", "s"), "start 512 1 tcg 0 0 create 8 remember uefi")
         review("saved", "bios", "both", ("f", "u"), "usage 512 1 tcg 0 0 saved 8 uefi")
         review("temporary", "uefi", "uefi", ("click", "s"), "start 512 1 tcg 0 0 temporary 8 uefi")
