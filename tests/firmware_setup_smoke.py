@@ -28,12 +28,18 @@ def exercise(launcher, base):
         command = display_command(root, directory, runtime)
         settings = directory / "setup"
 
-        def review(storage, firmware, modes, keys, answer):
+        def review(storage, firmware, modes, keys, answer, *, variables=False):
             # Static setup records exercise the real Ny window without a
             # disk, a running guest or any privilege to act on the reply.
-            profile = "anomalous" if storage == "saved" else "iso"
+            profile = "iso" if storage == "temporary" else "anomalous"
             fields = [profile, "512", "1", "tcg", "Lab", "2.0 MiB", "0", "0", "0", "0", storage,
-                      "8", "-", "-", "-", "-", "0", firmware, modes]
+                      "8", "-", "-", "-", "-", "0"]
+            if storage == "archive":
+                fields.append("1.0 MiB")
+            elif storage != "snapshot":
+                fields.extend((firmware, modes))
+            if variables:
+                fields.append("uefi-vars")
             settings.write_text("|".join(fields), encoding="ascii")
             with subprocess.Popen([*command, settings, "--setup"], stdin=subprocess.DEVNULL,
                                   stdout=subprocess.PIPE) as process:
@@ -61,6 +67,9 @@ def exercise(launcher, base):
         review("temporary", "uefi", "uefi", ("click", "s"), "start 512 1 tcg 0 0 temporary 8 uefi")
         review("temporary", "bios", "bios", ("f", "s"), "start 512 1 tcg 0 0 temporary 8 bios")
         review("temporary", "bios", "both", ("f", "Escape"), "cancel")
+        review("saved", "uefi", "both", ("f", "b"), "snapshot 512 1 tcg 0 0 saved 8 bios", variables=True)
+        for storage in ("snapshot", "archive"):
+            review(storage, None, None, ("f", "s", "r"), f"restore 512 1 tcg 0 0 {storage} 8", variables=True)
 
         for suffix in ("bios|uefi", "auto|both", "uefi|other"):
             settings.write_text("iso|512|1|tcg|Lab|2.0 MiB|0|0|0|0|temporary|8|-|-|-|-|0|" + suffix, encoding="ascii")
@@ -72,4 +81,4 @@ def exercise(launcher, base):
 
 if __name__ == "__main__":
     exercise(Path(sys.argv[1]), Path(sys.argv[2]))
-    print("Verified firmware clicks, shortcuts, fixed modes, cancellation and malformed setup records.")
+    print("Verified firmware clicks, shortcuts, fixed modes, recovery, cancellation and malformed setup records.")

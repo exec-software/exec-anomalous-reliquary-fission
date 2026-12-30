@@ -18,7 +18,7 @@ from startup_smoke import click, xdo
 from test_saved_session import boot_sector
 
 
-def exercise(launcher, base, volume):
+def exercise(launcher, base, volume, *, firmware):
     image = base / "Guest.raw"
     machine = base / "Before.fission"
     snapshot = base / "Snapshot.fission-snapshot"
@@ -29,6 +29,10 @@ def exercise(launcher, base, volume):
     image.write_bytes(original)
     for operation, source, target in (("create", image, machine), ("snapshot", machine, snapshot)):
         subprocess.run([launcher, operation, source, target], check=True, stdout=subprocess.DEVNULL, timeout=120)
+        if operation == "create" and firmware:
+            store = machine / "uefi-vars.fd"
+            store.write_bytes(firmware)
+            store.chmod(0o600)
 
     # Only the native dialogs are scripted. The Ny surface, launcher, disk
     # operations and file permissions come from the actual build and volume.
@@ -107,26 +111,40 @@ esac
         fields = record.read_text(encoding="ascii").split("|")
         if "".join(fields[14:16]) != hashlib.sha256(original).hexdigest():
             raise RuntimeError("Recovery displayed the wrong disk checksum.")
+        if (fields[-1] == "uefi-vars") != bool(firmware):
+            raise RuntimeError("Recovery misreported the saved UEFI settings.")
         xdo("key", "s")  # Archives have no direct Start action.
         act("c")
-        setup(desk, base, archive, "archive", "Archive and disk checksums matched.")
+        notice = "All archive checksums matched." if firmware else "Archive and disk checksums matched."
+        setup(desk, base, archive, "archive", notice)
         log = act("r")
         screen = setup(desk, base, archive, "archive")
         if "Restore a new machine" not in log.read_text() or restored.exists():
             raise RuntimeError("Cancelling recovery did not return to the original archive.")
         act((screen, 810, 652), restored)
         setup(desk, base, restored, "saved", "Machine restored.")
+        record, = base.glob("fission-ny-*/setup")
+        expected = ["uefi", "both", "uefi-vars"] if firmware else ["bios", "both"]
+        if record.read_text(encoding="ascii").split("|")[17:] != expected:
+            raise RuntimeError("The first restored setup displayed the wrong firmware.")
         xdo("key", "Escape")
 
     disks = [folder / "disk.img" for folder in (machine, snapshot, restored)]
     if len({p.stat().st_ino for p in disks}) != 3 or any(p.read_bytes() != original for p in disks):
         raise RuntimeError("Recovery must produce a separate disk and preserve both originals.")
+    stores = [disk.with_name("uefi-vars.fd") for disk in disks]
+    if firmware:
+        if len({p.stat().st_ino for p in stores}) != 3 or any(p.read_bytes() != firmware for p in stores):
+            raise RuntimeError("Recovery did not preserve independent UEFI settings.")
+    elif any(p.exists() for p in stores):
+        raise RuntimeError("Disk-only recovery introduced a firmware store.")
     if archive.read_bytes() != packed or list(base.glob("fission-*")) or (base / "unexpected-launch").exists():
         raise RuntimeError("Recovery changed the archive, left scratch files or launched a guest.")
-    print("Exported a machine and snapshot, checked and restored offline. Shared confirmation tested:", shared)
+    print("Exported a machine and snapshot, checked and restored offline. UEFI:", bool(firmware), "Shared:", shared)
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(dir=sys.argv[2]) as work:
-        with tempfile.TemporaryDirectory(dir=os.getenv("FISSION_TEST_ARCHIVE_DIR", work)) as target:
-            exercise(Path(sys.argv[1]).resolve(), Path(work).resolve(), Path(target).resolve())
+    for variables in (b"", os.urandom(4096)):
+        with tempfile.TemporaryDirectory(dir=sys.argv[2]) as work:
+            with tempfile.TemporaryDirectory(dir=os.getenv("FISSION_TEST_ARCHIVE_DIR", work)) as target:
+                exercise(Path(sys.argv[1]).resolve(), Path(work).resolve(), Path(target).resolve(), firmware=variables)

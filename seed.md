@@ -43,7 +43,7 @@ media and cancellation before launch. See [ADR 0036](docs/adr/0036-uefi-boot.md)
 ### Verify saved UEFI settings
 
 Run `python3 -I -B -m unittest discover -s tests -p test_saved_variables.py`
-for machine file checks, cancellation, library refresh and disk-only
+for machine file checks, cancellation, library refresh and snapshot
 recovery. The live firmware tests above also use the `variables=True`
 fixture. Its EFI application writes and immediately reads back a private
 nonvolatile value before emitting `vars.created`. Only finding the value
@@ -55,6 +55,25 @@ only the CD a boot index let it start but could leave the next disk boot
 at the firmware shell. Verify both ranks with a CD that emits `boot.ready`
 and a disk that emits `vars.found` after the CD is detached.
 See [ADR 0037](docs/adr/0037-saved-uefi-variables.md).
+
+### Verify UEFI recovery
+
+Use a fresh machine for each restore. An EFI loader can still boot
+from the fallback path even when its old store is missing. Require
+`vars.found` on the first recovered boot without a firmware override.
+The [guest test](tests/test_firmware_session.py) covers a snapshot,
+a machine archive and an archive exported from the snapshot.
+
+```sh
+python3 -I -B -m unittest discover -s tests -p test_archive_variables.py
+FISSION_TEST_KVM=1 python3 -I -B -m unittest discover -s tests -p test_firmware_session.py -k recovered_guests
+FISSION_TEST_FIRMWARE=1 FISSION_TEST_ARCHIVE=1 tests/desk-smoke.sh
+```
+
+Recovery setup replies carry no firmware choice. Let the restored
+machine select its own default on the next review. Retaining a BIOS
+placeholder here would bypass the recovered settings on first boot.
+See [ADR 0038](docs/adr/0038-uefi-recovery.md).
 
 ## Build the NIL SDK
 
@@ -631,6 +650,10 @@ Compose table. It needs no display. The [BIOS test](tests/test_compose_session.p
 compares 22 raw keystrokes and 11 rendered glyphs with a reference row
 in a [small test guest](tests/compose_guest.s). It uses TCG by default.
 Set `FISSION_TEST_KVM=1` to repeat it with an accessible KVM device.
+When the test sent all eleven characters in a burst, a KVM run lost
+the twentieth key but displayed the final two. A monitor reply alone
+does not show what the BIOS read. Check each cumulative pair in the
+guest before sending the next character. Never retry a missing stroke.
 
 The [trackpad test](tests/pointer_smoke.py) uses the same Pillow setup.
 The [PS/2 guest](tests/pointer_guest.s) draws coordinates and button

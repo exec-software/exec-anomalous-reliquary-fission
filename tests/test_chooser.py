@@ -65,7 +65,10 @@ class ChooserTests(unittest.TestCase):
             args = self.run.call_args.args[0]
             for option in ("--question", "--no-markup", "--default-cancel"):
                 self.assertIn(option, args)
-            self.assertIn(path, next(arg for arg in args if arg.startswith("--text=")))
+            message = next(arg for arg in args if arg.startswith("--text="))
+            self.assertIn(path, message)
+            self.assertIn("unencrypted", message)
+            self.assertIn("saved UEFI settings", message)
         self.assertEqual(self.run.call_count, 4)
 
     def test_saved_machine_and_installation_pickers(self):

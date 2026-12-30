@@ -5,6 +5,7 @@
 
 from contextlib import contextmanager
 import ctypes
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
@@ -23,6 +24,12 @@ _CREATE = os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
 def _capacity(value):
     if type(value) is not int or not 512 <= value <= MAX_DISK_BYTES or value % 512:
         raise ValueError("Saved disks must use whole sectors and fit within 32 GiB.")
+
+
+def _variables_size(size):
+    # The 4 MiB OVMF pair has a larger code image than variable store.
+    if type(size) is not int or not 0 < size < 2 * 1024**2 or size % 4096:
+        raise ValueError("Invalid saved UEFI settings length.")
 
 
 @contextmanager
@@ -79,18 +86,49 @@ def _file(directory, name, flags):
         os.close(fd)
 
 
+@dataclass(frozen=True)
+class Descriptor:
+    kind: str
+    capacity: int
+    digest: str | None = None
+    variables_size: int = 0
+    variables_digest: str = ""
+
+    def encode(self):
+        disk = f"{self.kind} {self.capacity}"
+        if self.digest is None:
+            return f"fission.machine.v1 {disk}\n".encode("ascii")
+        if not self.variables_size:
+            return f"fission.snapshot.v1 {disk} {self.digest}\n".encode("ascii")
+        return (f"fission.snapshot.v2 {disk} {self.digest} "
+                f"{self.variables_size} {self.variables_digest}\n").encode("ascii")
+
+
 def descriptor(directory, *, snapshot):
     name = _SNAPSHOT if snapshot else _MARKER
     with _file(directory, name, os.O_RDONLY) as marker:
-        pattern = (rb"fission\.snapshot\.v1 (raw|qcow2) ([1-9][0-9]{0,10}) ([0-9a-f]{64})\n" if snapshot
-                   else rb"fission\.machine\.v1 (raw|qcow2) ([1-9][0-9]{0,10})\n")
-        match = re.fullmatch(pattern, os.pread(marker, 128, 0))
+        data = os.pread(marker, 256, 0)
+    disk = rb"(raw|qcow2) ([1-9][0-9]{0,10})"
+    if snapshot:
+        pattern = (rb"fission\.snapshot\.v([12]) " + disk
+                   + rb" ([0-9a-f]{64})(?: ([1-9][0-9]{0,6}) ([0-9a-f]{64}))?\n")
+    else:
+        pattern = rb"fission\.machine\.v(1) " + disk + rb"\n"
+    match = re.fullmatch(pattern, data)
     if match is None:
         raise ValueError(f"Unknown or malformed {name} descriptor.")
-    kind = match[1].decode("ascii")
-    capacity = int(match[2])
+    kind = match[2].decode("ascii")
+    capacity = int(match[3])
     _capacity(capacity)
-    return kind, capacity, match[3].decode("ascii") if snapshot else None
+    if not snapshot:
+        return Descriptor(kind, capacity)
+    if (match[1] == b"2") != bool(match[5]):
+        raise ValueError("The snapshot version disagrees with its UEFI settings.")
+    if not match[5]:
+        return Descriptor(kind, capacity, match[4].decode("ascii"))
+    size = int(match[5])
+    _variables_size(size)
+    return Descriptor(kind, capacity, match[4].decode("ascii"), size, match[6].decode("ascii"))
 
 
 def folder_path(parent):

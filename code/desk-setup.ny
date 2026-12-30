@@ -36,6 +36,7 @@ struct settings
   packed_size: text
   firmware: text
   switchable: bool
+  variables: bool
 end struct
 
 fn toggle(c: canvas, x: i32, y: i32, name: text, value: text, action: text, on: bool)
@@ -83,10 +84,12 @@ fn draw_recovery(output: i64, p: settings, edge: i32, c: canvas) -> text
   label(c, 247, 257, if p.profile == "lambda" then "QCOW2 disk" else "Raw disk" end if, text_reading, role_display)
   label(c, 247, 328, p.size + if archive then " capacity" else "   /   x86-64" end if, text_label, role_ink)
   label(c, 247, 392, if archive then p.packed_size + " compressed" else "Read-only snapshot" end if, text_label, role_ink)
+  if p.variables then label(c, 247, 455, "UEFI settings included", text_label, role_accent) end if
   label(c, 43, 532, p.file, text_label, role_display)
   stroke(c, 43, 600, edge - 43, 600, role_line)
-  label(c, 43, 641, if archive then "Restore checks both the archive and disk."
-        else "Restore verifies the copy before saving it." end if, text_label, role_ink)
+  label(c, 43, 641, if p.variables then "Restore checks the disk and UEFI settings."
+        else if archive then "Restore checks both the archive and disk."
+        else "Restore verifies the copy before saving it." end if end if, text_label, role_ink)
   label(c, 43, 695, if p.notice == "-" then "Use Check disk to verify without restoring." else p.notice end if,
         text_label, if p.notice == "-" then role_ink else role_accent end if)
   button(c, 43, 779, "choose", "Change file", "O", false)
@@ -141,6 +144,10 @@ fn draw_setup(output: i64, p: settings, edge: i32, hover: text) -> text
   end if
   if p.firmware == "uefi" then
     label(c, 247, 461, "Secure Boot off", text_label, role_ink)
+  end if
+  if p.variables then
+    label(c, 43, 498, "Backups include saved UEFI settings.", text_label, role_ink)
+  else if p.firmware == "uefi" then
     label(c, 247, 498, if saved or creating then "UEFI settings persist."
           else "UEFI settings reset on exit." end if, text_label, role_ink)
   end if
@@ -317,10 +324,15 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
   let read = read_text(path)
   if read.is_error() then return read.unwrap_error() end if
   let parts = split(read.unwrap(), "|")
-  let reviewing = vec_length(parts) == 24
-  let archive = vec_length(parts) == 18
-  let boot = vec_length(parts) == 19
-  if vec_length(parts) != 17 and not reviewing and not archive and not boot then return "Invalid machine settings." end if
+  let count = vec_length(parts)
+  if count < 17 then return "Invalid machine settings." end if
+  # An optional suffix describes the stored copy independently of the boot mode.
+  let variables = count >= 18 and count <= 20 and vec_get(parts, count - 1).unwrap() == "uefi-vars"
+  let fields = if variables then count - 1 else count end if
+  let reviewing = fields == 24
+  let archive = fields == 18
+  let boot = fields == 19
+  if fields != 17 and not reviewing and not archive and not boot then return "Invalid machine settings." end if
   let firmware = if boot then vec_get(parts, 17).unwrap() else "bios" end if
   let modes = if boot then vec_get(parts, 18).unwrap() else "bios" end if
   if (firmware != "bios" and firmware != "uefi") or (modes != "both" and modes != firmware) then
@@ -340,12 +352,15 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
     digest_top: vec_get(parts, 14).unwrap(), digest_bottom: vec_get(parts, 15).unwrap(),
     remember: vec_get(parts, 16).unwrap() == "1",
     packed_size: if archive then vec_get(parts, 17).unwrap() else "" end if,
-    firmware: firmware, switchable: modes == "both"
+    firmware: firmware, switchable: modes == "both", variables: variables
   }
   if boot and p.storage != "saved" and p.storage != "temporary" and p.storage != "create" then
     return "Invalid boot settings."
   end if
   if (p.storage == "archive") != archive then return "Invalid archive settings." end if
+  if variables and not archive and p.storage != "snapshot" and not (boot and p.storage == "saved") then
+    return "Invalid UEFI settings."
+  end if
   if reviewing and ((p.storage != "saved" and p.storage != "snapshot") or not valid_folder(folder)) then
     return "Invalid folder usage."
   end if
