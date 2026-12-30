@@ -19,6 +19,10 @@ class MonitorError(RuntimeError):
     """The monitor failed to complete the requested exchange."""
 
 
+class MonitorClosed(MonitorError):
+    """The peer disconnected. Only the child exit status can confirm a clean stop."""
+
+
 class CommandError(MonitorError):
     """QEMU declined a command but the reply stream is still synchronized."""
 
@@ -123,10 +127,12 @@ class Monitor:
                     peer = None
             except BlockingIOError:
                 continue
+            except (BrokenPipeError, ConnectionResetError) as exc:
+                raise MonitorClosed(f"QMP write failed: {exc}") from exc
             except (OSError, ValueError) as exc:
                 raise MonitorError(f"QMP write failed: {exc}") from exc
             if not sent:
-                raise MonitorError("Closed QMP writer")
+                raise MonitorClosed("Closed QMP writer")
             pending = pending[sent:]
 
         while True:
@@ -165,10 +171,16 @@ class Monitor:
                 chunk = os.read(fd, min(65536, remaining))
             except BlockingIOError:
                 continue
+            except ConnectionResetError as exc:
+                if self._buffer:
+                    raise MonitorError("Truncated QMP message") from exc
+                raise MonitorClosed(f"QMP read failed: {exc}") from exc
             except (OSError, ValueError) as exc:
                 raise MonitorError(f"QMP read failed: {exc}") from exc
             if not chunk:
-                raise MonitorError("Unexpected EOF on QMP reader")
+                if self._buffer:
+                    raise MonitorError("Unexpected EOF inside QMP message")
+                raise MonitorClosed("Unexpected EOF on QMP reader")
             self._buffer.extend(chunk)
         frame = self._buffer[:end]
         del self._buffer[:end + 1]

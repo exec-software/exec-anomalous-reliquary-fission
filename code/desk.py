@@ -20,7 +20,7 @@ import time
 from admission import authorize
 from history import recording
 from machine import after_install
-from monitor import MonitorError
+from monitor import MonitorClosed, MonitorError
 from provider import CaptureError, Refused, launch
 
 
@@ -65,6 +65,10 @@ class Review:
     subject: tuple
     expires: int
     force: bool = False
+
+
+class _ObservationClosed(MonitorError):
+    """The guest disconnected during a status read or a display capture."""
 
 
 class Desk:
@@ -321,7 +325,10 @@ class Desk:
         self.check_registration(full=bool(self.thinking or self.review))
         # The optional separate GTK console can also change machine state.
         # Invalidate any displayed request before publishing a fresh reading.
-        state = self.guest.state()
+        try:
+            state = self.guest.state()
+        except MonitorClosed as exc:
+            raise _ObservationClosed(str(exc)) from exc
         if state != self.state:
             self.hide_screen()
             self.cancel("Guest state changed. Previous requests expired.")
@@ -412,8 +419,10 @@ class Desk:
                 self.watch_until = now_ms() + WATCH_TIMEOUT_MS
         except CaptureError:
             pass
-        except MonitorError:
+        except MonitorError as exc:
             self.drag_handle = None  # Unusable monitor. The session must end.
+            if isinstance(exc, MonitorClosed):
+                raise _ObservationClosed(str(exc)) from exc
             raise
         except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
             # Failed planning and refused captures leave a usable desk.
@@ -889,9 +898,29 @@ def request_pipe():
     return os.readlink(f"/proc/self/fd/{sys.stdin.fileno()}").startswith("pipe:[")
 
 
+def _guest_exit(desk, result):
+    pending = desk.review is not None
+    if pending:
+        desk.cancel("Guest exited.")
+    if result:
+        raise MonitorError("The guest process failed.")
+    # A forced stop leaves the loop with state "stopped" instead.
+    if not pending and not desk.power_requested and desk.state == "running" and desk.attended():
+        return True
+
+
 def control(desk, display, path, plan):
     try:
         return _control_loop(desk, display, path, plan)
+    except _ObservationClosed as exc:
+        # QEMU can close QMP before poll() sees its exit. Never issue a
+        # second command or infer success from a lost action reply.
+        desk.drag_handle = None
+        try:
+            result = desk.guest.process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            raise MonitorError("Lost the guest display connection while QEMU was still running.") from exc
+        return _guest_exit(desk, result)
     except MonitorError:
         # Never attempt more QMP writes after losing synchronization.
         desk.drag_handle = None
@@ -920,15 +949,7 @@ def _control_loop(desk, display, path, plan):
     while desk.state != "stopped":
         result = desk.guest.process.poll()
         if result is not None:
-            pending = desk.review is not None
-            if pending:
-                desk.cancel("Guest exited.")
-            if result:
-                raise MonitorError("The guest process failed.")
-            # A forced stop leaves the loop with state "stopped" instead.
-            if not pending and not desk.power_requested and desk.state == "running" and desk.attended():
-                return True
-            return
+            return _guest_exit(desk, result)
         if caller and (desk.pipe != "open" or not desk.connected()):
             desk.pipe = "closed"
             caller = None

@@ -6,6 +6,7 @@
 from contextlib import nullcontext
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -15,7 +16,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
 from desk import Desk, run_desk
 from media import Media
-from monitor import MonitorError
+from monitor import MonitorClosed, MonitorError
 from provider import Refused
 
 
@@ -40,6 +41,10 @@ class InstallerExitTests(unittest.TestCase):
             desk.state = "running"
             if action == "pending":
                 desk.review = desk.proposal("shutdown", "person")
+            elif action == "status":
+                desk.observe()
+            elif action == "capture":
+                desk.show_screen()
             elif action in ("power", "force"):
                 decision = desk.proposal("shutdown", "person", force=action == "force")
                 self.assertTrue(desk.dispatch(decision))
@@ -66,6 +71,31 @@ class InstallerExitTests(unittest.TestCase):
                 self.assertIsNone(self.finish(review_install=True, **case))
         self.guest.powerdown.assert_called_once()
         self.guest.act.assert_called_once()
+        self.refresh.assert_not_called()
+
+    def test_disconnect_during_observation_requires_confirmed_exit_without_retry(self):
+        for action in ("status", "capture"):
+            with self.subTest(action=action):
+                self.guest.reset_mock()
+                self.guest.state.side_effect = self.guest.act.side_effect = MonitorClosed("closed")
+                self.guest.process.wait.return_value = 0
+                self.assertIs(self.finish(action=action, status=None, review_install=True), self.refresh.return_value)
+                self.guest.process.wait.assert_called_once_with(timeout=2)
+                self.assertEqual(self.guest.act.call_count + self.guest.state.call_count, 1)
+
+    def test_failed_or_still_running_child_and_lost_actions_are_never_clean_exits(self):
+        self.guest.state.side_effect = MonitorClosed("closed")
+        self.guest.process.wait.return_value = 1
+        with self.assertRaisesRegex(MonitorError, "process failed"):
+            self.finish(action="status", status=None, review_install=True)
+        self.guest.process.wait.side_effect = subprocess.TimeoutExpired("qemu", 2)
+        with self.assertRaisesRegex(MonitorError, "still running"):
+            self.finish(action="status", status=None, review_install=True)
+        self.guest.process.wait.reset_mock()
+        self.guest.powerdown.side_effect = MonitorClosed("lost power reply")
+        with self.assertRaisesRegex(MonitorClosed, "lost power reply"):
+            self.finish(action="power", status=None, review_install=True)
+        self.guest.process.wait.assert_not_called()
         self.refresh.assert_not_called()
 
     def test_direct_catalogue_assisted_and_disk_only_launches_end_the_session(self):

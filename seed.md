@@ -187,6 +187,11 @@ packages for an offline install.
    the EFI partition on `/dev/vda1`. Shut down in the guest before
    running `qemu-img check` on the offline disk.
 
+On a second run with a recovery ISO, QEMU closed the monitor between
+the host's process poll and its status query. A broken pipe alone
+does not prove that the guest shut down. Exercise this race with
+`test_desk_exit.py` and the stream fallback in `test_desk.py`.
+
 See [ADR 0040](docs/adr/0040-installer-return.md). The release tests
 use generated boot sectors and never download a distribution.
 

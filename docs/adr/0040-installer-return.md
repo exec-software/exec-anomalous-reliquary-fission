@@ -26,6 +26,12 @@ a catalogue registration, assistant, request pipe or recording stay
 single-use. Direct desk and command-line sessions keep their existing
 exit behavior.
 
+QEMU can close its monitor just before its process exits. If a status
+read or screen capture loses the connection, wait up to two seconds for
+the same child to exit. Apply the normal exit checks only on status zero.
+Never retry a command. A failed action, truncated reply, timeout or
+nonzero exit remains an error.
+
 ## Tradeoffs
 
 Returning to setup adds a step when the operator meant to power off

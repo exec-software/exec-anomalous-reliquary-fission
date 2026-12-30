@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
-from monitor import CommandError, Monitor, MonitorError
+from monitor import CommandError, Monitor, MonitorClosed, MonitorError
 
 
 class MonitorTests(unittest.TestCase):
@@ -124,8 +124,19 @@ class MonitorTests(unittest.TestCase):
     def test_eof_mid_message(self):
         self.peer.sendall(b'{"return":')
         self.peer.shutdown(socket.SHUT_WR)
-        with self.assertRaisesRegex(MonitorError, "EOF"):
+        with self.assertRaisesRegex(MonitorError, "EOF") as failure:
             self.monitor.execute("stop")
+        self.assertNotIsInstance(failure.exception, MonitorClosed)
+
+    def test_disconnect_before_a_response_is_distinct_from_a_truncated_frame(self):
+        self.peer.shutdown(socket.SHUT_WR)
+        with self.assertRaisesRegex(MonitorClosed, "EOF"):
+            self.monitor.execute("query-status")
+
+    def test_peer_stopped_reading_before_the_next_status_request(self):
+        self.peer.shutdown(socket.SHUT_RD)
+        with self.assertRaisesRegex(MonitorClosed, "write failed"):
+            self.monitor.execute("query-status")
 
     def test_partial_line_times_out(self):
         self.peer.sendall(b'{"event":"STOP"}\n{"return":')
