@@ -94,7 +94,7 @@ def parse_args():
     parser.add_argument("--json", action="store_true", help="write one JSON object per observation")
     commands = parser.add_subparsers(dest="mode", required=True)
     commands.add_parser("status", help="check host prerequisites without opening any disk")
-    library = commands.add_parser("library", help="browse machines, snapshots and portable archives in one folder")
+    library = commands.add_parser("library", help="browse machines, snapshots, archives and ISOs in one folder")
     library.add_argument("directory", type=Path, nargs="?", help="existing folder, optional with --window")
     library.add_argument("--window", action="store_true", help="review a selection in the Fission desktop")
     library.set_defaults(image=None, assistant=None, requests=False, record=None)
@@ -596,7 +596,8 @@ def _review_media(args, sdk, scratch, executable, emit, commands, registration, 
                         continue
                     selected.close()
                     show_error(str(exc), title="Image changed")
-                    image = choose_image()
+                    # A library disc must be selected from a fresh inventory.
+                    image = None if row is not None else choose_image()
                     break
                 # A new machine has now been published. A late refusal must
                 # leave it intact and must never retry the creation.
@@ -670,14 +671,15 @@ def main(args):
                 rows = library.scan()
                 available = library.available_bytes
                 if args.json:
-                    emit("library", available_bytes=available, items=[asdict(row) for row in rows])
+                    emit("library", available_bytes=available, items=[row.inventory() for row in rows])
                 else:
                     from startup import _amount
                     suffix = "item" if len(rows) == 1 else "items"
                     print(f"{len(rows)} {suffix}    {_amount(available)} free")
                     for row in rows:
                         capacity = _amount(row.capacity) if row.capacity else "-"
-                        print(f"{row.category:<10} {row.state:<12} {row.kind or '-':<6} {capacity:>10}  {ascii(row.name)}")
+                        kind = "+".join(row.boot_modes).upper() or row.kind or "-"
+                        print(f"{row.category:<10} {row.state:<12} {kind:<9} {capacity:>10}  {ascii(row.name)}")
         return 0
 
     if args.mode == "history":

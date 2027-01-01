@@ -289,6 +289,27 @@ The indexed `vec_get` form visited both rows on both paths. A newer
 SDK handled the two forms. When advancing the pin, check the actual
 displayed selection in addition to a successful assembly.
 
+### Verify the ISO library
+
+```sh
+python3 -I -B -m unittest discover -s tests -p 'test_library*.py' -v
+python3 -I -B -m unittest discover -s tests -p test_startup.py -k library -v
+FISSION_TEST_ISO_LIBRARY=1 tests/desk-smoke.sh
+```
+
+Use the [Lambda build](#build-the-lambda-window) and Pillow with X11
+support for the last command. Set `FISSION_LAUNCHER` to the unpacked
+launcher to test a relocated build. The private display check creates
+its own discs. It selects the ISOs tab by key and pointer, checks an
+unavailable item, cancels dual-firmware setup, then starts a BIOS disc
+on TCG and looks for its VGA bands. The QEMU launch count must be one.
+
+For real media, compare `./fission --json library FOLDER` with
+`./fission --json inspect IMAGE` for each trusted disc. A hybrid ISO
+can have a hard disk signature as well as an optical boot catalogue.
+The catalogue takes precedence. Keep the ISO file size separate from
+the capacity of a new installation disk.
+
 ### Verify folder storage
 
 ```sh

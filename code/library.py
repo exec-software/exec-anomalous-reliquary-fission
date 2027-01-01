@@ -4,13 +4,14 @@
 """A bounded, non-recursive view of one operator-selected Linux folder."""
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import os
 from pathlib import Path
 
 from archives import open_archive
 from bundle import Descriptor, _DISKS, _MARKER, _SNAPSHOT, _directory, descriptor, folder_path
 from machine import open_machine, open_snapshot
+from media import check_source, open_media
 
 
 _MAX_ROWS = 256
@@ -27,6 +28,14 @@ class Row:
     kind: str
     capacity: int
     state: str
+    boot_modes: tuple[str, ...] = ()
+
+    def inventory(self):
+        # The existing disk and backup records have no optical boot modes.
+        item = asdict(self)
+        if self.category != "iso":
+            del item["boot_modes"]
+        return item
 
 
 def _category(name):
@@ -37,6 +46,8 @@ def _category(name):
         return "snapshot"
     if suffix.lower() == ".fission-archive":
         return "archive"
+    if suffix.lower() == ".iso":
+        return "iso"
     return None
 
 
@@ -53,6 +64,9 @@ def _entry(parent, name, fd):
 
 def _binding(parent, name, category, media):
     """Bind the displayed values to the actual open files, including the marker."""
+    if category == "iso":
+        check_source(media)
+        return _entry(parent, name, media.fd), media.boot_modes
     if category == "archive":
         media.recheck()
         return _entry(parent, name, media.fd), media.info
@@ -89,6 +103,13 @@ class Library:
         fs = os.fstatvfs(self._parent)
         return max(0, fs.f_bavail) * fs.f_frsize
 
+    def _source(self, category, name):
+        if category == "iso":
+            # Names come only from scandir or the exact row of that scan.
+            # Resolve relative to the held directory even if its path moves.
+            return open_media(f"/proc/self/fd/{self._parent}/{name}", iso_only=True)
+        return _OPENERS[category](self._path / name)
+
     def scan(self):
         """Probe with the normal media locks. Release every lock before returning."""
         self._bindings.clear()
@@ -99,16 +120,17 @@ class Library:
                 category = _category(entry.name)
                 if category is not None:
                     if len(items) >= _MAX_ROWS:
-                        raise ValueError("Choose a library with at most 256 machines, snapshots and archives.")
+                        raise ValueError("Choose a library with at most 256 machines, snapshots, archives and ISOs.")
                     items.append((entry.name, category))
         rows = []
         bindings = {}
         # Match the displayed names. The machine "Lab" belongs before "Lab backup".
         for name, category in sorted(items, key=lambda item: (Path(item[0]).stem.casefold(), item[0])):
             try:
-                with _OPENERS[category](self._path / name) as media:
+                with self._source(category, name) as media:
                     binding = _binding(self._parent, name, category, media)
-                    row = Row(name, category, media.kind, media.size, "ready")
+                    modes = media.boot_modes if category == "iso" else ()
+                    row = Row(name, category, media.kind, media.size, "ready", modes)
             except (ValueError, OSError) as exc:
                 # Machine locks wrap a nonblocking flock failure in ValueError.
                 busy = isinstance(exc, BlockingIOError) or isinstance(exc.__context__, BlockingIOError)
@@ -126,7 +148,7 @@ class Library:
         self._check_folder()
         if type(row) is not Row or row not in self._bindings:
             raise ValueError("Choose an available item from the current library.")
-        with _OPENERS[row.category](self._path / row.name) as media:
+        with self._source(row.category, row.name) as media:
             if self._bindings[row] != _binding(self._parent, row.name, row.category, media):
                 raise ValueError(_CHANGED)
             self._check_folder()

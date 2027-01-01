@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_startup import host
+from test_media import hybrid_disc
 from chooser import choose_library, choose_machine
 from library import Row, open_library
 from machine import create_machine, open_machine
@@ -56,6 +57,18 @@ class LibraryWindowTests(unittest.TestCase):
         result, record = self.review([self.ready], b"cancel\n", view)
         self.assertIsNone(result)
         self.assertEqual(record[0], "Private folder|2.0 TiB|machine|1|1")
+
+    def test_iso_filter_uses_the_visible_slot_and_only_the_declared_boot_modes(self):
+        invalid = Row("Bad.iso", "iso", "", 0, "unavailable")
+        discs = [Row(f"Disc {i}.iso", "iso", "iso", 40960, "ready", ("bios", "uefi")) for i in range(6)]
+        rows = [self.busy, invalid, *discs, self.ready]
+        result, values = self.review(rows, b"review 1 iso 2 1\n")
+        self.assertEqual(result, (LibraryView("iso", 2, True), "review", discs[-1]))
+        self.assertEqual(values[2], "iso|Bad|-|-|unavailable")
+        self.assertEqual(values[3], "iso|Disc 0|both|40.0 KiB|ready")
+        for reply in (b"review 1 iso 1 0\n", b"review 2 iso 2 0\n", b"review 1 iso 3 0\n"):
+            with self.assertRaises(Refused):
+                self.review(rows, reply)
 
     def test_invalid_replies_cannot_select_a_path_or_a_busy_or_unseen_row(self):
         for reply in (b"review 1 all 1 0\n", b"review 3 all 1 0\n", b"review 1 archive 1 0\n",
@@ -140,6 +153,25 @@ class LibraryWindowTests(unittest.TestCase):
         for argv in (["library"], ["--json", "library", self.folder, "--window"]):
             proc = subprocess.run([LAUNCHER, *argv], env=env, capture_output=True, timeout=20)
             self.assertEqual(proc.returncode, 2)
+
+    def test_cli_lists_iso_firmware_without_an_sdk_or_provider(self):
+        disc = self.folder / "Installer.iSo"
+        disc.write_bytes(hybrid_disc(efi=True))
+        (self.folder / "Invalid.iso").touch()
+        (self.base / "python3").symlink_to(sys.executable)
+        env = dict(PATH=str(self.base), TMPDIR=str(self.base), HOME=str(self.base))
+        for option in ([], ["--json"]):
+            output = subprocess.check_output([LAUNCHER, *option, "library", self.folder], env=env,
+                                             text=True, timeout=20)
+            if option:
+                ready, invalid, machine = json.loads(output)["items"]
+                self.assertEqual(ready, dict(category="iso", name=disc.name, capacity=disc.stat().st_size,
+                                             kind="iso", state="ready", boot_modes=["uefi"]))
+                self.assertEqual(invalid["boot_modes"], [])
+                self.assertNotIn("boot_modes", machine)
+            else:
+                self.assertIn("UEFI", output.splitlines()[1])
+                self.assertIn("unavailable", output.splitlines()[2])
 
     def window(self, responder):
         args = Namespace(directory=self.folder, assistant=None, requests=False)

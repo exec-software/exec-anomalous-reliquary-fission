@@ -151,16 +151,20 @@ def _check_iso(fd: int, size: int) -> tuple[str, ...]:
     raise ValueError("ISO has no supported BIOS or UEFI boot entry")
 
 
-def _probe(fd: int, size: int) -> tuple[str, tuple[str, ...]]:
+def _probe(fd: int, size: int, *, iso_only=False) -> tuple[str, tuple[str, ...]]:
     header = os.pread(fd, 512, 0)
     if header.startswith(b"fission.archive."):
         raise ValueError("Use restore-archive to create a machine before booting this archive.")
     if header.startswith(b"QFI\xfb"):
+        if iso_only:
+            raise ValueError("Expected an ISO, found a qcow2 disk.")
         _check_qcow2(header, size, lambda length, offset: os.pread(fd, length, offset))
         return "qcow2", _DISK_MODES
     # A hybrid ISO can also carry a valid hard disk boot signature.
     if os.pread(fd, 7, 16 * 2048) == b"\x01CD001\x01":
         return "iso", _check_iso(fd, size)
+    if iso_only:
+        raise ValueError("Expected a bootable ISO.")
     if header[510:] == b"\x55\xaa" and size % 512 == 0:
         return "raw", _DISK_MODES
     raise ValueError("expected a raw disk with a boot signature, bootable ISO or standalone qcow2 image")
@@ -171,7 +175,7 @@ def _identify(fd: int, size: int) -> str:
 
 
 @contextmanager
-def open_media(path: str) -> Iterator[Media]:
+def open_media(path: str, *, iso_only=False) -> Iterator[Media]:
     """Pin one regular file until QEMU inherits it through pass_fds."""
     # The graphical picker can show the internal disk beside its marker.
     # Do not mistake it for an ordinary image and skip snapshot verification.
@@ -191,7 +195,7 @@ def open_media(path: str) -> Iterator[Media]:
         os.close(ref)
     with os.fdopen(fd, "rb", buffering=0) as owner:
         original = os.fstat(fd)
-        kind, modes = _probe(fd, original.st_size)
+        kind, modes = _probe(fd, original.st_size, iso_only=iso_only)
         image = _Selection(fd, kind, original.st_size, owner=owner, original=original, boot_modes=modes)
         _check_version(image)
         yield image
