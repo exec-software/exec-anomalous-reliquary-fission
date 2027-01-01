@@ -32,7 +32,7 @@
   approval, offline inference, cancellation and disposal.
 
 - Private saved machines clone raw or standalone qcow2 media or receive
-  a new 1–32 GiB sparse disk for ISO installation. Verified guest-written
+  a new 1–256 GiB sparse disk for ISO installation. Verified guest-written
   bytes across independent TCG boots with the original media removed.
   Ordinary image launches remain disposable.
 - Saved machines accept an ACPI power request from an approved caller.
@@ -260,6 +260,17 @@
   a guest running spice-vdagent. It is off by default. X11 or XWayland
   is required on the host. Native Wayland clipboard support remains open.
 
+- [Workstation resources](adr/0049-workstation-resources.md) allow 16 GiB
+  of memory, eight virtual CPUs and 256 GiB per disk. Verified a guest
+  write and restartable disk at the maximum settings.
+- [Android Emulator](adr/0050-android-emulator.md) starts isolated x86_64
+  SDK devices. Android 36 reached the home screen and app drawer. Host
+  debugging, application installation and saved device data remain open.
+- [Development hub](adr/0051-development-hub.md) groups images from
+  multiple folders. A Windows 11 installer reached Setup on KVM with
+  UEFI. A full installation still needs virtual TPM, Secure Boot and
+  driver validation. macOS and iOS are reference-only on Linux.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted
@@ -272,3 +283,7 @@
    on Anomalous and support for more guest layouts.
 3. **Ship on Anomalous.** Replace the Linux development adapter with a native
    provider, sign a Reliquary and verify normal installation and execution.
+4. **Complete platform coverage.** Verify a Windows installation and
+   restart. Add reviewed deployment to disposable Android guests. Pair
+   with a Mac for macOS virtualization and Xcode simulator or device
+   testing, with explicit target selection and revocable access.
