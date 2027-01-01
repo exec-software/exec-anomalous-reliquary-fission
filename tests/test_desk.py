@@ -498,9 +498,9 @@ class DeskTests(unittest.TestCase):
                 self.advance_watch(250)
                 self.press(f"shown {self.desk.captures}")
 
-    def test_guest_keys_cannot_be_proposed_or_used_after_losing_the_screen(self):
+    def test_private_key_row_rejects_pipe_requests_and_stale_input(self):
         frame = self.begin_keys()
-        for request in (b"keys", b"guest-key", b"tap up 2", b"status", b"pause"):
+        for request in (b"keys", b"guest-key", b"tap up 2", b"key-up", b"status", b"pause"):
             self.desk.request(request)
             self.emit.assert_called_once_with("denied")
             self.emit.reset_mock()
@@ -1994,12 +1994,95 @@ class DeskTests(unittest.TestCase):
 
     def test_request_text_cannot_select_a_target_or_approve_an_action(self):
         for bad in (b"start", b"pause guest-2", b"allow", b"2 allow", b"shutdown ",
-                    b"screen", b"status\r", b"STATUS", b"\x00status"):
+                    b"screen", b"status\r", b"STATUS", b"\x00status", b"key-a", b"key-ret",
+                    b"key-up key-enter", b"key-down\nkey-enter", b"key-enter 1", b"key-esc ",
+                    b"key-right\x00", b"clipboard", b"paste", b"tap enter"):
             self.desk.request(bad)
             self.assertIsNone(self.desk.review)
             self.emit.assert_called_with("denied")
         self.assertEqual(self.sent, [])
         self.worker.assert_not_called()
+
+    def test_one_visible_pipe_review_per_navigation_key(self):
+        frame = self.install_screen()
+        plan = dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg")
+        previous = b"1 allow"
+        expected = []
+        for action, code in (("key-up", "up"), ("key-down", "down"), ("key-left", "left"),
+                             ("key-right", "right"), ("key-esc", "esc"), ("key-enter", "ret")):
+            with self.subTest(action=action):
+                self.desk.request(action.encode())
+                self.assertEqual(self.desk.snapshot(plan).split("|")[6], action)
+                self.press("allow")  # Too early to be a fresh click.
+                self.clock += 500
+                self.desk.input(previous)
+                self.assertEqual(self.sent, expected)
+                self.worker.assert_not_called()
+                previous = f"{self.desk.revision} allow".encode()
+                self.desk.input(previous)
+                self.desk.input(previous)
+                expected.append(code)
+                self.assertEqual(self.sent, expected)
+                self.worker.assert_called_once()
+                self.assertEqual(self.worker.call_args.args[1:3], (action, self.desk.subject("agent")))
+                self.emit.assert_called_once_with("completed", action=action)
+                self.assertFalse(frame.exists())
+                self.assertIsNone(self.desk.review)
+                self.assertEqual((self.desk.generation, self.desk.state), (1, "running"))
+                self.worker.reset_mock()
+                self.emit.reset_mock()
+
+    def test_pipe_key_needs_a_running_guest_and_a_fresh_approval(self):
+        self.state = self.desk.state = "paused"
+        self.desk.request(b"key-enter")
+        self.assertIsNone(self.desk.review)
+        self.emit.assert_called_once_with("denied")
+        self.state = self.desk.state = "running"
+        self.proposal(b"key-up")
+        self.desk.request(b"key-enter")
+        self.assertEqual(self.desk.review.action, "key-up")
+        self.press("deny")
+        self.proposal(b"key-enter")
+        self.clock += REVIEW_MS
+        self.press("allow")
+        self.worker.assert_not_called()
+        self.worker.return_value = False
+        self.proposal(b"key-enter")
+        self.press("allow")
+        self.worker.assert_called_once()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.emit.call_count, 5)
+        self.emit.assert_called_with("denied")
+
+    def test_pipe_key_rechecks_binding_at_dispatch_and_records_refusal(self):
+        self.install_screen()
+        path = self.record_session()
+
+        def replaced(*args):
+            plan = self.plan(*args)
+            self.desk.guest.incarnation = "provider-2"
+            return plan
+
+        self.desk.guest.planner = replaced
+        self.proposal(b"key-enter")
+        self.press("allow")
+        self.assertEqual(self.sent, [])
+        self.emit.assert_called_once_with("denied")
+        row, = read_history(path).entries
+        self.assertEqual((row.action, row.decision, row.outcome, row.tag),
+                         ("key-enter", "allowed", "blocked", "a" * 32))
+
+    def test_navigation_is_unavailable_to_the_classifier_or_operator_shortcuts(self):
+        self.press("key-enter")
+        self.assertFalse(self.desk.dispatch(self.desk.proposal("key-enter", "person")))
+        model = self.local_assistant()
+        model.poll.return_value = "key-enter"
+        self.press("ask Press enter")
+        self.desk.poll_model()
+        self.assertIsNone(self.desk.review)
+        self.assertFalse(self.desk.dispatch(self.desk.proposal("key-enter", "agent")))
+        self.worker.assert_not_called()
+        self.assertEqual(self.sent, [])
 
     def test_approval_is_bound_to_the_painted_revision_and_spent_once(self):
         self.proposal(b"pause")

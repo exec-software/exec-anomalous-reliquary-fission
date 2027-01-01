@@ -17,7 +17,7 @@ import sys
 import termios
 import time
 
-from admission import authorize
+from admission import NAVIGATION_KEYS, authorize
 from history import recording
 from machine import after_install
 from monitor import MonitorClosed, MonitorError
@@ -47,6 +47,8 @@ _PRESS = re.compile(_PRESS_PREFIX + rb"([1-9][0-9]{0,9}) ([01])")
 _GLYPH = re.compile(_PRESS_PREFIX + rb"([1-9][0-9]{0,6})")
 INPUT_VIEWS = ("keys", *TYPING_VIEWS, *POINTER_VIEWS)
 AUTOMATIC = ("watch", *INPUT_VIEWS)
+# These four proposals are also available to the local classifier. Only
+# the explicit request pipe can propose one of the fixed navigation keys.
 PROPOSALS = ("status", "pause", "resume", "shutdown")
 _DELTA = rb"(0|-?[1-9][0-9]{0,2}) (0|-?[1-9][0-9]{0,2})"
 _MOTION = re.compile(_DELTA + rb" ([1-9][0-9]{0,17}) ([1-9][0-9]{0,17})")
@@ -187,6 +189,10 @@ class Desk:
         actor = proposal.subject[1]
         if proposal.force and (actor != "person" or proposal.action != "shutdown" or not self.saved):
             return False
+        key = NAVIGATION_KEYS.get(proposal.action)
+        if key and (actor != "agent" or self.model is not None or self.pipe != "open"
+                    or self.view != "desk" or self.state != "running"):
+            return False
 
         registration = self.registration if actor == "agent" else None
 
@@ -235,7 +241,9 @@ class Desk:
             return False
         try:
             with ExitStack() as held:
-                if action == "shutdown" and self.saved and not proposal.force:
+                if key:
+                    self.guest.tap_key(key, guard=guard)
+                elif action == "shutdown" and self.saved and not proposal.force:
                     self.guest.powerdown(guard=guard)
                     # ACPI is asynchronous. Even a much later exit may be
                     # the result of the operator's request to close the VM.
@@ -259,7 +267,11 @@ class Desk:
             self.emit("denied")
             return
         action = line.decode("ascii", errors="replace")
-        if action not in PROPOSALS or (self.saved and self.state != "running" and action == "shutdown"):
+        if action in NAVIGATION_KEYS:
+            if self.state != "running":
+                self.emit("denied")
+                return
+        elif action not in PROPOSALS or (self.saved and self.state != "running" and action == "shutdown"):
             self.emit("denied")
             return
         self.offer(action)
@@ -783,7 +795,9 @@ class Desk:
         agent = decision.subject[1] == "agent"
         allowed = (not agent or self.record("allowed")) and self.dispatch(decision)
         self.notice = "Action declined or expired."
-        if allowed:
+        if allowed and decision.action in NAVIGATION_KEYS:
+            self.notice = "Sent " + NAVIGATION_KEYS[decision.action].capitalize() + " to the guest."
+        elif allowed:
             self.notice = {"pause": "Guest paused.", "resume": "Guest resumed.",
                            "status": "Guest status shared once.", "shutdown": "-"}[decision.action]
         requested = self.saved and decision.action == "shutdown" and not decision.force

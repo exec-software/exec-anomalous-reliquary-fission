@@ -52,6 +52,22 @@ class HistoryTests(unittest.TestCase):
             self.fail()
         self.assertEqual(self.path.read_bytes(), b"keep this")
 
+    def test_navigation_records_only_the_exact_pipe_action_and_result(self):
+        with recording(self.path, "pipe") as writer:
+            for index, key in enumerate(("up", "down", "left", "right", "esc", "enter")):
+                writer.review(1, "key-" + key)
+                writer.event("allowed")
+                writer.event("receipt " + str(index) * 32)
+                writer.event("completed")
+            with self.assertRaises(ValueError):
+                writer.review(1, "key-a")
+        panel = read_history(self.path).panel()
+        self.assertTrue(panel.endswith("|1|key-enter|allowed|completed"))
+        self.assertNotIn("5" * 32, panel)
+        self.path.write_bytes(self.path.read_bytes().replace(b" pipe\n", b" local\n"))
+        with self.assertRaises(ValueError):
+            read_history(self.path)
+
     def test_private_directory_and_file_cannot_be_links(self):
         other = self.base / "other"
         self.base.chmod(0o755)

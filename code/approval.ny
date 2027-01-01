@@ -28,13 +28,29 @@ struct request
   tag: text
 end struct
 
+# A tap is an exact operation. No key names or arguments come from the declaration.
+fn navigation_right(action: text) -> text
+  if action == "key-up" then return "fission.vm.key.up" end if
+  if action == "key-down" then return "fission.vm.key.down" end if
+  if action == "key-left" then return "fission.vm.key.left" end if
+  if action == "key-right" then return "fission.vm.key.right" end if
+  if action == "key-esc" then return "fission.vm.key.esc" end if
+  if action == "key-enter" then return "fission.vm.key.enter" end if
+  return ""
+end fn
+
 # Never derive approved rights from an application's own declaration.
 fn host_rule(action: text) -> Option<admission_rule>
   let mut owner = "org.anomalous.fission.lifecycle"
   let mut right = "fission.vm." + action
   let mut result_type = ""
   let mut effect = consequence_execute
-  if action == "status" then
+  let key_right = navigation_right(action)
+  if key_right != "" then
+    owner = "org.anomalous.fission.navigation"
+    right = key_right
+    if action == "key-enter" then effect = consequence_destructive end if
+  else if action == "status" then
     owner = "org.anomalous.fission.status"
     right = "fission.vm.status.read"
     result_type = "string"
@@ -74,6 +90,9 @@ fn parse_request(line: text, operation: text) -> Option<request>
   if not policy.is_some() then return Option.None end if
   let actor = vec_get(words, 3).unwrap()
   if actor != "person" and actor != "agent" then return Option.None end if
+  if actor != "agent" and policy.unwrap().module_id == "org.anomalous.fission.navigation" then
+    return Option.None
+  end if
   let who = admission_subject {
     principal_id: vec_get(words, 2).unwrap(), session_id: vec_get(words, 4).unwrap(),
     actor: if actor == "agent" then actor_agent else actor_person end if,

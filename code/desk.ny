@@ -118,6 +118,8 @@ fn operation(p: panel) -> text
 end fn
 
 fn question(action: text) -> text
+  let key = reviewed_key(action)
+  if key != "" then return "Send " + key + " to guest?" end if
   if action == "pause" then return "Pause this guest?" end if
   if action == "resume" then return "Resume this guest?" end if
   if action == "status" then return "Share guest status?" end if
@@ -125,6 +127,9 @@ fn question(action: text) -> text
 end fn
 
 fn consequence(action: text) -> text
+  if action == "key-enter" then return "Enter may confirm a destructive action." end if
+  if action == "key-esc" then return "Esc may dismiss a dialog or cancel an action." end if
+  if reviewed_key(action) != "" then return "Send one arrow key to the running guest." end if
   if action == "pause" then return "Execution stops until you resume." end if
   if action == "resume" then return "Execution continues from the paused state." end if
   if action == "status" then return "Share only whether the guest is running or paused." end if
