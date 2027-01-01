@@ -14,6 +14,18 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = Path(os.environ.get("FISSION_LAUNCHER", ROOT / "fission")).resolve()
+HALT = dict(schema=1, event="kernel.exception", level="fatal", disposition="halted", origin="kernel",
+            vector=13, kind="general_protection_fault", detail="private guest detail")
+READY = dict(schema=1, event="bootstrap_shell.ready")
+
+
+def serial_image(template, *events):
+    """Replace only the COM1 string in a throwaway copy of tests/guest.s."""
+    start = template.index(b'{"schema":1,"event":"fixture.written"}\n\0', 0, 510)
+    payload = b"".join(json.dumps(event).encode("ascii") + b"\n" for event in events) + b"\0"
+    if start + len(payload) > 510:
+        raise ValueError("Guest messages exceed the boot sector.")
+    return template[:start] + payload + template[start + len(payload):]
 
 
 class GuestTests(unittest.TestCase):
@@ -41,6 +53,10 @@ class GuestTests(unittest.TestCase):
         with self.disk.open("ab") as stream:
             stream.truncate(1024 * 1024)
         self.original = self.disk.read_bytes()
+
+    def serial_messages(self, *events):
+        self.original = serial_image(self.original, *events)
+        self.disk.write_bytes(self.original)
 
     def invoke(self, *args, commands="", success=True):
         result = subprocess.run(
@@ -86,6 +102,49 @@ class GuestTests(unittest.TestCase):
                                   "--expect-event", "never.ready", success=False)
         self.assertIn("Timed out", error)
         self.assertEqual([r["event"] for r in rows], ["plan", "start"])
+
+    def test_halted_guest_fails_before_the_serial_timeout(self):
+        self.serial_messages(HALT)
+        for mode in ("run", "verify"):
+            with self.subTest(mode=mode):
+                frame = self.base / f"{mode}.png"
+                # The outer process deadline is shorter than the event timeout.
+                rows, error = self.invoke(mode, self.disk, "--accel", "tcg", "--timeout", "90",
+                                          "--expect-event", READY["event"], "--capture", frame,
+                                          commands="screen\n", success=False)
+                self.assertEqual([r["event"] for r in rows], ["plan", "start"])
+                self.assertIn("kernel.exception", error)
+                self.assertRegex(error, r"\b13\b")
+                self.assertNotIn(HALT["detail"], error)
+                self.assertNotIn(HALT["detail"], json.dumps(rows))
+                self.assertLess(len(error), 512)
+                self.assertFalse(frame.exists())
+
+    def test_halt_after_boot_ready_interrupts_settle_before_capture(self):
+        self.serial_messages(dict(READY, event="boot.ready"), HALT)
+        frame = self.base / "after-ready.png"
+        rows, error = self.invoke("verify", self.disk, "--accel", "tcg", "--settle", "90",
+                                  "--expect-event", "boot.ready", "--capture", frame, success=False)
+        self.assertEqual([r["event"] for r in rows], ["plan", "start", "serial"])
+        self.assertEqual(rows[2]["observed"], "boot.ready")
+        self.assertIn("kernel.exception", error)
+        self.assertRegex(error, r"\b13\b")
+        self.assertNotIn(HALT["detail"], error)
+        self.assertFalse(frame.exists())
+
+    def test_explicit_exception_probe_can_observe_the_halt(self):
+        self.serial_messages(HALT)
+        rows, _ = self.invoke("verify", self.disk, "--accel", "tcg", "--settle", "0",
+                              "--expect-event", HALT["event"])
+        self.assertEqual(rows[2], {"event": "serial", "observed": HALT["event"]})
+        self.assertEqual(rows[-1]["state"], "stopped")
+
+    def test_contained_exception_allows_boot_to_continue(self):
+        self.serial_messages(dict(HALT, level="info", origin="user", disposition="contained_test"), READY)
+        rows, _ = self.invoke("verify", self.disk, "--accel", "tcg", "--settle", "0",
+                              "--expect-event", READY["event"])
+        self.assertEqual(rows[2], {"event": "serial", "observed": READY["event"]})
+        self.assertEqual(rows[-1]["state"], "stopped")
 
     def test_refused_before_boot(self):
         rows, error = self.invoke("desk", self.disk, "--stream", "--window", success=False)

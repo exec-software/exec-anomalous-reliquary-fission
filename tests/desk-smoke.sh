@@ -27,15 +27,14 @@ cleanup() {
     rm -rf -- "$work"
 }
 trap cleanup EXIT
-if [[ $# == 1 ]]; then
-    image=$1
-else
-    image="$work/guest.img"
+if [[ $# == 0 || ${FISSION_TEST_REPORTS:-0} == 1 ]]; then
+    # Serial report fixtures always start from this throwaway BIOS disk.
     as --32 "$root/tests/guest.s" -o "$work/guest.o"
-    ld -m elf_i386 -Ttext 0x7c00 --oformat binary -o "$image" "$work/guest.o"
-    truncate -s 1M "$image"
-    cp -- "$image" "$work/original.img"
+    ld -m elf_i386 -Ttext 0x7c00 --oformat binary -o "$work/guest.img" "$work/guest.o"
+    truncate -s 1M "$work/guest.img"
+    cp -- "$work/guest.img" "$work/original.img"
 fi
+image=${1:-"$work/guest.img"}
 
 # Load a private cookie before letting Xvfb pick an unused display number.
 export XDG_RUNTIME_DIR="$work" XAUTHORITY="$work/authority"
@@ -66,6 +65,10 @@ fi
 
 if [[ ${FISSION_TEST_HISTORY:-0} == 1 ]]; then
     python3 -I -B "$root/tests/history_smoke.py" "$launcher" "$image" "$work"
+fi
+
+if [[ ${FISSION_TEST_REPORTS:-0} == 1 ]]; then
+    python3 -I -B "$root/tests/report_smoke.py" "$launcher" "$work"
 fi
 
 if [[ ${FISSION_TEST_PREVIEW:-0} == 1 || ${FISSION_TEST_STREAM:-0} == 1 ]]; then

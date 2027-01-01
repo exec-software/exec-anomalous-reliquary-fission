@@ -18,6 +18,29 @@ it under TCG. Its serial marker follows a successful BIOS disk write.
 The tests compare the complete base disk before and after, check state
 transitions and verify cleanup on timeout and input closure.
 
+### Verify guest reports
+
+```sh
+python3 -I -B -m unittest discover -s tests -p test_guest_reports.py -v
+python3 -I -B -m unittest discover -s tests -p test_session.py -v
+python3 -I -B -m unittest discover -s tests -p test_desk.py -k guest_report -v
+FISSION_TEST_REPORTS=1 tests/desk-smoke.sh
+```
+
+The TCG tests replace the fixture's serial message with a short sequence
+of schema 1 records. A halt before the requested event, or after an early
+event during `verify --settle`, must fail without a capture. The outer
+test deadline is shorter than the guest timeout. A contained test fault
+can precede readiness. Run the graphical check with the
+[Lambda prerequisites](#build-the-lambda-window) and a private Xvfb.
+
+For a real guest, check `bootstrap_shell.ready` for the shell and
+`workspace_service.frame_presented` for the first Workspace frame. Repeat
+with `--accel tcg` and `--accel kvm` where available. A local platform
+probe reported `boot.ready` before a fatal vector 13 on KVM. The same
+bytes reached the shell on TCG. A clean standard build reached the shell
+on both. Keep the exact image and accelerator with any reproduction.
+
 ### Verify firmware selection
 
 The [UEFI fixture](tests/uefi_fixture.py) builds a small x86-64 EFI

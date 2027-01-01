@@ -39,6 +39,7 @@ struct panel
   captured: text
   frame_number: text
   transport: text
+  report: text
 end struct
 
 fn snapshot(parts: vec<text>) -> panel
@@ -51,7 +52,7 @@ fn snapshot(parts: vec<text>) -> panel
     target: vec_get(parts, 10).unwrap(), generation: vec_get(parts, 11).unwrap(),
     saved: vec_get(parts, 12).unwrap() == "saved", view: vec_get(parts, 13).unwrap(),
     captured: vec_get(parts, 14).unwrap(), frame_number: vec_get(parts, 15).unwrap(),
-    transport: vec_get(parts, 16).unwrap_or("-")
+    transport: vec_get(parts, 16).unwrap_or("-"), report: vec_get(parts, 17).unwrap_or("-")
   }
 end fn
 
@@ -65,6 +66,16 @@ fn row(c: canvas, edge: i32, y: i32, name: text, value: text)
   stroke(c, 43, y, edge - 43, y, role_line)
   label(c, 43, y + 23, name, text_label, role_ink)
   label(c, 247, y + 23, value, text_label, role_display)
+end fn
+
+fn report_label(report: text) -> text
+  if report == "-" then return "None received" end if
+  if report == "boot" then return "Boot ready" end if
+  if report == "shell" then return "Shell ready" end if
+  if report == "desktop" then return "Desktop ready" end if
+  if report == "workspace" then return "Workspace frame" end if
+  if report == "halted" then return "Kernel halted" end if
+  return ""
 end fn
 
 fn guest(c: canvas, p: panel, edge: i32, can_view: bool)
@@ -85,16 +96,20 @@ fn guest(c: canvas, p: panel, edge: i32, can_view: bool)
   label(c, 247, 333, disk + "   /   x86-64", text_label, role_ink)
   c.page = ring(c.page, depth_surface, role_accent, 252, 405, 7, false)
   c.page = fill(c.page, depth_surface, role_accent, 250, 402, 4, 6)
-  let mut state = if live then "Running" else "Paused" end if
-  if p.state == "prelaunch" then state = "Starting" end if
+  let mut state = if live then "VM running" else "VM paused" end if
+  if p.state == "prelaunch" then state = "VM starting" end if
   label(c, 267, 392, state, text_label, role_ink)
   if can_view then button(c, 247, 449, "preview", "View screen", "V", false) end if
-  row(c, edge, 545, "Processors", p.cpus + if p.cpus == "1" then " vCPU" else " vCPUs" end if)
-  row(c, edge, 613, "Memory", p.memory + " MiB")
-  row(c, edge, 681, "Acceleration", if p.engine == "kvm" then "KVM" else "TCG" end if)
-  row(c, edge, 749, "Network", "Disconnected")
+  stroke(c, 43, 545, edge - 43, 545, role_line)
+  label(c, 43, 565, "Guest report", text_label, role_ink)
+  label(c, 247, 565, report_label(p.report), text_label,
+        if p.report == "halted" then role_accent else role_display end if)
+  row(c, edge, 602, "Processors", p.cpus + if p.cpus == "1" then " vCPU" else " vCPUs" end if)
+  row(c, edge, 659, "Memory", p.memory + " MiB")
+  row(c, edge, 716, "Acceleration", if p.engine == "kvm" then "KVM" else "TCG" end if)
+  row(c, edge, 773, "Network", "Disconnected")
   let mode = if p.profile == "iso" then "Read only" else "Temporary overlay" end if
-  row(c, edge, 817, "Storage", if p.saved then "Persistent disk" else mode end if)
+  row(c, edge, 830, "Storage", if p.saved then "Persistent disk" else mode end if)
 end fn
 
 fn operation(p: panel) -> text
@@ -799,10 +814,11 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
     if read.is_error() then return read.unwrap_error() end if
     let raw = read.unwrap()
     let fields = split(raw, "|")
-    if vec_length(fields) != 16 and vec_length(fields) != 17 then return "Invalid session snapshot." end if
+    if vec_length(fields) < 16 or vec_length(fields) > 18 then return "Invalid session snapshot." end if
     let storage = vec_get(fields, 12).unwrap()
     if storage != "saved" and storage != "temporary" then return "Invalid storage mode." end if
     let p = snapshot(fields)
+    if report_label(p.report) == "" then return "Invalid guest report." end if
     if p.transport != "-" and p.transport != "ready" and p.transport != "stream" and p.transport != "fallback" then
       return "Invalid guest display."
     end if

@@ -231,6 +231,12 @@
   reported its first frame on KVM and TCG. Verify guest readiness
   separately from QEMU's running state.
 
+- [Guest reports](adr/0042-guest-reports.md) separate the observed VM
+  state from Anomalous boot, shell, desktop and Workspace milestones.
+  A fatal halt interrupts a pending readiness check. The desk leaves the
+  session available for inspection. The standard shell and Workspace
+  images reached their respective milestones on KVM and TCG.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted

@@ -1846,6 +1846,39 @@ class DeskTests(unittest.TestCase):
         self.worker.side_effect = authorize
         return path
 
+    def test_guest_report_preserves_the_pending_review_and_its_history(self):
+        history = self.record_session()
+        self.proposal(b"pause")
+        plan = dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg")
+        initial = self.desk.snapshot(plan)
+        self.assertEqual(len(initial.split("|")), 16)
+        review = self.desk.review
+        self.assertIsNotNone(review)
+        pending = history.read_bytes()
+        self.desk.guest.witness = Mock(report="shell")
+        self.assertEqual(self.desk.snapshot(plan), initial + "|-|shell")
+        self.desk.guest.witness.report = "halted"
+        self.assertEqual(self.desk.snapshot(plan), initial + "|-|halted")
+        self.assertIs(self.desk.review, review)
+        self.assertEqual(history.read_bytes(), pending)
+        self.worker.assert_not_called()
+        self.emit.assert_not_called()
+        self.assertEqual(self.sent, [])
+        self.press("allow")
+        self.assertEqual(self.sent, ["stop"])
+        self.assertNotIn(b"halted", history.read_bytes())
+
+    def test_guest_report_extends_the_stream_record_only_for_known_codes(self):
+        plan = dict(profile="anomalous", memory_mib=256, cpus=1, accelerator="tcg")
+        self.desk.stream = True
+        self.desk.guest.stream_status = "stream"
+        initial = self.desk.snapshot(plan)
+        self.assertEqual(initial.split("|")[16:], ["stream"])
+        self.desk.guest.witness = Mock(report="halted|end")
+        self.assertEqual(self.desk.snapshot(plan), initial)
+        self.desk.guest.witness.report = "workspace"
+        self.assertEqual(self.desk.snapshot(plan), initial + "|workspace")
+
     def test_history_records_expiry_disconnect_and_cancellation_without_admission(self):
         path = self.record_session()
         self.proposal(b"pause")

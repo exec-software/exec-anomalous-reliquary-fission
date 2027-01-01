@@ -544,6 +544,14 @@ switch themes. **Q** or closing the control window opens the power dialog.
 **Esc** cancels it. Saved guests disable the GTK console's close action.
 Terminating the launcher or QEMU can still cause sudden power loss.
 
+**VM running** means QEMU is running. **Guest report** shows what the
+guest has announced over its serial port. Anomalous can report **Boot
+ready**, **Shell ready**, **Desktop ready** or **Workspace frame**.
+**None received** is normal for guests that do not send these events.
+**Kernel halted** stays visible for the rest of that VM session. You
+can still view the screen, pause the VM or end the session. Reports
+are advisory and never grant control.
+
 ### View the guest screen
 
 Select **View screen** or press **V** to see a still of a running or
@@ -874,8 +882,16 @@ mkdir -p captures
 `verify` observes a running guest, pauses it, optionally saves a frame,
 resumes it and immediately powers it off. **Use only a throwaway machine
 for this check.** When given a saved machine, guest writes persist.
-Use `inspect` for a check without booting. Without `--expect-event`, it tests
-the VM lifecycle only. A serial event is a guest report, not an attestation.
+Use `inspect` for a check without booting. Without `--expect-event`,
+`verify` tests the VM lifecycle only. For Workspace, request
+`workspace_service.frame_presented` to wait for the first frame.
+An early `boot.ready` alone cannot establish shell or desktop readiness.
+
+With `--expect-event`, both `run` and `verify` stop waiting if the guest
+reports a fatal kernel halt before the requested event. You can explicitly
+request the exception event itself. After a match, `verify` continues to
+check for a reported halt through the settling period and pause before
+capture. A guest can misreport its state or fail later.
 For graphical guests, allow time to boot with `--settle 15` and examine
 the capture. Each capture requires a new filename.
 
