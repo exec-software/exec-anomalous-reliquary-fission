@@ -379,10 +379,18 @@ bin/fission cards open "$store"
 ```
 
 The list shows the profile, overview and both guest cards. Searching for
-`pause` finds Guest lifecycle. **Open overview** (**O**) opens Guest
-status and Guest lifecycle together. Choose an image and confirm setup
-to start a guest. **Esc** cancels. You can also pass an image after
-`"$store"` or use `cards open --assistant MODEL.gguf "$store" IMAGE`.
+`pause` finds Guest lifecycle. Check the revision and build fingerprint
+in Guest Overview, then choose how to find your guest.
+
+- **Machine library** (**L**) opens a folder picker. Choose the folder
+  containing your machines, snapshots or archives, then select a row to
+  review it. **Esc** in setup returns to the library.
+- **Open image** (**O**) opens the file picker. **Esc** in the overview
+  or either picker cancels the launch.
+
+Only **Start** in setup boots a guest. Passing an image after `"$store"`
+or using `cards open --assistant MODEL.gguf "$store" IMAGE` keeps the
+single-image **Open overview** (**O**) route.
 
 Moving the whole package preserves its fingerprint. For a changed build,
 review a fresh plan from that build before applying it. To remove the
@@ -415,11 +423,11 @@ After applying the registration above, run this from the unpacked
 bin/fission cards pin "$store"
 ```
 
-Reopen the nested Linux desktop so Reactor refreshes its application
-list. Press **R**, search for **Fission Guest Overview** and open it.
-Check the catalogue revision and build fingerprint. **Open overview**
-takes you to the image picker. **Esc** cancels. No machine starts until
-you choose one and confirm setup.
+Current nested Lambda desktops refresh the menu while running. Press
+**R**, search for **Fission Guest Overview** or **qemu**, and open the
+Fission entry. Older versions may need a desktop restart and a search
+by name. Review the build, then press **L** for the machine library
+or **O** for a single image. The shortcut remembers no guest or folder.
 
 This shortcut is optional. It leaves the regular **Fission** launcher,
 file associations and guest permissions alone. It uses Lambda's

@@ -316,6 +316,101 @@ class SelectionTests(unittest.TestCase):
     def launch(self):
         host.open_graphical(self.args, None, self.base, "qemu", Mock())
 
+    def catalogue(self, registration, **options):
+        args = Namespace(image=None, assistant=None, requests=False, record=None)
+        vars(args).update(options)
+        host.open_graphical(args, None, self.base, "qemu", Mock(), registration=registration)
+
+    def test_library_reply_cannot_redirect_a_bound_launch(self):
+        from test_catalogue import SELECTED
+        registration = Mock(edition=SELECTED)
+        with patch("startup._display", return_value=b"library\n") as display, patch("chooser.choose_library") as pick:
+            for options in (dict(image=str(self.disk)), dict(assistant=Path("model.gguf")),
+                            dict(assistant=Path("model.gguf"), record=self.base / "log")):
+                with self.subTest(options=options), self.assertRaisesRegex(Refused, "valid selection"):
+                    self.catalogue(registration, **options)
+                self.assertEqual(len(display.call_args.args[2]), 5)
+            pick.assert_not_called()
+        self.choose_image.assert_not_called()
+        self.run_desk.assert_not_called()
+
+    def test_cancel_or_withdraw_in_folder_picker_never_opens_the_folder(self):
+        registration = Mock()
+
+        def withdrawn():
+            registration.recheck.side_effect = ValueError("withdrawn")
+            return str(self.base)
+
+        with patch("startup.review_catalogue", return_value="library"), patch("library.open_library") as opened, \
+                patch("chooser.choose_library", return_value=None) as picker:
+            self.catalogue(registration)
+            picker.side_effect = withdrawn
+            with self.assertRaisesRegex(ValueError, "withdrawn"):
+                self.catalogue(registration)
+            opened.assert_not_called()
+        self.choose_image.assert_not_called()
+        self.run_desk.assert_not_called()
+
+    def test_withdraw_during_scan_hides_results_and_releases_the_folder(self):
+        registration = Mock()
+        folders = []
+
+        def scan(library):
+            folders.append(library)
+            registration.recheck.side_effect = ValueError("withdrawn")
+            return ()
+
+        with patch("startup.review_catalogue", return_value="library"), patch("startup.review_library") as show, \
+                patch("chooser.choose_library", return_value=str(self.base)), patch("library.Library.scan", scan):
+            with self.assertRaisesRegex(RuntimeError, "withdrawn"):
+                self.catalogue(registration)
+            show.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "closed"):
+            folders[0].scan()
+        self.run_desk.assert_not_called()
+
+    def test_withdraw_in_installer_or_storage_dialog_prevents_the_operation(self):
+        from test_catalogue import SELECTED
+        machine = self.base / "Sample.fission"
+        with open_media(self.disk) as media, create_machine(machine, media, media.size):
+            pass
+        for action in ("cdrom", "usage"):
+            registration = Mock(edition=SELECTED)
+
+            def withdraw(*args):
+                registration.recheck.side_effect = ValueError("withdrawn")
+                return b"limit 3\n" if action == "usage" else "installer.iso"
+
+            choice = Choice(action, "256", "1", "tcg", 0, False, "saved")
+            with self.subTest(action=action), patch("startup.review_catalogue", return_value="open"), \
+                    patch("startup.review_machine", side_effect=[choice, None]), \
+                    patch("chooser.choose_installer", side_effect=withdraw), patch.object(host, "installer") as attach, \
+                    patch("startup._display", side_effect=withdraw), patch("startup.folder_usage") as usage, \
+                    patch("chooser.show_error") as error, self.assertRaisesRegex(RuntimeError, "withdrawn"):
+                self.catalogue(registration, image=machine)
+            self.assertEqual(usage.call_count, int(action == "usage"))  # Initial read only.
+            attach.assert_not_called()
+            error.assert_not_called()
+        self.run_desk.assert_not_called()
+
+    def test_library_setup_passes_the_original_registration_to_the_desk(self):
+        from test_catalogue import SELECTED
+        machine = self.base / "Selected.fission"
+        with open_media(self.disk) as media, create_machine(machine, media, media.size):
+            pass
+        registration = Mock(edition=SELECTED)
+        replies = [b"library\n", b"review 1 machine 1 0\n", b"start 256 1 tcg 0 0 saved 8 bios\n"]
+        with patch("chooser.choose_library", return_value=str(self.base)), \
+                patch("startup._display", side_effect=replies) as display:
+            self.catalogue(registration)
+        self.assertEqual(display.call_args_list[0].args[2][-1], "browse")
+        self.assertEqual(display.call_args.args[2][4], machine.name)
+        self.assertIs(self.run_desk.call_args.args[-1], registration)
+        self.assertEqual(self.run_desk.call_args.args[2].directory, self.base)
+        self.choose_image.assert_not_called()
+        with open_machine(machine):
+            pass
+
     def test_guest_display_does_not_suppress_graphical_errors_on_launch_failure(self):
         self.args.window = True
         self.run_desk.side_effect = Refused("Guest unavailable")

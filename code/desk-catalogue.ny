@@ -16,7 +16,12 @@ import fission_present
 # This page receives only the public result of a complete placement.
 # Neither the inventory handle nor any guest operation crosses the display.
 fn valid_record(parts: vec<text>, edge: i32) -> bool
-  if edge != 500 or vec_length(parts) != 5 then return false end if
+  if edge != 500 then return false end if
+  if vec_length(parts) == 6 then
+    if vec_get(parts, 5).unwrap() != "browse" then return false end if
+  else if vec_length(parts) != 5 then
+    return false
+  end if
   if vec_get(parts, 2).unwrap() != "500" or
      vec_get(parts, 3).unwrap() != "org.anomalous.fission.status" or
      vec_get(parts, 4).unwrap() != "org.anomalous.fission.lifecycle" then return false end if
@@ -52,7 +57,7 @@ fn card_icon(c: canvas, y: i32, status: bool)
   end if
 end fn
 
-fn draw_catalogue(output: i64, edge: i32, revision: text, digest: text, dark: bool, hover: text) -> text
+fn draw_catalogue(output: i64, edge: i32, revision: text, digest: text, browse: bool, dark: bool, hover: text) -> text
   let c = desk_frame(edge, dark, hover)
   label(c, 43, 154, "FISSION CATALOGUE", text_ambient, role_ink)
   label(c, 43, 222, "Guest overview", text_reading, role_display)
@@ -75,16 +80,22 @@ fn draw_catalogue(output: i64, edge: i32, revision: text, digest: text, dark: bo
   label(c, x, 505, substring(digest, 0, 32), text_label, role_display)
   label(c, x, 548, substring(digest, 32, 32), text_label, role_display)
   stroke(c, x, 636, 957, 636, role_line)
-  label(c, x, 692, "Opening setup does not start a guest.", text_label, role_ink)
-  button(c, x, 779, "open", "Open overview", "O", true)
+  if browse then
+    sized_button(c, x, 682, 414, "library", "Machine library", "L", true)
+    button(c, x, 779, "open", "Open image", "O", false)
+  else
+    label(c, x, 692, "Opening setup does not start a guest.", text_label, role_ink)
+    button(c, x, 779, "open", "Open overview", "O", true)
+  end if
   button(c, x + 222, 779, "cancel", "Cancel", "ESC", false)
   label(c, 43, 945, "Personal catalogue", text_label, role_ink)
   label(c, x, 945, "Guest actions require separate approval.", text_label, role_ink)
   return present_desk(output, c.page, c.words)
 end fn
 
-fn catalogue_target(edge: i32, x: i32, y: i32) -> text
+fn catalogue_target(edge: i32, x: i32, y: i32, browse: bool) -> text
   if x >= 842 and x <= 966 and y >= 16 and y <= 84 then return "theme" end if
+  if browse and x >= edge + 43 and x <= edge + 457 and y >= 682 and y <= 758 then return "library" end if
   if y >= 779 and y <= 855 then
     if x >= edge + 43 and x <= edge + 235 then return "open" end if
     if x >= edge + 265 and x <= edge + 457 then return "cancel" end if
@@ -106,6 +117,7 @@ pub fn show_catalogue(session: i64, output: i64, edge: i32, path: text, once: bo
   if not valid_record(parts, edge) then return "Invalid catalogue placement." end if
   let revision = vec_get(parts, 0).unwrap()
   let digest = vec_get(parts, 1).unwrap()
+  let browse = vec_length(parts) == 6
   let mut dark = false
   let mut hover = ""
   let mut pressed = ""
@@ -116,7 +128,7 @@ pub fn show_catalogue(session: i64, output: i64, edge: i32, path: text, once: bo
     if dirty and not suspended then
       let theme = set_theme(output, dark)
       if theme != "" then return theme end if
-      let issue = draw_catalogue(output, edge, revision, digest, dark, hover)
+      let issue = draw_catalogue(output, edge, revision, digest, browse, dark, hover)
       if issue != "" or once then return issue end if
       dirty = false
     end if
@@ -137,7 +149,7 @@ pub fn show_catalogue(session: i64, output: i64, edge: i32, path: text, once: bo
       if kind == ND_POINTER_MOVED or kind == ND_POINTER_PRESSED or kind == ND_POINTER_RELEASED then
         let x = dp_event_field(handle, "x_thousandths").unwrap_or(-1) as i32
         let y = dp_event_field(handle, "y_thousandths").unwrap_or(-1) as i32
-        let target = catalogue_target(edge, x, y)
+        let target = catalogue_target(edge, x, y, browse)
         if target != hover then
           hover = target
           dirty = true
@@ -156,6 +168,7 @@ pub fn show_catalogue(session: i64, output: i64, edge: i32, path: text, once: bo
         else if held == 0 and dp_event_field(handle, "modifiers").unwrap_or(0) % 4096 == 0 then
           held = key
           if key == 27 then action = "cancel" end if
+          if browse and key == 108 then action = "library" end if
           if key == 111 then action = "open" end if
           if key == 116 then action = "theme" end if
         end if
@@ -163,7 +176,7 @@ pub fn show_catalogue(session: i64, output: i64, edge: i32, path: text, once: bo
     end if
     let released = dp_release_event(handle)
     if released.is_error() then return released.unwrap_error() end if
-    if action == "open" or action == "cancel" then
+    if action == "open" or action == "library" or action == "cancel" then
       writeln(action)
       return ""
     end if

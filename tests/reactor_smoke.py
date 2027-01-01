@@ -20,6 +20,26 @@ from startup_smoke import window, xdo
 
 
 ENTRY = "org.anomalous.fission.cards.desktop"
+TERMS = "Virtual Machine Host Anomalous virtual machine VM QEMU KVM ISO"
+
+
+def overview_token(catalogue, keywords, *, live=False):
+    # The private menu contains exactly one application. Live snapshots add
+    # a count and a Window flag (off for this nested X11 session).
+    rows = catalogue.read_text(encoding="utf-8").splitlines()
+    if live:
+        if rows[:1] != ["1"]:
+            raise RuntimeError(f"Expected one live Fission launcher, got {rows!r}.")
+        rows = rows[1:]
+    if len(rows) != 1:
+        raise RuntimeError(f"Expected exactly one Fission launcher, got {rows!r}.")
+    token, *fields = rows[0].split("\t")
+    expected = (["0"] if live else []) + ["Fission Guest Overview", ENTRY]
+    if fields != expected or not token.isdecimal():
+        raise RuntimeError(f"Unexpected Lambda launcher rows: {rows!r}.")
+    if keywords.read_text(encoding="utf-8") != f"{token}\t{TERMS}\n":
+        raise RuntimeError("Lambda did not associate Fission's search terms with its launch token.")
+    return token
 
 
 def exercise(launcher, watcher, base):
@@ -63,41 +83,66 @@ def exercise(launcher, watcher, base):
             time.sleep(0.05)
         raise RuntimeError(f"Lambda did not confirm {label}. Check the system Python GIO bindings.")
 
-    def request(sequence, outcome):
+    def request(sequence, token, outcome):
         staged = mailbox / ".pending"
         staged.write_text(f"{sequence} {token}\n", encoding="ascii")
         staged.chmod(0o600)
         staged.replace(mailbox / "request")
         result = mailbox / "result"
-        wait_for(lambda: result.exists() and result.read_text() == f"{sequence} {outcome}\n", outcome)
+        wait_for(lambda: result.exists() and result.read_text().startswith(f"{sequence} "),
+                 f"launch response {sequence}")
+        reply = result.read_text()
+        if reply != f"{sequence} {outcome}\n":
+            raise RuntimeError(f"Expected {outcome} for token {token}, got {reply!r}.")
 
-    process = None
-    try:
-        process = subprocess.Popen([watcher, mailbox, str(os.getpid())], start_new_session=True,
-                                   stdin=subprocess.DEVNULL, env=env, cwd=base)
-        catalogue = mailbox / "catalogue"
-        wait_for(catalogue.exists, "application discovery")
-        rows = [line.split("\t") for line in catalogue.read_text().splitlines()]
-        tokens = [row[0] for row in rows if row[1:] == ["Fission Guest Overview", ENTRY]]
-        if len(tokens) != 1:
-            raise RuntimeError(f"Expected one Fission launcher in Lambda, got {rows!r}.")
-        token = tokens[0]
-        request(1, "ok")
+    def open_and_cancel(sequence, token, key, title):
+        request(sequence, token, "ok")
         # GIO acceptance alone is insufficient. Verify the actual Lambda cards.
         wait_for(lambda: any(base.glob("fission-ny-*/catalogue")), "the Fission overview")
         window(process)
         record, = base.glob("fission-ny-*/catalogue")
         expected = (f"{edition['revision']}|{edition['artifact_sha256']}|500|"
-                    "org.anomalous.fission.status|org.anomalous.fission.lifecycle")
+                    "org.anomalous.fission.status|org.anomalous.fission.lifecycle|browse")
         if record.read_text(encoding="ascii") != expected:
             raise RuntimeError("The launcher opened a different registration.")
-        xdo("key", "o")
-        save_dialog("Choose an image for setup$")
+        xdo("key", key)
+        save_dialog(title)
         wait_for(lambda: not any(base.glob("fission-*")), "cancellation and cleanup")
+
+    def refresh(previous):
+        # Lambda publishes the revision last. Read both files for that
+        # revision and allow the watcher to coalesce change notifications.
+        wait_for(lambda: int(revision.read_text()) > previous, "a live application update")
+        number = int(revision.read_text())
+        return number, mailbox / f"catalogue.{number}", mailbox / f"keywords.{number}"
+
+    process = None
+    try:
+        process = subprocess.Popen([watcher, mailbox, str(os.getpid())], start_new_session=True,
+                                   stdin=subprocess.DEVNULL, env=env, cwd=base)
+        catalogue, keywords, revision = (mailbox / name for name in ("catalogue", "keywords", "revision"))
+        wait_for(catalogue.exists, "application discovery")
+        if not revision.exists() or not keywords.exists():
+            raise RuntimeError("Use a Lambda watcher with live applications and keyword search.")
+        token = overview_token(catalogue, keywords)
+        initial = int(revision.read_text())
+        open_and_cancel(1, token, "o", "Choose an image for setup$")
         cards("unpin")
         if entry.exists():
             raise RuntimeError("Unpin left the application entry in place.")
-        request(2, "failed")
+        removed, rows, terms = refresh(initial)
+        if rows.read_bytes() != b"0\n" or terms.read_bytes():
+            raise RuntimeError("Unpin left the launcher or its search terms in Lambda.")
+        request(2, token, "failed")
+
+        cards("pin")
+        _, rows, terms = refresh(removed)
+        fresh = overview_token(rows, terms, live=True)
+        if fresh == token or overview_token(catalogue, keywords) != token:
+            raise RuntimeError("Re-pinning reused a token or changed Lambda's startup catalogue.")
+        request(3, token, "failed")
+        open_and_cancel(4, fresh, "l", "Open machine library$")
+        cards("unpin")
         if (base / "unexpected-launch").exists() or any(base.glob("fission-*")):
             raise RuntimeError("A guest started or the stale token reopened Fission.")
     finally:
@@ -117,4 +162,5 @@ def exercise(launcher, watcher, base):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir=sys.argv[3]) as folder:
         exercise(Path(sys.argv[1]).resolve(), Path(sys.argv[2]), Path(folder).resolve())
-    print("Lambda discovered and opened the reviewed overview. Cancelled before QEMU and rejected the old token.")
+    print("Lambda refreshed Fission and its keywords, refused the old token and opened both pickers. "
+          "Cancelled before QEMU.")

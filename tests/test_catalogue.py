@@ -88,14 +88,26 @@ class CatalogueTests(unittest.TestCase):
                 with self.assertRaises((OSError, ValueError)), registration.admission([]):
                     self.fail("A changed store was passed to the approval worker.")
 
-    def test_display_only_opens_setup_or_cancels(self):
+    def test_fixed_overview_only_opens_setup_or_cancels(self):
         with patch("startup._display", return_value=b"open\n") as display:
-            self.assertTrue(review_catalogue(["desk"], Path("scratch"), SELECTED))
+            self.assertEqual(review_catalogue(["desk"], Path("scratch"), SELECTED), "open")
             display.assert_called_once_with(["desk"], Path("scratch"), (
                 2, BUILD, 500, "org.anomalous.fission.status", "org.anomalous.fission.lifecycle"), "catalogue")
             display.return_value = b"cancel\n"
-            self.assertFalse(review_catalogue(["desk"], Path("scratch"), SELECTED))
-            for result in (b"open", b"start\n", b"open\nopen\n", b"open\nextra.img\n"):
+            self.assertIsNone(review_catalogue(["desk"], Path("scratch"), SELECTED))
+            for result in (b"open", b"library\n", b"start\n", b"open\nopen\n", b"open\nextra.img\n"):
                 display.return_value = result
                 with self.assertRaises(Refused):
                     review_catalogue(["desk"], Path("scratch"), SELECTED)
+
+    def test_browsing_only_accepts_a_choice_without_a_path(self):
+        with patch("startup._display") as display:
+            for response, action in ((b"library\n", "library"), (b"open\n", "open"), (b"cancel\n", None)):
+                display.return_value = response
+                self.assertEqual(review_catalogue([], Path("work"), SELECTED, browse=True), action)
+                self.assertEqual(display.call_args.args[2], (
+                    2, BUILD, 500, "org.anomalous.fission.status", "org.anomalous.fission.lifecycle", "browse"))
+            for raw in (b"library", b"library /tmp\n", b"library\nopen\n", b"library\0\n", b"start\n"):
+                display.return_value = raw
+                with self.assertRaises(Refused):
+                    review_catalogue([], Path("work"), SELECTED, browse=True)

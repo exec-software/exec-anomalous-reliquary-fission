@@ -501,10 +501,15 @@ The [admission test](tests/catalogue_admission_smoke.py) uses the real
 packaged worker with a simulated QMP monitor. It changes the build or
 registration after planning starts and checks lock contention in both
 directions against Dimension.
-With `FISSION_TEST_CATALOGUE=1`, the display test also withdraws the
-registration during setup, verifies no provider invocation and boots
-through the replacement registration. Use a packaged `FISSION_LAUNCHER`
-for this check. With the offline model enabled, the
+With `FISSION_TEST_CATALOGUE=1`, the display test withdraws the
+registration in both setup and the library, checks that neither starts
+the provider, then boots through a fresh registration. The saved BIOS
+guest must copy its boot sector to sector two. Use the same 1 MiB disk
+geometry as the saved-session test. A two-sector image reached QEMU but
+never produced that write. Use the private home as the library and
+select it with Alt+Home. GTK can complete an entered path down to its
+only child. Use a packaged `FISSION_LAUNCHER` for this check.
+With the offline model enabled, the
 [live test](tests/catalogue_assistant_smoke.py) withdraws during review
 and replaces a registration during text entry. Check that pending work
 is cancelled, typing cannot issue commands and manual control survives.
@@ -534,20 +539,40 @@ validation from a bootable source image.
 
 ### Verify Reactor activation
 
-With the Linux application watcher and the system Python GIO bindings
-available, run the [Reactor test](tests/reactor_smoke.py) on a packaged
-build. It needs the display tools below, Zenity and `desktop-file-validate`.
+Use Lambda's Linux application watcher with live catalogues and keyword
+search (tested with `921cafad`). This is a runtime integration test.
+Keep the build SDK pins unchanged. The [Reactor test](tests/reactor_smoke.py)
+needs system Python GIO bindings, the display tools below, Zenity
+and `desktop-file-validate`.
 
 ```sh
 FISSION_LAUNCHER="$out/Fission/bin/fission" \
 FISSION_LAMBDA_WATCHER="/absolute/path/to/exec-lambda/scripts/watch-applications" \
-    tests/desk-smoke.sh
+    FISSION_TEST_CATALOGUE=1 tests/desk-smoke.sh
 ```
 
 The test creates a private XDG menu and starts the real watcher. It
 checks the two displayed card identities, revision and package fingerprint,
-cancels the picker, removes the shortcut and retries the old Reactor token.
-GIO accepting the request alone cannot prove that the overview appeared.
+then cancels the file picker. Unpinning must remove the entry and its
+keywords. Re-pinning must issue a fresh token and open the folder picker.
+The previous token must fail both before and after re-pinning. Read
+`catalogue.N` and `keywords.N` for the same published revision. Lambda
+keeps the original startup files for older shells.
+
+To check the desktop itself, start a disposable nested Lambda session
+before pinning. In Reactor, search for `qemu`, open **Fission Guest
+Overview**, choose **Machine library** and select the parent folder
+of a saved Anomalous machine. Check the guest name before Start. Pause
+and resume the guest, then close it and confirm Lambda remains open.
+
+Check guest readiness separately. An Anomalous platform-probe build
+used the same `anomalous.img` filename as the ordinary image. It showed
+the boot screen and QEMU accepted pause and resume, but the kernel
+reported a fatal exception on KVM. Build the normal image in a separate
+checkout and record its hash. Run `verify` on a disposable copy with
+`--expect-event bootstrap_shell.ready` for the shell or
+`--expect-event workspace_service.frame_presented` for Workspace.
+Repeat with `--accel kvm` and `--accel tcg` where available.
 
 The [desktop entry format](https://specifications.freedesktop.org/desktop-entry/latest/exec-variables.html)
 decodes escapes before processing argument quotes and field codes. In

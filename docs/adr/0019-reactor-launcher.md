@@ -2,6 +2,9 @@
 
 Accepted for the hosted Linux desktop on 2026-12-28.
 
+[0041](0041-catalogue-library.md) adds a library picker and updates
+the menu refresh guidance for newer Lambda desktops.
+
 ## Problem
 
 The unpacked desktop entry opens an image directly and expects Fission

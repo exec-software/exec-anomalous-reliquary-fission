@@ -235,8 +235,10 @@ def check(prefix, work):
                menu["artifact_sha256"], data=issue.encode("ascii")) != b"denied\n":
             raise RuntimeError(f"Unexpected catalogue admission for {action} at revision {revision}.")
     panel = work / "catalogue"
-    panel.write_text(f"1|{menu['artifact_sha256']}|500|{PACKAGE}.status|{PACKAGE}.lifecycle", encoding="ascii")
-    run("desk.native", runtime / "linux-nested.so", declaration, panel, "--catalogue-once")
+    placement = f"1|{menu['artifact_sha256']}|500|{PACKAGE}.status|{PACKAGE}.lifecycle"
+    for suffix in ("", "|browse"):
+        panel.write_text(placement + suffix, encoding="ascii")
+        run("desk.native", runtime / "linux-nested.so", declaration, panel, "--catalogue-once")
 
     history = work / "reviews"
     history.write_text("fission.history.v1 AABBCCDDEE local\nreview 2026-12-27 16:20:00 1 pause\ndenied\n",
