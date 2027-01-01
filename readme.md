@@ -37,7 +37,7 @@ the installed OS, drivers or CPU architecture.
 | Linux | PC setup with 2 GiB and two CPUs. Use [Options](#integrate-a-linux-desktop) for VirGL and text sharing. |
 | Anomalous | The existing Ny profile and guest status display. |
 | Windows | PC setup with 4 GiB and two CPUs. An ISO offers UEFI when available and a 128 GiB disk if you choose **Save machine**. |
-| Android | An installed x86_64 SDK image opens in the Android Emulator after confirmation. An Android PC ISO uses PC setup. |
+| Android | Open an installed SDK device or [install and open an APK](#install-and-open-an-android-app). An Android PC ISO uses PC setup. |
 | macOS | A local reference marked **Mac required**. Running it needs a future [Mac virtualization provider](https://developer.apple.com/documentation/virtualization/running-macos-in-a-virtual-machine-on-apple-silicon). |
 | iOS | A local reference marked **Mac required**. [Xcode Simulator and device testing](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices) are separate from booting a PC image. |
 
@@ -87,6 +87,49 @@ completion, then stops the guest. Each session starts an offline device
 with 2 GiB RAM, four virtual CPUs and software graphics. It has no host
 clipboard, host ADB connection or agent access. Closing the window
 discards its data. Existing Android Virtual Devices stay separate.
+
+### Install and open an Android app
+
+Choose **Android** in the development hub. On an SDK row, click
+**Install APK** or press **Shift** plus the row number. Pick a single,
+signed APK. Check the device, filename, byte count and SHA-256 against
+your build, then choose **Install and open**. **Back** cancels without
+starting a device. For an empty device, choose **Emulator** instead.
+
+The file is copied into sealed memory **before** confirmation. If your
+build system replaces the original while the dialog is open, the device
+still receives the reviewed copy. The host accepts regular files up to
+512 MiB without symlinks. The digest identifies a build. Only choose
+apps and SDK images you trust.
+
+For a repeatable smoke test, use the exact ID from `android list`.
+The optional `--apk-sha256` rejects a mismatched build before boot.
+
+```sh
+image=android-36/google_apis/x86_64
+apk=/path/to/application.apk
+digest=$(sha256sum "$apk" | cut -d' ' -f1)
+./fission --json android verify "$image" --disposable --apk "$apk" --apk-sha256 "$digest"
+./fission android run "$image" --disposable --apk "$apk" --apk-sha256 "$digest"
+```
+
+Fission runs [ADB](https://developer.android.com/tools/adb) inside the
+fresh device's private network. It checks that exactly one package was
+added and that the installed base APK has the same digest. Android
+must report a successful launcher activity start for that package.
+`verify` reports `app_started`, the package ID, size and digest, then
+discards the device. A successful start alone cannot tell you whether the
+app keeps running. Use `run` to interact with it until you close the
+window. Closing the outer display before launch confirmation reports
+`cancelled` and exits with status 130. After confirmation, `closed`
+includes the package ID. An image's first-run screens may also appear.
+
+This path requires bubblewrap with `--ro-bind-data`, a compatible APK
+with a launcher activity and a device with the required CPU architecture.
+Split APKs, app bundles and updates to preinstalled apps are unsupported.
+Android still handles runtime permissions. No host ADB, personal phone,
+existing emulator or connected assistant is used. Try the
+[touch test](tests/android-demo/readme.md) with the installed SDK.
 
 ## Open a virtual machine
 

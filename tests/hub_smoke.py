@@ -3,6 +3,7 @@
 
 """Filter a private development hub on Xvfb and cancel real setup windows."""
 
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -13,7 +14,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from history_smoke import graphical
 from snapshot_smoke import setup
-from startup_smoke import before_boot, window, xdo
+from startup_smoke import before_boot, click, window, xdo
 from test_media import bios_disk, hybrid_disc
 
 
@@ -74,6 +75,51 @@ def exercise(launcher, base):
     if (base / "unexpected-launch").exists() or any(path.read_bytes() != data for path, data in originals.items()):
         raise RuntimeError("Hub browsing launched QEMU or changed source media.")
     print("Verified hub filters, setup selection and return after cancellation without launching QEMU.")
+
+    # Publish only discovery metadata. No emulator or SDK executables can
+    # run. Cancel a synthetic picker, then cancel the second review.
+    device = "android-36/default/x86_64"
+    image = sdk / "system-images" / device
+    image.mkdir(parents=True)
+    for name in ("system.img", "vendor.img", "ramdisk.img", "kernel-ranchu"):
+        (image / name).write_bytes(b"fixture")
+    (image / "source.properties").write_text(
+        "AndroidVersion.ApiLevel=36\nSystemImage.TagId=default\nSystemImage.Abi=x86_64\n")
+    sample = base / "test.apk"
+    sample.write_bytes(b"PK\x03\x04test")
+    digest = hashlib.sha256(sample.read_bytes()).hexdigest()
+    dialog = base / "zenity"
+    dialog.write_text("""#!/bin/sh
+case "$1" in
+    --file-selection)
+        if [ ! -e "$TMPDIR/picked" ]; then touch "$TMPDIR/picked"; exit 1; fi
+        echo "$TMPDIR/test.apk" ;;
+    --question) printf '%s\\n' "$@" > "$TMPDIR/review"; exit 1 ;;
+    *) touch "$TMPDIR/unexpected-launch"; exit 1 ;;
+esac
+""")
+    dialog.chmod(0o700)
+    with graphical([*command, "--window"], base) as (desk, screen):
+        for step in ("picked", "review"):
+            if step == "picked":
+                xdo("key", "--delay", "120", "d", "shift+1")
+            else:
+                click(screen, 1172, 295)
+            deadline = time.monotonic() + 15
+            while not (base / step).is_file() and time.monotonic() < deadline:
+                time.sleep(.05)
+            if not (base / step).is_file():
+                raise RuntimeError("The SDK action did not reach its expected dialog.")
+            screen = window(desk)
+            before_boot(desk, base)
+            if not wait_for("hub").read_text().startswith("android|1|0\n"):
+                raise RuntimeError("Lost the Android filter after cancelling deployment.")
+        xdo("key", "Escape")
+    text = (base / "review").read_text()
+    if ((base / "unexpected-launch").exists() or str(base) in text
+            or any(value not in text for value in ("--default-cancel", "test.apk", device, digest))):
+        raise RuntimeError("Incorrect APK confirmation or dispatch after cancellation.")
+    print("Verified Android deployment by shortcut and pointer, digest review and cancellation.")
 
 
 if __name__ == "__main__":
