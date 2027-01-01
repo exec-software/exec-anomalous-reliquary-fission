@@ -225,7 +225,10 @@
 - [Browse from Reactor](adr/0041-catalogue-library.md) gives the reviewed
   Guest Overview a machine library alongside the image picker. The host
   keeps the same catalogue registration through folder selection, setup
-  and Start. Current nested Lambda desktops refresh a pinned entry live.
+  and Start. On the running nested Linux desktop, a search for `qemu`
+  found a newly pinned entry. A saved Anomalous guest reached its boot
+  screen on KVM, paused and resumed. Withdrawing the registration in the
+  library stopped a separate launch before QEMU.
 
 ## Remaining release work
 
