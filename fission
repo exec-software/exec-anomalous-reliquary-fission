@@ -117,6 +117,8 @@ def parse_args():
         part = actions.add_parser(verb, help="cold boot offline and " +
                                   ("check sys.boot_completed" if verb == "verify" else "open a device window"))
         part.add_argument("image", help="exact ID from android list")
+        part.add_argument("--apk", type=Path, help="install and open a single, signed application on the fresh device")
+        part.add_argument("--apk-sha256", metavar="HEX", help="require the exact SHA-256 of the selected APK")
         part.add_argument("--disposable", required=True, action="store_true",
                           help="confirm temporary guest storage will be discarded at exit")
     history = commands.add_parser("history", help="read a private file of assistant reviews without a guest")
@@ -239,6 +241,8 @@ def parse_args():
         else:
             part.add_argument("--window", action="store_true", help="show the guest in a GTK window")
     args = parser.parse_args()
+    if getattr(args, "apk_sha256", None) is not None and args.apk is None:
+        parser.error("--apk-sha256 requires --apk.")
     if args.mode in ("desk", "run") and (args.gpu or args.relative or args.clipboard) and not args.window:
         parser.error("Console options require --window.")
     if getattr(args, "record", None) is not None and not (args.requests or args.assistant):
@@ -754,8 +758,14 @@ def main(args):
             emit("android", images=android.images())
         else:
             verify = args.operation == "verify"
-            android.launch(args.image, verify=verify)
-            emit("android", image=args.image, result="boot_completed" if verify else "closed")
+            if args.apk is None:
+                android.launch(args.image, verify=verify)
+                emit("android", image=args.image, result="boot_completed" if verify else "closed")
+            else:
+                with android.prepare_apk(args.apk, args.apk_sha256) as apk:
+                    package = android.launch(args.image, verify=verify, apk=apk)
+                    emit("android", image=args.image, result="app_started" if verify else "closed",
+                         package=package, apk_sha256=apk.sha256, apk_bytes=apk.size)
         return 0
 
     if args.mode == "hub":

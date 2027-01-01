@@ -190,6 +190,14 @@ def check(prefix, work):
     if ([item["state"] for item in offline("hub")["items"]] != ["review", "review", "mac-required"]
             or offline("android", "list")["images"]):
         raise RuntimeError("Unexpected development hub inventory.")
+    # Exercise the packaged preflight without any SDK, ADB server or guest.
+    (work / "example.apk").write_bytes(b"PK\x03\x04sample")
+    attempt = subprocess.run([prefix / "bin/fission", "--json", "android", "verify",
+                              "android-36/google_apis/x86_64", "--disposable", "--apk", "example.apk",
+                              "--apk-sha256", "0" * 64], cwd=work, env=env, stdin=subprocess.DEVNULL,
+                             capture_output=True, timeout=15)
+    if attempt.returncode != 1 or attempt.stdout or b"does not match" not in attempt.stderr:
+        raise RuntimeError("The packaged launcher accepted an unreviewed application.")
     offline("hub", "forget", "Sample")
     if not source.exists() or len(offline("hub")["items"]) != 2:
         raise RuntimeError("Forgetting a reference must preserve the image.")

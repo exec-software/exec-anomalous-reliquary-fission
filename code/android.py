@@ -16,6 +16,7 @@ import stat
 import struct
 import subprocess
 import tempfile
+from typing import BinaryIO
 
 from bundle import _directory as _parent_directory
 
@@ -29,7 +30,7 @@ class PreparedApk:
     name: str
     size: int
     sha256: str
-    _source: object
+    _source: BinaryIO
 
     def reader(self):
         """Open a fresh cursor on the sealed copy, even if the build path changed."""
@@ -207,8 +208,8 @@ sys.exit(1)
 
 
 @contextmanager
-def _child(command, **options):
-    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+def _child(command, *, stdout=subprocess.DEVNULL, **options):
+    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stdout,
                                stderr=subprocess.DEVNULL, **options)
     try:
         yield process
@@ -286,29 +287,62 @@ def _sandbox(stack, sdk, image):
     return command, tuple(fds)
 
 
-def launch(image, *, sdk=None, verify=False, timeout=300):
+_DEPLOY_ERRORS = {
+    40: "The private copy of the APK did not match the reviewed build.",
+    41: "Android did not finish booting for application deployment.",
+    42: "Android could not verify a new application. Select one signed, compatible, single APK.",
+    43: "Android did not confirm a launcher activity for this application.",
+}
+
+
+def _deployment(stack, command, fds, apk, verify, timeout):
+    if type(apk) is not PreparedApk:
+        raise ValueError("Review an APK before deployment.")
+    application = stack.enter_context(apk.reader())
+    worker = stack.enter_context(Path(__file__).with_name("android_device.py").open("rb"))
+    for source, destination in ((application, "/run/application.apk"), (worker, "/run/deploy.py")):
+        command.extend(["--ro-bind-data", str(source.fileno()), destination])
+    command.extend(["/usr/bin/python3", "-I", "-B", "/run/deploy.py",
+                    "verify" if verify else "run", str(timeout), apk.sha256])
+    return (*fds, application.fileno(), worker.fileno())
+
+
+def _result(stream):
+    data = stream.read(257)
+    if (len(data) > 256 or
+            not re.fullmatch(rb"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+\n", data)):
+        raise RuntimeError("Android did not confirm which application started.")
+    return data[:-1].decode("ascii")
+
+
+def launch(image, *, sdk=None, verify=False, timeout=300, apk=None):
     """Run the operator's selection until window close, or prove a bounded cold boot."""
     if type(timeout) is not int or not 1 <= timeout <= 600:
         raise ValueError("Choose a verification timeout from 1 through 600 seconds.")
     with ExitStack() as stack:
         command, fds = _sandbox(stack, sdk, image)
-        if verify:
-            command.extend(["/usr/bin/python3", "-I", "-B", "-c", _VERIFY])
-        else:
+        if not verify:
             server, display = _display(stack)
             command.extend(display)
+        if apk is not None:
+            fds = _deployment(stack, command, fds, apk, verify, timeout)
+        elif verify:
+            command.extend(["/usr/bin/python3", "-I", "-B", "-c", _VERIFY])
         command.extend(["/sdk/emulator/emulator", "-avd", "Fission", "-port", "5554", "-cores", "4",
                         "-accel", "on", "-gpu", "software", "-feature", "-ModemSimulator",
                         "-no-metrics", "-no-snapshot", "-no-audio",
                         "-camera-back", "none", "-camera-front", "none"])
         if verify:
             command.extend(["-no-window", "-no-boot-anim"])
-        with _child(command, pass_fds=fds, env={"PATH": os.defpath}) as guest:
+        output = subprocess.PIPE if apk is not None else subprocess.DEVNULL
+        with _child(command, pass_fds=fds, env={"PATH": os.defpath}, stdout=output) as guest:
+            if apk is not None:
+                stack.callback(guest.stdout.close)
             if verify:
                 try:
-                    guest.wait(timeout=timeout)
+                    guest.wait(timeout=timeout if apk is None else timeout + 300)
                 except subprocess.TimeoutExpired:
-                    raise RuntimeError("Timed out waiting for Android to finish booting.") from None
+                    raise RuntimeError("Timed out waiting for Android verification.") from None
             else:
                 while guest.poll() is None:
                     if server.poll() is not None:
@@ -318,4 +352,8 @@ def launch(image, *, sdk=None, verify=False, timeout=300):
                     except subprocess.TimeoutExpired:
                         continue
             if guest.returncode:
+                if apk is not None and guest.returncode in _DEPLOY_ERRORS:
+                    raise RuntimeError(_DEPLOY_ERRORS[guest.returncode])
                 raise RuntimeError("Android stopped unexpectedly. Check the SDK, KVM and bubblewrap support.")
+            if apk is not None:
+                return _result(guest.stdout)
