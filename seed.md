@@ -204,6 +204,41 @@ or a developer's working VM. See [resource limits](docs/adr/0049-workstation-res
 [Android isolation](docs/adr/0050-android-emulator.md) and
 [hub bindings](docs/adr/0051-development-hub.md).
 
+### Verify Android app deployment
+
+Use a Linux host with the [Android prerequisites](readme.md#run-a-disposable-android-device)
+and the [demo build tools](tests/android-demo/readme.md). Keep build
+output outside the checkout. No existing AVD or device is needed.
+
+```sh
+python3 -I -B -m unittest discover -s tests -p 'test_android*.py' -v
+FISSION_TEST_HUB=1 tests/desk-smoke.sh
+tests/android-deploy.sh android-36/google_apis/x86_64
+```
+
+The last command opts into a cold boot. Set `FISSION_LAUNCHER` to the
+absolute path of a packaged `bin/fission` to test the relocated build.
+The script builds and signs the demo in a temporary directory, rejects
+a mismatched digest, then checks the application ID, digest, size,
+unchanged source and empty private home after a verified start.
+
+Also build the demo to a fresh directory and choose **Install APK** in
+the hub. Cancel at the file picker and the review, then approve a fresh
+selection. Replace the selected file with a different build **while
+review is open** to test the sealed copy. Verify the original **Touch
+test** appears. Tap **Send pulse** and confirm the count advances.
+Close the emulator, check the hub returns and start a fresh device to
+check isolation. A file containing only an APK header must fail at the
+package manager without reporting a launch.
+
+An ordinary Android launcher activity can lack a DEFAULT intent filter.
+On API 36 a package-only activity start failed even though the launcher
+was valid. Resolve MAIN and LAUNCHER inside the selected package first,
+then validate and start the resulting component explicitly. Check both
+the command status and the reported package. Never route shell commands
+or unrestricted output through the desktop. See
+[ADR 0052](docs/adr/0052-android-deployment.md).
+
 ### Verify the first boot after installation
 
 Run `FISSION_TEST_SAVED=1 tests/desk-smoke.sh` with `qemu-img` available.

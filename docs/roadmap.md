@@ -265,11 +265,16 @@
   write and restartable disk at the maximum settings.
 - [Android Emulator](adr/0050-android-emulator.md) starts isolated x86_64
   SDK devices. Android 36 reached the home screen and app drawer. Host
-  debugging, application installation and saved device data remain open.
+  debugging and saved device data remain open.
 - [Development hub](adr/0051-development-hub.md) groups images from
   multiple folders. A Windows 11 installer reached Setup on KVM with
   UEFI. A full installation still needs virtual TPM, Secure Boot and
   driver validation. macOS and iOS are reference-only on Linux.
+
+- [Android deployment](adr/0052-android-deployment.md) accepts one
+  reviewed, signed APK on a fresh SDK image. The private Android worker
+  verifies the installed digest and a successful launcher activity start.
+  The hub and command line use the same deployment path.
 
 ## Remaining release work
 
@@ -284,6 +289,6 @@
 3. **Ship on Anomalous.** Replace the Linux development adapter with a native
    provider, sign a Reliquary and verify normal installation and execution.
 4. **Complete platform coverage.** Verify a Windows installation and
-   restart. Add reviewed deployment to disposable Android guests. Pair
+   restart. Extend Android testing to split packages and app diagnostics. Pair
    with a Mac for macOS virtualization and Xcode simulator or device
    testing, with explicit target selection and revocable access.
