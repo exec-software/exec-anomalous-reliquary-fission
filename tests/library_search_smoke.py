@@ -71,6 +71,8 @@ def exercise(launcher, base):
         xdo("key", "Escape")
         review(first)
         listing(1, "")
+        xdo("key", "n", "f", "Escape", "r")
+        listing(2, "")  # Leaving an untouched field keeps the current page.
         xdo("key", "Escape")
     print("Verified live search, pointer cancellation, filtered pages, refresh, setup return and clearing.")
 

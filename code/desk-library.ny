@@ -98,11 +98,15 @@ fn select_slot(v: shelf, slot: i32) -> text
   return "review " + number(slot + 1)
 end fn
 
-fn tab(c: canvas, left: i32, width: i32, name: text, title: text, key: text, selected: text)
-  let current = selected == name
+fn shortcut(v: shelf, key: text) -> text
+  return if v.editing then "" else key end if
+end fn
+
+fn tab(c: canvas, left: i32, width: i32, name: text, title: text, key: text, v: shelf)
+  let current = v.category == name
   let ink = if current or c.hover == name then role_display else role_ink end if
   label(c, left + 8, 233, title, text_label, ink)
-  label(c, left + width - 21, 237, key, text_ambient, ink)
+  label(c, left + width - 21, 237, shortcut(v, key), text_ambient, ink)
   if current or c.hover == name then
     let mark = if current then role_accent else role_ink end if
     c.page = fill(c.page, depth_surface, mark, left, 278, width, 4)
@@ -144,7 +148,7 @@ fn format_label(kind: text) -> text
   return "-"
 end fn
 
-fn draw_item(c: canvas, top: i32, row: i32, fields: vec<text>)
+fn draw_item(c: canvas, top: i32, row: i32, fields: vec<text>, v: shelf)
   let category = vec_get(fields, 0).unwrap()
   let state = vec_get(fields, 4).unwrap()
   let active = state == "ready" and c.hover == "review " + number(row + 1)
@@ -153,7 +157,7 @@ fn draw_item(c: canvas, top: i32, row: i32, fields: vec<text>)
   let y = top + 20
   if active then c.page = fill(c.page, depth_surface, role_accent, 43, top + 9, 3, 50) end if
   stroke(c, 43, top, 957, top, role_line)
-  if state == "ready" then label(c, 58, y + 3, number(row + 1), text_ambient, role_ink) end if
+  if state == "ready" and not v.editing then label(c, 58, y + 3, number(row + 1), text_ambient, role_ink) end if
   item_icon(c, category, top + 34, mark)
   # Keep the host's disambiguating suffix visible even on a long disc name.
   let name = vec_get(fields, 1).unwrap()
@@ -203,15 +207,19 @@ end fn
 fn draw_library(output: i64, v: shelf, hover: text) -> text
   let c = desk_chrome(0, v.dark, hover, not v.editing)
   label(c, 43, 116, "Machine library", text_reading, role_display)
-  label(c, 43, 176, v.folder, text_ambient, role_ink)
+  if v.folder.len() > 30 then
+    label(c, 43, 176, v.folder, text_ambient, role_ink)
+  else
+    label(c, 43, 172, v.folder, text_label, role_ink)
+  end if
   draw_search(c, v)
-  button(c, 765, 127, "choose", "Open image", "O", true)
+  button(c, 765, 127, "choose", "Open image", shortcut(v, "O"), true)
   stroke(c, 43, 280, 957, 280, role_line)
-  tab(c, 43, 77, "all", "All", "0", v.category)
-  tab(c, 138, 118, "machine", "Machines", "M", v.category)
-  tab(c, 274, 120, "snapshot", "Snapshots", "B", v.category)
-  tab(c, 412, 114, "archive", "Archives", "E", v.category)
-  tab(c, 544, 94, "iso", "ISOs", "I", v.category)
+  tab(c, 43, 77, "all", "All", "0", v)
+  tab(c, 138, 118, "machine", "Machines", "M", v)
+  tab(c, 274, 120, "snapshot", "Snapshots", "B", v)
+  tab(c, 412, 114, "archive", "Archives", "E", v)
+  tab(c, 544, 94, "iso", "ISOs", "I", v)
   label(c, 813, 233, v.free + " free", text_label, role_ink)
   label(c, 120, 301, "NAME", text_ambient, role_ink)
   label(c, 512, 301, "TYPE", text_ambient, role_ink)
@@ -221,7 +229,7 @@ fn draw_library(output: i64, v: shelf, hover: text) -> text
   let offset = (v.page - 1) * per_page
   let mut row: i32 = 0
   while row < per_page and row + offset < total
-    draw_item(c, 338 + row * 70, row, vec_get(v.visible, row + offset).unwrap().fields)
+    draw_item(c, 338 + row * 70, row, vec_get(v.visible, row + offset).unwrap().fields, v)
     row = row + 1
   end while
   if total == 0 then
@@ -242,17 +250,18 @@ fn draw_library(output: i64, v: shelf, hover: text) -> text
   let pages = last_page(v)
   let back = if v.page > 1 then "previous" else "" end if
   let ahead = if v.page < pages then "next" else "" end if
-  sized_button(c, 43, 792, 140, back, "Previous", "P", false)
-  sized_button(c, 200, 792, 140, ahead, "Next", "N", false)
+  sized_button(c, 43, 792, 140, back, "Previous", shortcut(v, "P"), false)
+  sized_button(c, 200, 792, 140, ahead, "Next", shortcut(v, "N"), false)
   label(c, 373, 815, "Page " + number(v.page) + " of " + number(pages), text_label, role_ink)
-  sized_button(c, 627, 792, 155, "refresh", "Refresh", "R", false)
+  sized_button(c, 627, 792, 155, "refresh", "Refresh", shortcut(v, "R"), false)
   let searching = v.editing or v.query != ""
   sized_button(c, 802, 792, 155, "close", "Close", if searching then "" else "ESC" end if, false)
   let suffix = if total == 1 then " item" else " items" end if
   let count = if v.category == "all" and v.query == "" then number(total) + suffix + " in folder"
               else number(total) + " of " + number(vec_length(v.rows)) + " items" end if
   label(c, 43, 945, count, text_label, role_ink)
-  let tip = if v.editing then "Enter to finish typing. Esc to clear the search."
+  let tip = if v.editing and v.query.len() == query_limit then "32 character limit. Backspace to edit."
+            else if v.editing then "Enter to use shortcuts. Esc to clear the search."
             else if v.query != "" then "F to edit the search. Esc to clear it."
             else if total > 0 then "Choose a row or press 1-6 to review before boot."
             else "Refresh after adding a machine, ISO or backup." end if
@@ -286,9 +295,9 @@ fn library_target(v: shelf, x: i32, y: i32) -> text
 end fn
 
 fn library_key(v: shelf, key: i64) -> text
-  if key == 27 and (v.editing or v.query != "") then return "clear" end if
+  if key == 27 and v.query != "" then return "clear" end if
   if v.editing then
-    if key == 13 then return "finish" end if
+    if key == 13 or key == 27 then return "finish" end if
     if key == 8 and v.query != "" then return "erase" end if
     return ""
   end if
