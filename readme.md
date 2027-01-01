@@ -120,7 +120,9 @@ must report a successful launcher activity start for that package.
 `verify` reports `app_started`, the package ID, size and digest, then
 discards the device. A successful start alone cannot tell you whether the
 app keeps running. Use `run` to interact with it until you close the
-window. An image's first-run screens may also appear during cold boot.
+window. Closing the outer display before launch confirmation reports
+`cancelled` and exits with status 130. After confirmation, `closed`
+includes the package ID. An image's first-run screens may also appear.
 
 This path requires bubblewrap with `--ro-bind-data`, a compatible APK
 with a launcher activity and a device with the required CPU architecture.

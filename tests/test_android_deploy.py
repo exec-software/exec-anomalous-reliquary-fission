@@ -63,6 +63,14 @@ class ApkReviewTests(unittest.TestCase):
         with self.assertRaises(OSError), android.prepare_apk(alias / self.file.name):
             self.fail("linked parent accepted")
 
+    def test_require_every_content_seal_and_allow_additional_kernel_seals(self):
+        with android.prepare_apk(self.file) as apk:
+            with patch("android.fcntl.fcntl", return_value=android._SEALS | 0x20), apk.reader() as reader:
+                self.assertEqual(reader.read(), self.content)
+            with patch("android.fcntl.fcntl", return_value=android._SEALS & ~android.fcntl.F_SEAL_WRITE), \
+                    self.assertRaises(ValueError):
+                apk.reader()
+
     def test_mutating_source_cannot_change_the_snapshot_during_copy(self):
         digest = hashlib.sha256()
         def update(block):
@@ -165,6 +173,26 @@ class DeploymentTests(unittest.TestCase):
 
 
 class AndroidLauncherTests(unittest.TestCase):
+    def test_closing_outer_window_preserves_report_or_cancels_before_start(self):
+        from io import BytesIO
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "demo.apk"
+            path.write_bytes(b"PK\x03\x04fixture")
+            for report, expected in ((b"org.example.App\n", "org.example.App"), (b"", None)):
+                server = Mock()
+                server.poll.return_value = 0
+                process = Mock(stdout=BytesIO(report), returncode=-15)
+                process.poll.return_value = None
+                with android.prepare_apk(path) as apk, patch("android._sandbox", return_value=([], ())), \
+                        patch("android._display", return_value=(server, [])), \
+                        patch("android.subprocess.Popen", return_value=process):
+                    self.assertEqual(android.launch("example", apk=apk), expected)
+                process.terminate.assert_called_once()
+                self.assertTrue(process.stdout.closed)
+            with self.assertRaises(RuntimeError):
+                android._result(BytesIO(b"unfinished"), allow_cancel=True)
+
     def test_namespace_receives_only_the_sealed_apk_and_fixed_worker(self):
         from contextlib import ExitStack
         from unittest.mock import Mock

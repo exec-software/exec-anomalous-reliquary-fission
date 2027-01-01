@@ -764,6 +764,10 @@ def main(args):
             else:
                 with android.prepare_apk(args.apk, args.apk_sha256) as apk:
                     package = android.launch(args.image, verify=verify, apk=apk)
+                    if package is None:
+                        emit("android", image=args.image, result="cancelled",
+                             apk_sha256=apk.sha256, apk_bytes=apk.size)
+                        return 130
                     emit("android", image=args.image, result="app_started" if verify else "closed",
                          package=package, apk_sha256=apk.sha256, apk_bytes=apk.size)
         return 0

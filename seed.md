@@ -239,6 +239,12 @@ the command status and the reported package. Never route shell commands
 or unrestricted output through the desktop. See
 [ADR 0052](docs/adr/0052-android-deployment.md).
 
+Check required file seals as a bit mask. Some Linux configurations add
+an execution seal to a new memory file. Also test closing the outer
+Xephyr window before and after the worker reports a package. Reap the
+private namespace before reading the result so closure neither blocks
+on a live writer nor discards an already confirmed application ID.
+
 ### Verify the first boot after installation
 
 Run `FISSION_TEST_SAVED=1 tests/desk-smoke.sh` with `qemu-img` available.

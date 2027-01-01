@@ -35,7 +35,7 @@ class PreparedApk:
     def reader(self):
         """Open a fresh cursor on the sealed copy, even if the build path changed."""
         fd = self._source.fileno()
-        if (fcntl.fcntl(fd, fcntl.F_GET_SEALS) != _SEALS or os.fstat(fd).st_size != self.size
+        if (fcntl.fcntl(fd, fcntl.F_GET_SEALS) & _SEALS != _SEALS or os.fstat(fd).st_size != self.size
                 or not re.fullmatch(r"[0-9a-f]{64}", self.sha256)):
             raise ValueError("Invalid Android application snapshot.")
         return open(f"/proc/self/fd/{fd}", "rb", buffering=0)
@@ -307,8 +307,10 @@ def _deployment(stack, command, fds, apk, verify, timeout):
     return (*fds, application.fileno(), worker.fileno())
 
 
-def _result(stream):
+def _result(stream, *, allow_cancel=False):
     data = stream.read(257)
+    if allow_cancel and data == b"":
+        return None
     if (len(data) > 256 or
             not re.fullmatch(rb"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+\n", data)):
         raise RuntimeError("Android did not confirm which application started.")
@@ -335,6 +337,7 @@ def launch(image, *, sdk=None, verify=False, timeout=300, apk=None):
         if verify:
             command.extend(["-no-window", "-no-boot-anim"])
         output = subprocess.PIPE if apk is not None else subprocess.DEVNULL
+        window_closed = False
         with _child(command, pass_fds=fds, env={"PATH": os.defpath}, stdout=output) as guest:
             if apk is not None:
                 stack.callback(guest.stdout.close)
@@ -346,14 +349,20 @@ def launch(image, *, sdk=None, verify=False, timeout=300, apk=None):
             else:
                 while guest.poll() is None:
                     if server.poll() is not None:
-                        return
+                        window_closed = True
+                        break
                     try:
                         guest.wait(timeout=0.25)
                     except subprocess.TimeoutExpired:
                         continue
-            if guest.returncode:
-                if apk is not None and guest.returncode in _DEPLOY_ERRORS:
-                    raise RuntimeError(_DEPLOY_ERRORS[guest.returncode])
-                raise RuntimeError("Android stopped unexpectedly. Check the SDK, KVM and bubblewrap support.")
-            if apk is not None:
-                return _result(guest.stdout)
+        # Stop the namespace before draining its bounded report. Closing
+        # Xephyr must preserve an already-confirmed start and distinguish
+        # a cancelled cold boot from a successful deployment.
+        if not verify and not window_closed:
+            window_closed = server.poll() is not None
+        if apk is not None and guest.returncode in _DEPLOY_ERRORS and not window_closed:
+            raise RuntimeError(_DEPLOY_ERRORS[guest.returncode])
+        if guest.returncode and not window_closed:
+            raise RuntimeError("Android stopped unexpectedly. Check the SDK, KVM and bubblewrap support.")
+        if apk is not None:
+            return _result(guest.stdout, allow_cancel=window_closed)
