@@ -23,6 +23,9 @@ relative trackpad still requires one relative mouse. Use the relative option
 for that workflow. VirGL needs compatible host graphics and guest drivers,
 and can use software rendering. The GPU choice increases the guest's access
 to the host graphics stack. It is separate from KVM and lasts for one boot.
+With some VirGL displays QEMU cannot read back a frame. Refuse that
+capture and keep interactive control. Losing monitor synchronization
+still ends the session. A requested verification capture remains mandatory.
 
 ## Verification
 

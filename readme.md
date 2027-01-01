@@ -78,7 +78,9 @@ All three switches require `--window`. Omit `--gpu` if your QEMU build
 or host display cannot initialize OpenGL. A successful boot alone does
 not prove hardware rendering. In the guest, check the renderer with
 `glxinfo -B`. Look for VirGL backed by your GPU. LLVMpipe indicates
-software rendering.
+software rendering. Some accelerated displays cannot provide a still
+through QEMU. If the desk preview is unavailable, use the separate
+window. A declined `screen` command in `run` leaves the session running.
 
 ### Choose BIOS or UEFI
 

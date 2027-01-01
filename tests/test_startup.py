@@ -28,6 +28,26 @@ from test_media import change_payload, hybrid_disc
 
 
 class PlannerTests(unittest.TestCase):
+    def test_refused_frame_keeps_interactive_guest_alive_but_lost_monitor_is_fatal(self):
+        for error in (host.CaptureError("No readable scanout"), host.MonitorError("lost monitor")):
+            session = Mock()
+            session.process.poll.return_value = None
+            act = Mock(side_effect=[error, None, None])
+            emit = Mock()
+            with tempfile.TemporaryFile() as stream, patch.object(sys, "stdin", stream):
+                stream.write(b"screen\nstatus\nshutdown\n")
+                stream.seek(0)
+                if isinstance(error, host.CaptureError):
+                    host.interactive(session, act, emit)
+                    emit.assert_called_once_with("refused", reason="No readable scanout")
+                    self.assertEqual([entry.args for entry in act.call_args_list],
+                                     [("screen",), ("status",), ("shutdown",)])
+                else:
+                    with self.assertRaisesRegex(host.MonitorError, "lost monitor"):
+                        host.interactive(session, act, emit)
+                    act.assert_called_once_with("screen")
+                    emit.assert_not_called()
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

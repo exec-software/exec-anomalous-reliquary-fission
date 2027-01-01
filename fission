@@ -30,7 +30,7 @@ from machine import (Machine, Snapshot, capacity_bytes, check_machine_path, crea
                      default_firmware, open_machine, open_snapshot, restore_snapshot, verify_snapshot)
 from media import MediaChanged, check_source, open_media
 from monitor import MonitorError
-from provider import Refused, has_ovmf, inspect_variables, launch
+from provider import CaptureError, Refused, has_ovmf, inspect_variables, launch
 from resources import Defaults, Resources
 from storage import MAX_GIB, StorageError, storage
 from toolchain import planner_sdk, sdk_path
@@ -276,7 +276,9 @@ def interactive(session, act, emit):
                 continue
             try:
                 act(action)
-            except Refused as exc:
+            except (Refused, CaptureError) as exc:
+                # A VirGL scanout may have no readable CPU framebuffer.
+                # A declined capture leaves the monitor and guest usable.
                 emit("refused", reason=str(exc))
                 continue
             if action == "shutdown":
