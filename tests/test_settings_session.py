@@ -89,6 +89,14 @@ class SettingsSessionTests(unittest.TestCase):
         self.assertEqual(rows[-1]["state"], "stopped")
         self.assertEqual(self.settings(self.machine), expected)
 
+    def test_workstation_limits_persist_across_launch_plans(self):
+        expected = (True, 16384, 8, "auto", self.auto)
+        self.assertEqual(self.settings(self.entry, "--memory", "16384", "--cpus", "8"), expected)
+        self.invoke("configure", self.machine, "--memory", "16385", refused=True)
+        self.assertEqual(self.settings(self.machine), expected)
+        plan, = self.invoke("inspect", self.machine)
+        self.assertEqual((plan["memory_mib"], plan["cpus"]), (16384, 8))
+
     def test_partial_updates_overrides_reset_and_disk_only_recovery(self):
         defaults = (False, 256, 1, "auto", self.auto)
         self.assertEqual(self.settings(self.machine), defaults)
@@ -103,7 +111,7 @@ class SettingsSessionTests(unittest.TestCase):
             return {p.relative_to(self.machine): p.read_bytes() for p in self.machine.rglob("*") if p.is_file()}
 
         before = contents()
-        self.invoke("configure", self.machine, "--memory", "128", "--cpus", "5", refused=True)
+        self.invoke("configure", self.machine, "--memory", "128", "--cpus", "9", refused=True)
         self.assertEqual(contents(), before)
         self.assertEqual(self.settings(self.machine), expected)
 

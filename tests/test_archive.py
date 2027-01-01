@@ -3,10 +3,12 @@
 
 """Bounded, offline backup and recovery on Linux and removable storage."""
 
+from dataclasses import replace
 import fcntl
 import hashlib
 import os
 from pathlib import Path
+import shutil
 import stat
 import sys
 import tempfile
@@ -21,7 +23,7 @@ from archives import create_archive, read_archive
 from machine import capacity_bytes, create_machine, create_snapshot, open_machine, open_snapshot
 from media import open_media
 from storage import GIB, StorageError, storage
-from test_media import bios_disk, qcow_header
+from test_media import bios_disk, hybrid_disc, qcow_header
 
 
 def sealed(data):
@@ -72,6 +74,34 @@ class ArchiveTests(unittest.TestCase):
             self.assertLess(os.fstat(disk.fd).st_blocks * 512, len(data))
             self.assertEqual(os.pread(disk.fd, len(data), 0), data)
 
+    @unittest.skipUnless(shutil.which("qemu-img"), "Needs qemu-img")
+    def test_large_sparse_install_snapshot_archive_and_restore(self):
+        source = self.root / "Install.iso"
+        source.write_bytes(hybrid_disc())
+        with open_media(source) as iso, create_machine(self.source, iso, 256 * GIB, disk_format="qcow2"):
+            pass
+        with open_machine(self.source) as disk:
+            create_snapshot(self.snapshot, disk)
+        result = create_archive(self.snapshot, self.output)
+        self.assertEqual(result.capacity, 256 * GIB)
+        self.assertLess(result.length, GIB)
+        self.assertEqual(read_archive(self.output, destination=self.target), result)
+        with open_machine(self.target) as disk:
+            self.assertEqual((disk.kind, disk.size), ("qcow2", 256 * GIB))
+            self.assertLess(os.fstat(disk.fd).st_blocks * 512, GIB)
+        self.assertEqual(storage(self.root).used, 3 * 256 * GIB)
+
+    def test_archive_header_bounds_large_raw_and_qcow2_lengths(self):
+        # Check the byte counts alone, without hashing a full 256 GiB raw disk.
+        for kind, length in (("raw", 256 * GIB), ("qcow2", 257 * GIB)):
+            info = archives.Archive(kind, 256 * GIB, length, "0" * 64, 0)
+            self.output.write_bytes(sealed(info.header() + b"x"))
+            with self.output.open("rb") as stream:
+                self.assertEqual(archives._header(stream.fileno()).length, length)
+            self.output.write_bytes(sealed(replace(info, length=length + 1).header() + b"x"))
+            with self.output.open("rb") as stream, self.assertRaisesRegex(ValueError, "length"):
+                archives._header(stream.fileno())
+
     def test_incompressible_blocks_and_uppercase_extension(self):
         data = bios_disk() + os.urandom(2 * 1024**2)
         self.save(data)
@@ -90,7 +120,7 @@ class ArchiveTests(unittest.TestCase):
         for bad in (b"", header, header + body[:-1], header + body + b"x", header + body * 2,
                     header + zlib.compress(data[:-1]), header + zlib.compress(bytes(65536)),
                     header.replace(b"raw", b"iso") + body, header.replace(b"512", b"0512") + body,
-                    header.replace(b"512", b"513") + body, header.replace(b"512", b"34359738880") + body,
+                    header.replace(b"512", b"513") + body, header.replace(b"512", b"274877907456") + body,
                     header.replace(b"raw 512", b"raw 1024") + body,
                     header.replace(b"v1", b"v2") + body, header + zlib.compress(bytes(512))):
             with self.subTest(size=len(bad), prefix=bad[:34]):

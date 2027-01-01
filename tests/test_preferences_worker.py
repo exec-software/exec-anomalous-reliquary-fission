@@ -77,9 +77,9 @@ class PreferencesWorkerTests(unittest.TestCase):
         self.store.rename(pinned)
         self.store.mkdir(mode=0o700)
         self.invoke(self.vm, "read", expect="1 64:1:auto")
-        self.invoke(self.vm, "write", "1", "4096:4:tcg", expect="2 4096:4:tcg")
+        self.invoke(self.vm, "write", "1", "16384:8:auto", expect="2 16384:8:auto")
         self.invoke(self.native, "write", "1", "defaults")
-        self.invoke(self.native, "read", expect="2 4096:4:tcg")
+        self.invoke(self.native, "read", expect="2 16384:8:auto")
         self.invoke(self.native, "write", "2", "defaults", expect="3 defaults")
         self.invoke(self.vm, "read", expect="3 defaults")
         self.invoke(self.vm, "write", "3", "768:3:auto", expect="4 768:3:auto")
@@ -88,7 +88,7 @@ class PreferencesWorkerTests(unittest.TestCase):
         self.assertEqual({p.name for p in pinned.iterdir()}, {"settings.lock", "settings.bin"})
 
     def test_refuse_noncanonical_requests_before_creating_a_store(self):
-        for value in ("defaults", "63:1:auto", "4097:1:auto", "064:1:auto", "64:0:auto", "64:5:auto",
+        for value in ("defaults", "63:1:auto", "16385:1:auto", "064:1:auto", "64:0:auto", "64:9:auto",
                       "64:01:auto", "64:1:kvm", "64:1:auto:", "64:1:tcg\n", "64:1:auto|", "64:1: tcg"):
             with self.subTest(value=value):
                 self.invoke(self.native, "create", "0", value)

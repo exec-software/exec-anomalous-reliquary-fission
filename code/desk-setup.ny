@@ -231,7 +231,7 @@ fn draw_setup(output: i64, p: settings, edge: i32, hover: text) -> text
       label(c, 43, 627, if p.qcow2 then "The guest needs a VirtIO disk driver."
             else "Install from this CD onto a new saved disk." end if, text_label, role_accent)
       step(c, 43, 679, "New disk", Convert.i64_to_text(p.capacity) + " GiB",
-           if p.capacity > 1 then "smaller" else "" end if, if p.capacity < 32 then "larger" else "" end if)
+           if p.capacity > 1 then "smaller" else "" end if, if p.capacity < 256 then "larger" else "" end if)
     else if creating then
       label(c, 43, 641, "Keep changes in an independent copy.", text_label, role_accent)
       label(c, 43, 695, "The original disk stays unchanged.", text_label, role_ink)
@@ -258,9 +258,9 @@ fn draw_setup(output: i64, p: settings, edge: i32, hover: text) -> text
     label(c, x, 222, "New session", text_reading, role_display)
   end if
   step(c, x, 318, "Memory", Convert.i64_to_text(p.memory) + " MiB",
-       if p.memory > 64 then "less" else "" end if, if p.memory < 4096 then "more" else "" end if)
+       if p.memory > 64 then "less" else "" end if, if p.memory < 16384 then "more" else "" end if)
   step(c, x, 418, "Processors", Convert.i64_to_text(p.cores) + if p.cores == 1 then " vCPU" else " vCPUs" end if,
-       if p.cores > 1 then "fewer" else "" end if, if p.cores < 4 then "add" else "" end if)
+       if p.cores > 1 then "fewer" else "" end if, if p.cores < 8 then "add" else "" end if)
   stroke(c, x, 514, 957, 514, role_line)
   let engine = if p.kvm then "KVM" else "TCG" end if
   toggle(c, x, 545, "Acceleration", if p.hardware then engine else "TCG only" end if,
@@ -334,16 +334,16 @@ fn target_at(p: settings, edge: i32, x: i32, y: i32) -> text
   if p.switchable and x >= 247 and x <= 457 and y >= 371 and y <= 447 then return "firmware" end if
   if p.storage == "create" and p.profile == "iso" and y >= 679 and y <= 744 then
     if x >= 353 and x <= 399 and p.capacity > 1 then return "smaller" end if
-    if x >= 410 and x <= 456 and p.capacity < 32 then return "larger" end if
+    if x >= 410 and x <= 456 and p.capacity < 256 then return "larger" end if
   end if
   let minus = pos >= 310 and pos <= 356
   let plus = pos >= 367 and pos <= 413
   if y >= 318 and y <= 383 then
     if minus and p.memory > 64 then return "less" end if
-    if plus and p.memory < 4096 then return "more" end if
+    if plus and p.memory < 16384 then return "more" end if
   else if y >= 418 and y <= 483 then
     if minus and p.cores > 1 then return "fewer" end if
-    if plus and p.cores < 4 then return "add" end if
+    if plus and p.cores < 8 then return "add" end if
   else if pos >= 0 and pos <= 413 then
     if y >= 545 and y <= 610 and p.hardware then return "engine" end if
     if pos <= 142 and y >= 639 and y <= 715 and p.console == "1" then return "options" end if
@@ -392,7 +392,7 @@ end fn
 # adjacent standard step without crossing the launch limits.
 fn memory_step(current: i64, upward: bool) -> i64
   let mut amount: i64 = 64
-  while amount < 4096
+  while amount < 16384
     if upward and amount > current then return amount end if
     if not upward and amount * 2 >= current then return amount end if
     amount = amount * 2
@@ -567,9 +567,9 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
       return ""
     end if
     if action == "less" and p.memory > 64 then p.memory = memory_step(p.memory, false) end if
-    if action == "more" and p.memory < 4096 then p.memory = memory_step(p.memory, true) end if
+    if action == "more" and p.memory < 16384 then p.memory = memory_step(p.memory, true) end if
     if action == "fewer" and p.cores > 1 then p.cores = p.cores - 1 end if
-    if action == "add" and p.cores < 4 then p.cores = p.cores + 1 end if
+    if action == "add" and p.cores < 8 then p.cores = p.cores + 1 end if
     if action == "engine" and p.hardware then p.kvm = not p.kvm end if
     if action == "firmware" and p.switchable then
       p.firmware = if p.firmware == "uefi" then "bios" else "uefi" end if
@@ -587,7 +587,7 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
     if p.storage == "create" and p.profile == "iso" then
       if action == "format" then p.qcow2 = not p.qcow2 end if
       if action == "smaller" and p.capacity > 1 then p.capacity = p.capacity / 2 end if
-      if action == "larger" and p.capacity < 32 then p.capacity = p.capacity * 2 end if
+      if action == "larger" and p.capacity < 256 then p.capacity = p.capacity * 2 end if
     end if
     if action == "console" then
       p.relative = false

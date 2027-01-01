@@ -75,7 +75,7 @@ class MachineTests(unittest.TestCase):
         with open_media(self.source) as iso:
             self.assertEqual(capacity_bytes(iso), 0)
             with create_machine(self.machine, iso, MAX_DISK_BYTES) as live:
-                self.assertEqual((live.kind, live.size), ("raw", 32 * GIB))
+                self.assertEqual((live.kind, live.size), ("raw", 256 * GIB))
                 self.assertEqual(os.pread(live.fd, 512, 0), bytes(512))
                 self.assertLess(os.fstat(live.fd).st_blocks * 512, GIB)
                 os.pwrite(live.fd, b"end", live.size - 3)

@@ -41,11 +41,11 @@ pub fn plan_launch(media: text, memory: text, cores: text, requested: text,
   end if
   let ram = resource(memory, default_memory)
   let cpus = resource(cores, default_cores)
-  if ram < 64 or ram > 4096 then
-    return Result.Error("Memory must be a whole number from 64 to 4096 MiB.")
+  if ram < 64 or ram > 16384 then
+    return Result.Error("Memory must be a whole number from 64 to 16384 MiB.")
   end if
-  if cpus < 1 or cpus > 4 then
-    return Result.Error("Choose between 1 and 4 virtual CPUs.")
+  if cpus < 1 or cpus > 8 then
+    return Result.Error("Choose between 1 and 8 virtual CPUs.")
   end if
   let mut accelerator = requested
   if accelerator == "auto" then
@@ -168,12 +168,13 @@ test "reject unknown formats and unavailable or excessive resources"
   assert.true(plan_launch("path", "auto", "auto", "auto", true).is_error())
   assert.true(plan_launch("iso", "64", "1", "kvm", false).is_error())
   assert.true(plan_launch("iso", "64", "1", "-device", true).is_error())
-  assert.true(plan_launch("raw", "4097", "1", "auto", true).is_error())
+  assert.true(plan_launch("raw", "16385", "1", "auto", true).is_error())
   assert.true(plan_launch("raw", "63", "1", "auto", true).is_error())
   assert.true(plan_launch("raw", "256", "0", "auto", true).is_error())
-  assert.true(plan_launch("raw", "256", "5", "auto", true).is_error())
+  assert.true(plan_launch("raw", "256", "9", "auto", true).is_error())
   assert.true(plan_launch("raw", "256", "1.0", "auto", true).is_error())
   assert.true(plan_launch("raw", "64", "4", "auto", true).is_ok())
+  assert.true(plan_launch("raw", "16384", "8", "auto", true).is_ok())
 end test
 
 test "require a fresh state for each lifecycle operation"
@@ -212,16 +213,16 @@ pub fn saved_capacity(media: text, measured: text, requested: text) -> Result<i6
   let gib: i64 = 1073741824
   if media == "iso" then
     let amount = resource(requested, 8)
-    if measured != "0" or amount < 1 or amount > 32 then
-      return Result.Error("Choose a blank disk of 1 to 32 whole GiB.")
+    if measured != "0" or amount < 1 or amount > 256 then
+      return Result.Error("Choose a blank disk of 1 to 256 whole GiB.")
     end if
     return Result.Ok(amount * gib)
   end if
   if media != "raw" and media != "qcow2" then return Result.Error("Unsupported disk format.") end if
   if requested != "auto" then return Result.Error("Only a blank installation disk can be sized.") end if
   let size = resource(measured, -1)
-  if size < 512 or size > 32 * gib or size % 512 != 0 then
-    return Result.Error("Use a sector-aligned disk of at most 32 GiB.")
+  if size < 512 or size > 256 * gib or size % 512 != 0 then
+    return Result.Error("Use a sector-aligned disk of at most 256 GiB.")
   end if
   return Result.Ok(size)
 end fn
@@ -233,12 +234,14 @@ test "preserve disk capacity and bound new installation disks"
   assert.equal(saved_capacity("iso", "0", "32").unwrap(), 32 * gib)
   assert.equal(saved_capacity("raw", "512", "auto").unwrap(), 512)
   assert.equal(saved_capacity("qcow2", "34359738368", "auto").unwrap(), 32 * gib)
-  assert.true(saved_capacity("iso", "0", "33").is_error())
+  assert.equal(saved_capacity("iso", "0", "256").unwrap(), 256 * gib)
+  assert.equal(saved_capacity("qcow2", "274877906944", "auto").unwrap(), 256 * gib)
+  assert.true(saved_capacity("iso", "0", "257").is_error())
   assert.true(saved_capacity("iso", "0", "0").is_error())
   assert.true(saved_capacity("iso", "0", "01").is_error())
   assert.true(saved_capacity("iso", "0", "1.5").is_error())
   assert.true(saved_capacity("raw", "1024", "1").is_error())
   assert.true(saved_capacity("raw", "513", "auto").is_error())
-  assert.true(saved_capacity("qcow2", "34359738880", "auto").is_error())
+  assert.true(saved_capacity("qcow2", "274877907456", "auto").is_error())
   assert.true(saved_capacity("path", "512", "auto").is_error())
 end test

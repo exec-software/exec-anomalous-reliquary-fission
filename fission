@@ -142,7 +142,7 @@ def parse_args():
     create = commands.add_parser("create", help="create an independent writable machine without booting it")
     create.add_argument("image", help="offline raw disk, standalone qcow2 or installer ISO")
     create.add_argument("destination", type=Path, help="new NAME.fission directory")
-    create.add_argument("--capacity", metavar="GiB", default="auto", help="blank disk for an ISO, 1–32 GiB (default 8)")
+    create.add_argument("--capacity", metavar="GiB", default="auto", help="blank disk for an ISO, 1–256 GiB (default 8)")
     create.add_argument("--disk-format", choices=("raw", "qcow2"),
                         help="blank disk for an ISO only (default raw). qcow2 needs qemu-img and guest VirtIO support")
     snapshot = commands.add_parser("snapshot", help="copy the offline disk and any saved UEFI settings")
@@ -180,8 +180,8 @@ def parse_args():
         part = commands.add_parser(command, help=description, description=description)
         configuring = command == "configure"
         part.add_argument("image", help="saved .fission machine" if configuring else "offline image or saved machine")
-        part.add_argument("--memory", metavar="MiB", help="64–4096 MiB or auto")
-        part.add_argument("--cpus", metavar="N", help="1–4 virtual CPUs or auto")
+        part.add_argument("--memory", metavar="MiB", help="64–16384 MiB or auto")
+        part.add_argument("--cpus", metavar="N", help="1–8 virtual CPUs or auto")
         part.add_argument("--accel", choices=("auto", "tcg") if configuring else ("auto", "kvm", "tcg"))
         if configuring:
             part.add_argument("--reset", action="store_true", help="restore automatic profile defaults")

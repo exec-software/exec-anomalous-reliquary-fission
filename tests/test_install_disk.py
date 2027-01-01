@@ -66,7 +66,7 @@ class InstallDiskTests(unittest.TestCase):
         with patch("machine.subprocess.run") as run:
             with self.assertRaisesRegex(StorageError, "limit"):
                 self.create(2 * GIB)
-            for capacity in (0, 512, GIB - 512, 33 * GIB):
+            for capacity in (0, 512, GIB - 512, 257 * GIB):
                 with self.subTest(capacity=capacity), self.assertRaises(ValueError):
                     self.create(capacity)
             run.assert_not_called()
@@ -100,18 +100,18 @@ class InstallDiskTests(unittest.TestCase):
             with open(path, "rb") as another, self.assertRaises(BlockingIOError):
                 fcntl.flock(another, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.assertEqual(args[2:6], ["-q", "-f", "qcow2", path])
-            self.assertEqual(args[6:], [str(32 * GIB)] if args[1] == "create" else [])
+            self.assertEqual(args[6:], [str(256 * GIB)] if args[1] == "create" else [])
             calls.append(args[1])
             return run(args, **kwargs)
 
         original = self.source.read_bytes()
         with patch("machine.subprocess.run", side_effect=observe):
-            self.assertEqual(self.create(32 * GIB), "qcow2")
+            self.assertEqual(self.create(256 * GIB), "qcow2")
         self.assertEqual(calls, ["create", "check"])
-        self.assertEqual(storage(self.folder).used, 32 * GIB)
+        self.assertEqual(storage(self.folder).used, 256 * GIB)
         self.assertEqual({p.name for p in self.target.iterdir()}, {"disk.qcow2", "machine.fission"})
         with open_machine(self.target) as disk:
-            self.assertEqual((disk.kind, disk.size), ("qcow2", 32 * GIB))
+            self.assertEqual((disk.kind, disk.size), ("qcow2", 256 * GIB))
             self.assertLess(os.fstat(disk.fd).st_size, GIB)
         self.assertEqual(self.source.read_bytes(), original)
 

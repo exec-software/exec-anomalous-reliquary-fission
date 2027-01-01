@@ -21,13 +21,13 @@ end fn
 
 fn valid_resources(value: text) -> bool
   if value == "defaults" then return true end if
-  if value.len() > 11 then return false end if
+  if value.len() > 12 then return false end if
   let fields = split(value, ":")
   if vec_length(fields) != 3 then return false end if
   let memory = decimal(vec_get(fields, 0).unwrap())
   let cores = decimal(vec_get(fields, 1).unwrap())
   let engine = vec_get(fields, 2).unwrap()
-  return memory >= 64 and memory <= 4096 and cores >= 1 and cores <= 4 and
+  return memory >= 64 and memory <= 16384 and cores >= 1 and cores <= 8 and
          (engine == "auto" or engine == "tcg")
 end fn
 
