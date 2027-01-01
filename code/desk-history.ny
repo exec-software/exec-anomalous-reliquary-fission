@@ -31,7 +31,18 @@ fn valid_header(fields: vec<text>) -> bool
   return true
 end fn
 
-fn valid_row(fields: vec<text>) -> bool
+# The live review and its detached record must agree on the key name.
+pub fn reviewed_key(action: text) -> text
+  if action == "key-up" then return "Up" end if
+  if action == "key-down" then return "Down" end if
+  if action == "key-left" then return "Left" end if
+  if action == "key-right" then return "Right" end if
+  if action == "key-esc" then return "Esc" end if
+  if action == "key-enter" then return "Enter" end if
+  return ""
+end fn
+
+fn valid_row(fields: vec<text>, pipe: bool) -> bool
   if vec_length(fields) != 5 then return false end if
   let stamp = vec_get(fields, 0).unwrap()
   if stamp.len() != 19 then return false end if
@@ -48,7 +59,9 @@ fn valid_row(fields: vec<text>) -> bool
   let number = Convert.try_to_i64(generation).unwrap_or(0)
   if number < 1 or Convert.i64_to_text(number) != generation then return false end if
   let action = vec_get(fields, 2).unwrap()
-  if action != "status" and action != "pause" and action != "resume" and action != "shutdown" then return false end if
+  if action != "status" and action != "pause" and action != "resume" and action != "shutdown" then
+    if not pipe or reviewed_key(action) == "" then return false end if
+  end if
   let decision = vec_get(fields, 3).unwrap()
   let outcome = vec_get(fields, 4).unwrap()
   if decision == "allowed" then
@@ -70,7 +83,9 @@ fn draw_row(c: canvas, edge: i32, top: i32, fields: vec<text>)
   stroke(c, 43, top, edge - 43, top, role_line)
   stroke(c, edge + 43, top, 957, top, role_line)
   label(c, 43, y, vec_get(fields, 0).unwrap(), text_label, role_ink)
-  label(c, 219, y, capitalize(vec_get(fields, 2).unwrap()), text_label, role_display)
+  let action = vec_get(fields, 2).unwrap()
+  let key = reviewed_key(action)
+  label(c, 219, y, if key == "" then capitalize(action) else key + " key" end if, text_label, role_display)
   label(c, 320, y, vec_get(fields, 1).unwrap(), text_label, role_ink)
   let mark = if decision == "allowed" then role_accent else role_ink end if
   c.page = ring(c.page, depth_surface, mark, edge + 49, y + 12, 7, false)
@@ -151,15 +166,17 @@ pub fn show_history(session: i64, output: i64, edge: i32, path: text, once: bool
     end if
   end for
   let _ = vec_push(lines, line)
-  if edge != 500 or not valid_header(split(vec_get(lines, 0).unwrap(), "|")) then
+  let header = split(vec_get(lines, 0).unwrap(), "|")
+  if edge != 500 or not valid_header(header) then
     return "Invalid session header."
   end if
+  let pipe = vec_get(header, 1).unwrap() == "pipe"
   let total = vec_length(lines) - 1
   let mut index: i32 = 1
   let mut allowed: i64 = 0
   while index <= total
     let fields = split(vec_get(lines, index).unwrap(), "|")
-    if not valid_row(fields) then return "Invalid assistant request record." end if
+    if not valid_row(fields, pipe) then return "Invalid assistant request record." end if
     if vec_get(fields, 3).unwrap() == "allowed" then allowed = allowed + 1 end if
     index = index + 1
   end while

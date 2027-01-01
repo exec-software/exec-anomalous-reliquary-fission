@@ -26,6 +26,8 @@ INCARNATION = "private-guest-binding"
 TAG = "decision-70"
 ISSUE = f"issue status {SCOPE} 100 200 {INCARNATION} {TAG}"
 CONSUME = f"consume status {SCOPE} 110 1 {INCARNATION} {TAG}"
+GUEST_ACTIONS = ("start", "status", "pause", "resume", "shutdown",
+                 "key-up", "key-down", "key-left", "key-right", "key-esc", "key-enter")
 
 
 def find_sdk(kit):
@@ -155,7 +157,7 @@ class AdmissionTests(unittest.TestCase):
         self.assertFalse(authorize(command, "pause", subject, lambda: next(observations), deadline))
 
     def test_each_guest_action_has_one_public_receipt(self):
-        for action in ("start", "status", "pause", "resume", "shutdown"):
+        for action in GUEST_ACTIONS:
             with self.subTest(action=action), self.decision() as send:
                 tag = "receipt-" + action
                 issue = f"issue {action} {SCOPE} 100 200 {INCARNATION} {tag}"
@@ -166,11 +168,36 @@ class AdmissionTests(unittest.TestCase):
                 send(issue, "denied")
 
     def test_attendance_is_required_for_every_guest_action(self):
-        for action in ("start", "status", "pause", "resume", "shutdown"):
+        for action in GUEST_ACTIONS:
             with self.subTest(action=action), self.decision() as send:
                 send(ISSUE.replace("status", action), "issued")
                 send(f"consume {action} {SCOPE} 110 0 {INCARNATION} {TAG}", "denied")
                 send(CONSUME.replace("status", action), "denied")
+
+    def test_navigation_requires_the_exact_key_right_and_agent(self):
+        issue = ISSUE.replace("status", "key-enter")
+        consume = CONSUME.replace("status", "key-enter")
+        for invalid in (issue.replace("key-enter", "key-a"), issue.replace("agent", "person")):
+            with self.subTest(invalid=invalid), self.decision() as send:
+                send(invalid, "denied")
+        with self.decision() as send:
+            send(issue, "issued")
+            send(consume.replace("key-enter", "key-up"), "denied")
+            send(consume, "denied")
+        self.declaration.write_bytes(self.source.replace(b"fission.vm.key.enter", b"fission.vm.key.up"))
+        with self.decision() as send:
+            send(issue, "denied")
+
+    def test_host_returns_a_verified_navigation_receipt_only_to_the_agent_session(self):
+        subject = ("tool.assistant", "agent", "session-1", "guest-7", 3, INCARNATION)
+        deadline = time.monotonic_ns() // 1_000_000 + 30_000
+        tags = []
+        self.assertTrue(authorize(self.command, "key-enter", subject, lambda: subject, deadline,
+                                  on_receipt=lambda tag: tags.append(tag) is None))
+        self.assertEqual(len(tags), 1)
+        self.assertRegex(tags[0], r"^[a-f0-9]{32}$")
+        person = ("uid.1", "person", *subject[2:])
+        self.assertFalse(authorize(self.command, "key-enter", person, lambda: person, deadline))
 
     def test_person_and_maximum_length_public_tag(self):
         tag = "z" * 128

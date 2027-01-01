@@ -73,6 +73,9 @@ class Choice(NamedTuple):
     remember: bool = False
     firmware: str = "bios"
     disk_format: str | None = None
+    relative: bool = False
+    gpu: bool = False
+    clipboard: bool = False
 
 
 def parse_setup(reply, *, boot_modes=None, iso_source=False):
@@ -80,7 +83,8 @@ def parse_setup(reply, *, boot_modes=None, iso_source=False):
         return None
     match = re.fullmatch(rb"(start|choose|cdrom|snapshot|archive|check|restore|save|reset|usage) ([1-9][0-9]{1,3}) "
                          rb"([1-4]) (kvm|tcg) ([012]) ([01]) (temporary|create|saved|snapshot|archive) "
-                         rb"(1|2|4|8|16|32)( remember)?(?: (bios|uefi)(?: (qcow2))?)?\n",
+                         rb"(1|2|4|8|16|32)( remember)?(?: (bios|uefi)(?: (qcow2))?)?"
+                         rb"(?: linux-([01])([01])([01]))?\n",
                          reply)
     if (not match or not 64 <= int(match[2]) <= 4096
             or (match[9] and match[7] != b"create")):
@@ -93,8 +97,11 @@ def parse_setup(reply, *, boot_modes=None, iso_source=False):
         raise Refused("The firmware response does not match the selected image.")
     if match[11] and (not iso_source or storage != "create" or action not in ("start", "choose")):
         raise Refused("Choose a new installation disk before selecting its format.")
+    if match[12] and (console != "1" or firmware is None or storage in ("snapshot", "archive")):
+        raise Refused("Console options require a separate guest window.")
     return Choice(action, memory, cores, engine, int(console), dark == "1", storage, capacity,
-                  bool(match[9]), firmware or "bios", "qcow2" if match[11] else None)
+                  bool(match[9]), firmware or "bios", "qcow2" if match[11] else None,
+                  match[12] == b"1", match[13] == b"1", match[14] == b"1")
 
 
 def _amount(size):
@@ -274,6 +281,10 @@ def review_machine(command, scratch, image, media, plan, kvm, assistant, previou
     iso_source = storage == "temporary" and getattr(media, "kind", None) == "iso"
     if iso_source and previous and previous.storage == "create" and previous.disk_format == "qcow2":
         fields += ("qcow2",)
+    if previous and previous.console == 1 and boot_modes is not None:
+        options = (previous.relative, previous.gpu, previous.clipboard)
+        if any(options):
+            fields += ("linux-" + "".join(str(int(value)) for value in options),)
     choice = parse_setup(_display(command, scratch, fields), boot_modes=boot_modes, iso_source=iso_source)
     actions = {
         "temporary": {"choose", "start"},

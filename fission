@@ -30,7 +30,7 @@ from machine import (Machine, Snapshot, capacity_bytes, check_machine_path, crea
                      default_firmware, open_machine, open_snapshot, restore_snapshot, verify_snapshot)
 from media import MediaChanged, check_source, open_media
 from monitor import MonitorError
-from provider import Refused, has_ovmf, inspect_variables, launch
+from provider import CaptureError, Refused, has_ovmf, inspect_variables, launch
 from resources import Defaults, Resources
 from storage import MAX_GIB, StorageError, storage
 from toolchain import planner_sdk, sdk_path
@@ -191,6 +191,13 @@ def parse_args():
         part.add_argument("--cdrom", metavar="ISO", help="boot a saved raw or qcow2 machine from a read-only ISO")
         if command == "inspect":
             continue
+        if command in ("desk", "run"):
+            part.add_argument("--gpu", action="store_true",
+                              help="use VirGL and OpenGL in the separate guest window")
+            part.add_argument("--relative", action="store_true",
+                              help="omit the USB tablet for guests that need a relative mouse")
+            part.add_argument("--clipboard", action="store_true",
+                              help="share new clipboard text both ways for this launch with a trusted guest")
         if command == "desk":
             recording_option(part)
             display = part.add_mutually_exclusive_group()
@@ -211,6 +218,8 @@ def parse_args():
         else:
             part.add_argument("--window", action="store_true", help="show the guest in a GTK window")
     args = parser.parse_args()
+    if args.mode in ("desk", "run") and (args.gpu or args.relative or args.clipboard) and not args.window:
+        parser.error("Console options require --window.")
     if getattr(args, "record", None) is not None and not (args.requests or args.assistant):
         parser.error("--record requires --assistant or --requests.")
     if args.mode == "history" and args.json and args.window:
@@ -267,7 +276,9 @@ def interactive(session, act, emit):
                 continue
             try:
                 act(action)
-            except Refused as exc:
+            except (Refused, CaptureError) as exc:
+                # A VirGL scanout may have no readable CPU framebuffer.
+                # A declined capture leaves the monitor and guest usable.
                 emit("refused", reason=str(exc))
                 continue
             if action == "shutdown":
@@ -567,6 +578,7 @@ def _review_media(args, sdk, scratch, executable, emit, commands, registration, 
                             choice = choice._replace(firmware=disk_firmware)
                         optical.close()
                         cdrom = cd_path = None
+                        choice = choice._replace(clipboard=False)
                     else:
                         cd_path, source = pick_installer(commands[0], scratch, getattr(args, "directory", None),
                                                          library, choice.dark, recheck)
@@ -579,6 +591,7 @@ def _review_media(args, sdk, scratch, executable, emit, commands, registration, 
                                 show_error(str(exc), title="Cannot attach ISO")
                             else:
                                 disk_firmware = choice.firmware
+                                choice = choice._replace(clipboard=False)
                                 notice = ""  # A prior "ISO detached" notice is no longer true.
                     continue
 
@@ -612,6 +625,8 @@ def _review_media(args, sdk, scratch, executable, emit, commands, registration, 
                     plan = planner("plan", kind, choice.memory, choice.cores, choice.engine,
                                    "available" if has_kvm() else "unavailable")
                     plan = dict(plan, firmware=firmware)
+                    if choice.relative or choice.gpu or choice.clipboard:
+                        plan.update(relative=choice.relative, gpu=choice.gpu, clipboard=choice.clipboard)
                     disk = media
                     if creating:
                         capacity = choice.capacity if installing else "auto"
@@ -627,7 +642,7 @@ def _review_media(args, sdk, scratch, executable, emit, commands, registration, 
                     continue
                 except MediaChanged as exc:
                     if cdrom is not None:
-                        choice = choice._replace(firmware=disk_firmware)
+                        choice = choice._replace(firmware=disk_firmware, clipboard=False)
                         optical.close()
                         cdrom = cd_path = None
                         show_error("The installer changed or became unreadable. Fission ejected it. "
@@ -863,6 +878,8 @@ def main(args):
             return 0
         boot = cdrom or media
         plan["firmware"] = choose_firmware(planner, media, args.firmware, cdrom)
+        if args.mode in ("desk", "run") and args.window:
+            plan.update(gpu=args.gpu, relative=args.relative, clipboard=args.clipboard)
         if args.mode == "desk":
             from desk import run_desk
             from startup import desktop_commands

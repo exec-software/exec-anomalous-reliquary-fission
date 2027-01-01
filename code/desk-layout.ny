@@ -48,13 +48,15 @@ pub fn divider(source: text) -> i32
   if opened.is_error() then return -1 end if
   let pack = opened.unwrap()
   let held = pack.manifest
-  if package_count(held) != 1 or module_count(held) != 3 or exposure_count(held) != 2 or
+  if package_count(held) != 1 or module_count(held) != 4 or exposure_count(held) != 2 or
      vec_length(card_exposures(held)) != 2 or not catalogue_matches(pack) or
      text_of(pack.names, value_at(held.package_id, 0)) != "org.anomalous.fission" then
     return -1
   end if
   let host = plan_module(pack.declaration, "org.anomalous.fission.host", "overview", "local")
   if host.is_error() or host.unwrap().surface != "" then return -1 end if
+  let navigation = plan_module(pack.declaration, "org.anomalous.fission.navigation", "overview", "local")
+  if navigation.is_error() or navigation.unwrap().surface != "" then return -1 end if
   let selected = select_view(pack.declaration, "")
   if selected.is_error() then return -1 end if
   let view_id = object_get(selected.unwrap(), "id").unwrap().unwrap()

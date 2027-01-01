@@ -17,7 +17,7 @@ LIMIT = 256
 _MAX_BYTES = 65536
 _HEADER = re.compile(r"fission\.history\.v1 ([A-F0-9]{10}) (local|pipe)")
 _OFFER = re.compile(r"review ([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}) "
-                    r"([1-9][0-9]{0,18}) (status|pause|resume|shutdown)")
+                    r"([1-9][0-9]{0,18}) (status|pause|resume|shutdown|key-(?:up|down|left|right|esc|enter))")
 _STAMP = "%Y-%m-%d %H:%M:%S"
 
 
@@ -44,6 +44,8 @@ class History:
             match = _OFFER.fullmatch(line)
             if match and len(self.entries) < LIMIT:
                 stamp, generation, action = match.groups()
+                if action.startswith("key-") and self.source != "pipe":
+                    raise ValueError("Guest key requests require a request pipe.")
                 datetime.strptime(stamp, _STAMP)
                 if (not last or last.generation <= int(generation)) and int(generation) < 2**63:
                     self.entries.append(Entry(stamp, int(generation), action))
@@ -78,9 +80,9 @@ class History:
         source = "local model" if self.source == "local" else "request pipe"
         print(f"Guest {self.guest}  /  {source}  /  {len(self.entries)} reviews")
         if self.entries:
-            print("UTC                  Gen  Action    Decision   Outcome      Dimension tag")
+            print("UTC                  Gen  Action     Decision   Outcome      Dimension tag")
         for row in self.entries:
-            print(f"{row.time}  {row.generation:>3}  {row.action:<8}  {row.decision:<9}  "
+            print(f"{row.time}  {row.generation:>3}  {row.action:<9}  {row.decision:<9}  "
                   f"{row.outcome:<11}  {row.tag or '-'}")
 
 

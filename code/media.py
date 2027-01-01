@@ -281,6 +281,8 @@ def qemu_args(
     cdrom: Media | None = None,
     *,
     firmware: str = "bios",
+    gpu: bool = False,
+    relative: bool = False,
 ) -> list[str]:
     """Build a fixed x86-64 device layout. The caller supplies QMP and serial channels."""
     expected = {"anomalous": "raw", "lambda": "qcow2", "iso": "iso"}
@@ -292,6 +294,8 @@ def qemu_args(
         raise ValueError("CPU count must be 1 to 4")
     if accel not in ("tcg", "kvm") or type(window) is not bool:
         raise ValueError("invalid accelerator or display selection")
+    if any(type(value) is not bool for value in (gpu, relative)) or (not window and (gpu or relative)):
+        raise ValueError("console options require a separate guest window")
 
     disk = _check_drive(media)
     if cdrom is not None:
@@ -302,7 +306,7 @@ def qemu_args(
             raise ValueError("invalid or changed installation disc")
 
     titles = {"anomalous": "Anomalous disk", "lambda": "Lambda disk", "iso": "Boot CD"}
-    display = "gtk,gl=off"
+    display = ("gtk,gl=on" if gpu else "gtk,gl=off") + ",grab-on-hover=off"
     if media.persistent:
         # Closing the console must not bypass the operator's power review.
         display += ",window-close=off"
@@ -315,6 +319,10 @@ def qemu_args(
         "-m", str(memory), "-smp", str(cpus),
         "-display", display if window else "none",
     ]
+    if window and not relative:
+        # An absolute USB tablet lets GTK map hover coordinates without
+        # capturing the mouse. Keep PS/2 available during early boot.
+        args += ["-device", "qemu-xhci,id=input", "-device", "usb-tablet,bus=input.0"]
     # The original pathname never reaches QEMU's comma-separated argument
     # parser. Only the separate, writable machine disk bypasses snapshots.
     drive = f"file=/proc/self/fd/{media.fd}"
@@ -322,9 +330,11 @@ def qemu_args(
     if profile == "lambda":
         args += [
             "-device", "virtio-rng-pci",
-            "-device", "virtio-vga,edid=off,xres=1280,yres=800",
+            "-device", "virtio-vga-gl" if gpu else "virtio-vga,edid=off,xres=1280,yres=800",
             "-global", "isa-fdc.fdtypeA=none",
         ]
+    elif gpu:
+        args += ["-device", "virtio-vga-gl"]
     else:
         args += ["-vga", "std"]
     if profile == "iso":

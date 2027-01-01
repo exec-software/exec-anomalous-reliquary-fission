@@ -8,10 +8,12 @@ import json
 import os
 import resource
 import secrets
+import select
 import signal
 import socket
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -658,13 +660,40 @@ def _reap(process):
         process.stdin.close()
 
 
+def _clipboard_port(channels, scratch, env, owner, limit):
+    # Keep clipboard text, the display connection and GTK's event loop
+    # out of the controller, assistant, QMP and serial witness.
+    # A background Wayland client cannot rely on owning keyboard focus.
+    # Use the same desktop's X11/XWayland selection, never a guessed display.
+    if not env.get("DISPLAY"):
+        raise Refused("Clipboard sharing needs X11 or XWayland. Turn it off for a Wayland-only session.")
+    local, remote = socket.socketpair()
+    channels.enter_context(remote)
+    with local:
+        helper = subprocess.Popen(
+            [sys.executable, "-I", "-B", Path(__file__).with_name("clipboard.py"), str(local.fileno())],
+            cwd=scratch, env=dict(env, GDK_BACKEND="x11"), start_new_session=True, pass_fds=(local.fileno(),),
+            preexec_fn=lambda: _prepare_child(owner, limit), stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        )
+        channels.callback(_reap, helper)
+        if not select.select([helper.stdout], [], [], 5)[0] or helper.stdout.read(6) != b"ready\n":
+            raise Refused("Clipboard sharing needs a local display and Python GTK 3 bindings.")
+        helper.stdout.close()
+    return remote
+
+
 @contextmanager
 def launch(executable, media, plan, planner, window=False, event=None, cdrom=None, *, stream=False):
     if type(stream) is not bool or (stream and window):
         raise Refused("Choose either the local stream or the separate console.")
+    share = plan.get("clipboard", False)
+    if type(share) is not bool or (share and not window):
+        raise Refused("Clipboard sharing requires a separate guest window.")
     mode = plan.get("firmware", "bios")
     args = qemu_args(media, plan["profile"], plan["memory_mib"], plan["cpus"],
-                     plan["accelerator"], window, cdrom, firmware=mode)
+                     plan["accelerator"], window, cdrom, firmware=mode,
+                     gpu=plan.get("gpu", False), relative=plan.get("relative", False))
     limit = _file_limit(media)
     # These are inherited private channels, never network endpoints.
     parent, child = socket.socketpair()
@@ -690,9 +719,15 @@ def launch(executable, media, plan, planner, window=False, event=None, cdrom=Non
                     env[key] = os.environ[key]
             env.setdefault("XAUTHORITY", str(Path.home() / ".Xauthority"))
         owner = os.getpid()
+        port = _clipboard_port(channels, scratch, env, owner, limit) if share else None
         firmware, flash_fds, store = _guest_firmware(channels, scratch, mode, media, cdrom)
         args += firmware
         pass_fds = (media.fd, child.fileno(), *flash_fds)
+        if port is not None:
+            args += ["-device", "virtio-serial-pci,id=fission-serial",
+                     "-chardev", f"socket,id=clipboard,fd={port.fileno()}", "-device",
+                     "virtserialport,bus=fission-serial.0,chardev=clipboard,name=com.redhat.spice.0"]
+            pass_fds += (port.fileno(),)
         if stream:
             pass_fds += (monitor_peer.fileno(),)
         if cdrom is not None:
@@ -704,6 +739,8 @@ def launch(executable, media, plan, planner, window=False, event=None, cdrom=Non
             stdout=subprocess.DEVNULL if stream else subprocess.PIPE, bufsize=0,
         )
         child.close()
+        if port is not None:
+            port.close()
         if stream:
             monitor_peer.close()
         witness = SerialWitness(parent, event)
@@ -713,6 +750,7 @@ def launch(executable, media, plan, planner, window=False, event=None, cdrom=Non
             session = Session(process, planner, witness, Path(scratch), media.persistent,
                               source=cdrom if media.persistent else media, control=control)
             session._variables = store
+            session.tablet = window and not plan.get("relative", False)
             channels.callback(session.close_stream)
             session.monitor.handshake()
             if stream:

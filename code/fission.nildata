@@ -97,6 +97,61 @@ object
         end object
       end array
     end object
+    item is an object
+      id is "org.anomalous.fission.navigation"
+      discovery is an object
+        title is "Guest navigation"
+        description is "Request one guest keypress for the operator to review."
+        keywords is an array
+          item is "navigation"
+          item is "key"
+        end array
+      end object
+      verbs is an array
+        item is an object
+          id is "key-up"
+          description is "Request one Up arrow press in the running guest."
+          requires is an array
+            item is "fission.vm.key.up"
+          end array
+        end object
+        item is an object
+          id is "key-down"
+          description is "Request one Down arrow press in the running guest."
+          requires is an array
+            item is "fission.vm.key.down"
+          end array
+        end object
+        item is an object
+          id is "key-left"
+          description is "Request one Left arrow press in the running guest."
+          requires is an array
+            item is "fission.vm.key.left"
+          end array
+        end object
+        item is an object
+          id is "key-right"
+          description is "Request one Right arrow press in the running guest."
+          requires is an array
+            item is "fission.vm.key.right"
+          end array
+        end object
+        item is an object
+          id is "key-esc"
+          description is "Request one Esc press in the running guest."
+          requires is an array
+            item is "fission.vm.key.esc"
+          end array
+        end object
+        item is an object
+          id is "key-enter"
+          description is "Request one Enter press. It may confirm a destructive action in the guest."
+          requires is an array
+            item is "fission.vm.key.enter"
+          end array
+        end object
+      end array
+    end object
   end array
   views is an array
     item is an object

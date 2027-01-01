@@ -289,6 +289,37 @@ The indexed `vec_get` form visited both rows on both paths. A newer
 SDK handled the two forms. When advancing the pin, check the actual
 displayed selection in addition to a successful assembly.
 
+### Verify the Linux console
+
+```sh
+python3 -I -B -m unittest discover -s tests -p test_linux_console.py -v
+FISSION_TEST_LINUX_CONSOLE=1 FISSION_TEST_AGENT_KEYS=1 tests/desk-smoke.sh
+```
+
+Use the [Lambda build](#build-the-lambda-window) or set `FISSION_LAUNCHER`
+to an unpacked launcher. The smoke tests require private Xvfb with GLX,
+QEMU GTK and VirGL, Mesa, Python GTK 3 and Pillow with X11 support.
+The [console test](tests/linux_console_smoke.py) checks the launched
+processes and devices after pointer and keyboard selection. The
+[agent test](tests/agent_keys_smoke.py) checks the BIOS key log in the
+displayed guest pixels, including denial, all six taps and distinct
+approval receipts. A successful GL launch under Xvfb may use LLVMpipe.
+
+For an independent hardware check, use a private accelerated compositor
+and a disposable Linux guest with USB HID, virtio GPU, Mesa and a
+graphical session. Check the guest renderer and draw and read back a
+frame. Compare guest absolute input events before and after entering,
+leaving and re-entering the window without clicking. Verify that the
+host can still move outside the guest and no button events were sent.
+
+Test clipboard sharing only with synthetic text on isolated displays.
+Start the guest's spice-vdagent daemon and session agent. Boot once
+without sharing and verify that the agent port is absent. Enable sharing
+for the next boot. Check that existing host text stays private. Copy
+new multiline Unicode text larger than 2 KiB in both directions, then
+copy again. Compare complete contents and verify PRIMARY selections and
+the CLI transcript separately. See [ADR 0048](docs/adr/0048-linux-clipboard.md).
+
 ### Verify library attachment
 
 ```sh
@@ -755,7 +786,9 @@ new image. It checks the focus level and every focus transition. An SDL
 queue age of 500 ms or more stops typing. This measures time in the SDL
 queue only. The host independently checks the last confirmed capture's
 one-second deadline at dispatch and the sequence within the active
-revision. No key data goes into the panel, assistant history or receipts.
+revision. Typed text stays out of the panel, assistant history and receipts.
+Separate pipe requests for a single navigation key identify the verb in
+the review, optional history and completion receipt.
 See [ADR 0023](docs/adr/0023-guest-typing.md).
 
 The [physical keyboard test](tests/physical_keys_smoke.py) needs

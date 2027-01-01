@@ -19,6 +19,7 @@ from toolchain import has_tools
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 _MAX_INT = (1 << 63) - 1
 _WORKER_MS = 3000
+NAVIGATION_KEYS = {f"key-{key}": key for key in ("up", "down", "left", "right", "esc", "enter")}
 
 
 def _now():
@@ -151,8 +152,13 @@ def authorize(command, action, subject, resolve, expires, *, on_receipt=None, pa
     resolve() returns the live attended subject, or None if approval is stale.
     Only the immediate dispatch of this action may use a True result.
     """
-    if (type(action) is not str or action not in ("status", "start", "pause", "resume", "shutdown")
-            or not _valid_subject(subject) or type(expires) is not int or not _now() < expires <= _MAX_INT):
+    if (type(action) is not str or not _valid_subject(subject)
+            or type(expires) is not int or not _now() < expires <= _MAX_INT):
+        return False
+    if action in NAVIGATION_KEYS:
+        if subject[1] != "agent":
+            return False
+    elif action not in ("status", "start", "pause", "resume", "shutdown"):
         return False
     current = resolve()
     if not _valid_subject(current) or current != subject or _now() >= expires:

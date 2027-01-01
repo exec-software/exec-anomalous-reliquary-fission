@@ -90,11 +90,17 @@ if [[ ${FISSION_TEST_STREAM:-0} == 1 ]]; then
     cmp "$work/preview-original.img" "$work/preview.img"
 fi
 
-if [[ ${FISSION_TEST_TYPING:-0} == 1 || ${FISSION_TEST_PHYSICAL_KEYS:-0} == 1 ]]; then
+if [[ ${FISSION_TEST_TYPING:-0} == 1 || ${FISSION_TEST_PHYSICAL_KEYS:-0} == 1 ||
+      ${FISSION_TEST_AGENT_KEYS:-0} == 1 ]]; then
     as --32 "$root/tests/typing_guest.s" -o "$work/typing.o"
     ld -m elf_i386 -Ttext 0x7c00 --oformat binary -o "$work/typing.img" "$work/typing.o"
     truncate -s 1M "$work/typing.img"
     cp -- "$work/typing.img" "$work/typing-original.img"
+fi
+
+if [[ ${FISSION_TEST_AGENT_KEYS:-0} == 1 ]]; then
+    python3 -I -B "$root/tests/agent_keys_smoke.py" "$launcher" "$work"
+    cmp "$work/typing-original.img" "$work/typing.img"
 fi
 
 if [[ ${FISSION_TEST_TYPING:-0} == 1 ]]; then
@@ -175,6 +181,10 @@ if [[ ${FISSION_TEST_CATALOGUE:-0} == 1 ]]; then
     if [[ -n ${FISSION_TEST_MODEL:-} ]]; then
         python3 -I -B "$root/tests/catalogue_assistant_smoke.py" "$launcher" "$image" "$work"
     fi
+fi
+
+if [[ ${FISSION_TEST_LINUX_CONSOLE:-0} == 1 ]]; then
+    python3 -I -B "$root/tests/linux_console_smoke.py" "$launcher" "$image" "$work"
 fi
 
 if [[ ${FISSION_TEST_FIRMWARE:-0} == 1 ]]; then

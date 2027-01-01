@@ -44,11 +44,12 @@ fn main() -> i32
   let host = "org.anomalous.fission.host"
   let status = "org.anomalous.fission.status"
   let controls = "org.anomalous.fission.lifecycle"
+  let navigation = "org.anomalous.fission.navigation"
 
   let found = discover_modules(app, "")
   let summaries = discover_modules(app, "status")
   let actions = discover_modules(app, "pause")
-  if found.len() != 3 or found[0] != host or found[1] != status or found[2] != controls or
+  if found.len() != 4 or found[0] != host or found[1] != status or found[2] != controls or found[3] != navigation or
      summaries.len() != 2 or summaries[0] != host or summaries[1] != status or
      actions.len() != 1 or actions[0] != controls then
     return fail("Unexpected module discovery results.")
@@ -69,12 +70,18 @@ fn main() -> i32
       return fail("A read-only module accepted " + verb + ".")
     end if
   end for
+  for key in ["up", "down", "left", "right", "esc", "enter"]
+    if not check_plan(app, navigation, "key-" + key, "fission.vm.key." + key, "") or
+       not plan_invocation(app, controls, "key-" + key, "preview", "local").is_error() then
+      return fail("Unexpected guest navigation plan for " + key + ".")
+    end if
+  end for
   if not plan_invocation(app, controls, "monitor", "preview", "local").is_error() then
     return fail("The lifecycle module accepted a monitor command.")
   end if
 
   # Only the public build summary is bound to code. Guest plans stay data.
   writeln(host_status())
-  writeln("Verified five guest plans. No guest operation was executed.")
+  writeln("Verified eleven guest plans. No guest operation was executed.")
   return 0
 end fn
