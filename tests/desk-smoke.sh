@@ -72,7 +72,7 @@ if [[ ${FISSION_TEST_REPORTS:-0} == 1 ]]; then
 fi
 
 if [[ ${FISSION_TEST_PREVIEW:-0} == 1 || ${FISSION_TEST_STREAM:-0} == 1 ||
-      ${FISSION_TEST_ISO_LIBRARY:-0} == 1 ]]; then
+      ${FISSION_TEST_ISO_LIBRARY:-0} == 1 || ${FISSION_TEST_LIBRARY_ATTACH:-0} == 1 ]]; then
     # Always use a known VGA pattern, even when the main test was given an image.
     as --32 "$root/tests/preview_guest.s" -o "$work/preview.o"
     ld -m elf_i386 -Ttext 0x7c00 --oformat binary -o "$work/preview.img" "$work/preview.o"
@@ -215,6 +215,10 @@ fi
 
 if [[ ${FISSION_TEST_LIBRARY_SEARCH:-0} == 1 ]]; then
     python3 -I -B "$root/tests/library_search_smoke.py" "$launcher" "$work"
+fi
+
+if [[ ${FISSION_TEST_LIBRARY_ATTACH:-0} == 1 ]]; then
+    python3 -I -B "$root/tests/library_attach_smoke.py" "$launcher" "$work"
 fi
 
 if [[ ${FISSION_TEST_ISO_LIBRARY:-0} == 1 ]]; then

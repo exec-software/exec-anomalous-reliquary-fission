@@ -110,8 +110,8 @@ class Library:
             return open_media(f"/proc/self/fd/{self._parent}/{name}", iso_only=True)
         return _OPENERS[category](self._path / name)
 
-    def scan(self):
-        """Probe with the normal media locks. Release every lock before returning."""
+    def scan(self, *, isos_only=False):
+        """Scan the folder or just its discs, releasing probe locks before returning."""
         self._bindings.clear()
         self._check_folder()
         items = []
@@ -126,6 +126,10 @@ class Library:
         bindings = {}
         # Match the displayed names. The machine "Lab" belongs before "Lab backup".
         for name, category in sorted(items, key=lambda item: (Path(item[0]).stem.casefold(), item[0])):
+            # The attachment picker already holds a machine lock. Count every
+            # candidate toward the folder bound, but never reopen another disk.
+            if isos_only and category != "iso":
+                continue
             try:
                 with self._source(category, name) as media:
                     binding = _binding(self._parent, name, category, media)

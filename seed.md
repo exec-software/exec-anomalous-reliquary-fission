@@ -289,6 +289,26 @@ The indexed `vec_get` form visited both rows on both paths. A newer
 SDK handled the two forms. When advancing the pin, check the actual
 displayed selection in addition to a successful assembly.
 
+### Verify library attachment
+
+```sh
+python3 -I -B -m unittest discover -s tests -p 'test_library*.py' -v
+FISSION_TEST_LIBRARY_ATTACH=1 FISSION_TEST_ISO_LIBRARY=1 tests/desk-smoke.sh
+```
+
+Use the [Lambda build](#build-the-lambda-window) and Pillow with X11
+support. To exercise an unpacked build, set `FISSION_LAUNCHER` to its
+launcher. The private display test creates a saved machine and a disc
+with a different boot sector. It cancels the disc search, checks setup
+edits, attaches and ejects by pointer and key, returns to the original
+machine search and starts with an explicit disc selection. The guest
+must show the disc's VGA stripes on TCG. Compare both original files.
+The host tests cover a renamed or edited ISO, a withdrawn registration,
+the external picker and a reply for the wrong kind of library window.
+Adding enough items to exceed the folder limit during a refresh must
+return to the locked setup with edits intact. Retry after clearing space
+in the list and verify that choosing a disc still requires Start.
+
 ### Verify library search
 
 ```sh

@@ -72,13 +72,14 @@ end fn
 
 fn select_filter(v: shelf, name: text)
   v.category = name
+  let category = if name == "attach" then "iso" else name end if
   v.page = 1
   v.visible = vec_new<library_item>()
   let query = to_lower(v.query)
   let mut index: i32 = 0
   while index < vec_length(v.rows)
     let item = vec_get(v.rows, index).unwrap()
-    if (name == "all" or vec_get(item.fields, 0).unwrap() == name) and
+    if (category == "all" or vec_get(item.fields, 0).unwrap() == category) and
        (query == "" or contains(item.folded, query)) then
       let _ = vec_push(v.visible, item)
     end if
@@ -170,8 +171,9 @@ fn draw_item(c: canvas, top: i32, row: i32, fields: vec<text>, v: shelf)
   label(c, 642, y, format_label(vec_get(fields, 2).unwrap()), text_label, role_ink)
   label(c, 736, y, vec_get(fields, 3).unwrap(), text_label, role_ink)
   if state == "ready" then
-    label(c, 870, y, if category == "machine" or category == "iso" then "Setup" else "Review" end if, text_label,
-          if active then role_accent else role_display end if)
+    let action = if v.category == "attach" then "Attach"
+                 else if category == "machine" or category == "iso" then "Setup" else "Review" end if
+    label(c, 870, y, action, text_label, if active then role_accent else role_display end if)
     stroke(c, 942, y + 5, 947, y + 13, mark)
     stroke(c, 947, y + 13, 942, y + 21, mark)
   else
@@ -206,25 +208,31 @@ end fn
 
 fn draw_library(output: i64, v: shelf, hover: text) -> text
   let c = desk_chrome(0, v.dark, hover, not v.editing)
-  label(c, 43, 116, "Machine library", text_reading, role_display)
+  let attaching = v.category == "attach"
+  label(c, 43, 116, if attaching then "Attach an ISO" else "Machine library" end if, text_reading, role_display)
   if v.folder.len() > 30 then
     label(c, 43, 176, v.folder, text_ambient, role_ink)
   else
     label(c, 43, 172, v.folder, text_label, role_ink)
   end if
   draw_search(c, v)
-  button(c, 765, 127, "choose", "Open image", shortcut(v, "O"), true)
+  button(c, 765, 127, "choose", if attaching then "Other ISO" else "Open image" end if, shortcut(v, "O"), true)
   stroke(c, 43, 280, 957, 280, role_line)
-  tab(c, 43, 77, "all", "All", "0", v)
-  tab(c, 138, 118, "machine", "Machines", "M", v)
-  tab(c, 274, 120, "snapshot", "Snapshots", "B", v)
-  tab(c, 412, 114, "archive", "Archives", "E", v)
-  tab(c, 544, 94, "iso", "ISOs", "I", v)
-  label(c, 813, 233, v.free + " free", text_label, role_ink)
+  if attaching then
+    item_icon(c, "iso", 246, role_accent)
+    label(c, 120, 233, "The disc is read-only. Starting an installer can overwrite the saved disk.", text_label, role_display)
+  else
+    tab(c, 43, 77, "all", "All", "0", v)
+    tab(c, 138, 118, "machine", "Machines", "M", v)
+    tab(c, 274, 120, "snapshot", "Snapshots", "B", v)
+    tab(c, 412, 114, "archive", "Archives", "E", v)
+    tab(c, 544, 94, "iso", "ISOs", "I", v)
+    label(c, 813, 233, v.free + " free", text_label, role_ink)
+  end if
   label(c, 120, 301, "NAME", text_ambient, role_ink)
   label(c, 512, 301, "TYPE", text_ambient, role_ink)
-  label(c, 642, 301, "FORMAT", text_ambient, role_ink)
-  label(c, 736, 301, "CAPACITY", text_ambient, role_ink)
+  label(c, 642, 301, if attaching then "FIRMWARE" else "FORMAT" end if, text_ambient, role_ink)
+  label(c, 736, 301, if attaching then "SIZE" else "CAPACITY" end if, text_ambient, role_ink)
   let total = vec_length(v.visible)
   let offset = (v.page - 1) * per_page
   let mut row: i32 = 0
@@ -242,8 +250,12 @@ fn draw_library(output: i64, v: shelf, hover: text) -> text
     stroke(c, 165, 549, 82, 549, role_accent)
     stroke(c, 82, 549, 82, 470, role_accent)
     let empty = vec_length(v.rows) == 0
-    label(c, 232, 434, if empty then "No library items yet" else "No matching items" end if, text_reading, role_display)
-    label(c, 232, 516, if empty then "Add an ISO to this folder or open an image to save a machine."
+    let title = if attaching and empty then "No ISOs in this folder" else if attaching then "No matching ISOs"
+                else if empty then "No library items yet" else "No matching items" end if
+    label(c, 232, 434, title, text_reading, role_display)
+    label(c, 232, 516, if attaching and empty then "Choose Other ISO to browse elsewhere, or add a disc and refresh."
+          else if attaching then "Edit or clear the search, or choose Other ISO."
+          else if empty then "Add an ISO to this folder or open an image to save a machine."
           else if v.query != "" then "Edit or clear the search, or choose another type."
           else "Choose All to see the rest of this folder." end if, text_label, role_ink)
   end if
@@ -255,14 +267,19 @@ fn draw_library(output: i64, v: shelf, hover: text) -> text
   label(c, 373, 815, "Page " + number(v.page) + " of " + number(pages), text_label, role_ink)
   sized_button(c, 627, 792, 155, "refresh", "Refresh", shortcut(v, "R"), false)
   let searching = v.editing or v.query != ""
-  sized_button(c, 802, 792, 155, "close", "Close", if searching then "" else "ESC" end if, false)
+  sized_button(c, 802, 792, 155, "close", if attaching then "Back" else "Close" end if,
+               if searching then "" else "ESC" end if, false)
   let suffix = if total == 1 then " item" else " items" end if
-  let count = if v.category == "all" and v.query == "" then number(total) + suffix + " in folder"
+  let count = if attaching then number(total) + " of " + number(vec_length(v.rows)) +
+              if vec_length(v.rows) == 1 then " ISO" else " ISOs" end if
+              else if v.category == "all" and v.query == "" then number(total) + suffix + " in folder"
               else number(total) + " of " + number(vec_length(v.rows)) + " items" end if
   label(c, 43, 945, count, text_label, role_ink)
   let tip = if v.editing and v.query.len() == query_limit then "32 character limit. Backspace to edit."
             else if v.editing then "Enter to use shortcuts. Esc to clear the search."
             else if v.query != "" then "F to edit the search. Esc to clear it."
+            else if attaching and total > 0 then "Choose a disc to return to setup before boot."
+            else if attaching then "Back returns to setup without a disc."
             else if total > 0 then "Choose a row or press 1-6 to review before boot."
             else "Refresh after adding a machine, ISO or backup." end if
   label(c, 576, 945, tip, text_label, role_ink)
@@ -277,7 +294,7 @@ fn library_target(v: shelf, x: i32, y: i32) -> text
     return "search"
   end if
   if x >= 765 and y >= 127 and y <= 203 then return "choose" end if
-  if y >= 215 and y <= 282 then
+  if v.category != "attach" and y >= 215 and y <= 282 then
     if x <= 120 then return "all" end if
     if x >= 138 and x <= 256 then return "machine" end if
     if x >= 274 and x <= 394 then return "snapshot" end if
@@ -308,12 +325,13 @@ fn library_key(v: shelf, key: i64) -> text
   if key == 111 then return "choose" end if
   if key == 110 and v.page < last_page(v) then return "next" end if
   if key == 112 and v.page > 1 then return "previous" end if
+  if key >= 49 and key <= 54 then return select_slot(v, (key - 49) as i32) end if
+  if v.category == "attach" then return "" end if
   if key == 48 then return "all" end if
   if key == 109 then return "machine" end if
   if key == 98 then return "snapshot" end if
   if key == 101 then return "archive" end if
   if key == 105 then return "iso" end if
-  if key >= 49 and key <= 54 then return select_slot(v, (key - 49) as i32) end if
   return ""
 end fn
 
@@ -367,9 +385,16 @@ pub fn show_library(session: i64, output: i64, edge: i32, path: text, once: bool
     folder: vec_get(fields, 0).unwrap(), free: vec_get(fields, 1).unwrap(), category: category,
     page: 1, dark: theme == "1", query: query, editing: false, rows: rows, visible: vec_new<library_item>()
   }
-  if (category != "all" and not category_name(category)) or (theme != "0" and theme != "1") or
+  if (category != "all" and category != "attach" and not category_name(category)) or (theme != "0" and theme != "1") or
      v.folder.len() < 1 or v.folder.len() > 42 or v.free.len() < 3 or v.free.len() > 16 then
     return "Invalid library header."
+  end if
+  if category == "attach" then
+    let mut i: i32 = 0
+    while i < vec_length(rows)
+      if vec_get(vec_get(rows, i).unwrap().fields, 0).unwrap() != "iso" then return "Invalid attachment item." end if
+      i = i + 1
+    end while
   end if
   select_filter(v, category)
   if page < 1 or page > (last_page(v) as i64) then return "Invalid library page." end if

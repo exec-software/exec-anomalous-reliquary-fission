@@ -244,6 +244,9 @@
 - [Library search](adr/0044-library-search.md) filters displayed names
   across pages, remembers the filter during review and keeps shortcuts
   out of the search field. The host resolves the filtered slot again.
+- [Attach a library disc](adr/0045-library-attachment.md) lets you search
+  for a recovery ISO while a saved machine stays locked in setup. The
+  picker shows firmware support and returns to setup for a separate Start.
 
 ## Remaining release work
 

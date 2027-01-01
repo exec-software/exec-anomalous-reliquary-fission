@@ -115,6 +115,17 @@ catalogue. Select a disc to review the firmware and resources. Start a
 temporary session to try the disc, or choose **Save machine** to install
 onto a new disk. Fission opens the ISO read-only.
 
+To boot an **existing saved machine** from a recovery disc, select the
+machine first. In setup, press **I** for **Attach ISO**. Search this
+folder's discs with **F**, then press **Enter** and choose a result.
+Use **Other ISO** (**O**) to browse elsewhere. **Back** keeps your
+machine settings and leaves the disc drive empty. Your original library
+search stays separate.
+
+Check the attached disc and firmware in setup. **I** ejects it and
+**S** starts the guest. An installer can overwrite the saved disk, so
+take a snapshot first. The disc detaches when the session ends.
+
 | Key | Action |
 | --- | --- |
 | **M**, **B**, **E**, **I**, **0** | Show machines, snapshots, archives, ISOs or all items. |

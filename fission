@@ -304,13 +304,54 @@ def new_machine(planner, source, destination, requested, *, disk_format=None, in
     return create_machine(destination, source, plan["capacity"], disk_format=disk_format, initialize=initialize)
 
 
-def installer(stack, media, path):
+def installer(stack, media, source):
     if not media.persistent or media.kind not in ("raw", "qcow2"):
         raise Refused("An installer requires a saved raw or qcow2 machine.")
-    cd = stack.enter_context(open_media(path))
+    cd = stack.enter_context(source)
     if cd.kind != "iso":
         raise Refused("Choose a bootable ISO for the installer.")
     return cd
+
+
+def pick_installer(command, scratch, directory, library, dark, recheck):
+    """Return a setup label and a single selection, leaving the saved disk locked."""
+    from chooser import choose_installer, show_error
+    from startup import LibraryView, review_library
+
+    view = LibraryView("attach", dark=dark)
+    while True:
+        if library is not None:
+            if recheck:
+                recheck()
+            try:
+                rows = library.scan(isos_only=True)
+                available = library.available_bytes
+            except (OSError, ValueError) as exc:
+                # A failed rescan must not discard the locked setup or its edits.
+                show_error(str(exc), title="Cannot list installers")
+                return None, None
+            if recheck:
+                recheck()
+            result = review_library(command, scratch, directory, rows, available, view)
+            if recheck:
+                recheck()
+            if result is None:
+                return None, None
+            view, action, row = result
+            if action == "refresh":
+                continue
+            if action == "review":
+                # The label is never reopened. Only the bound inventory row
+                # can hand its checked descriptor to the installer.
+                return directory / row.name, library.open(row)
+        path = choose_installer()
+        if recheck:
+            recheck()
+        if path is not None:
+            return path, open_media(path)
+        if library is None:
+            return None, None
+        # Cancelling Other ISO restores the disc search and rescans the folder.
 
 
 def choose_firmware(planner, media, requested, cdrom=None):
@@ -362,7 +403,7 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None, l
 
 
 def _review_media(args, sdk, scratch, executable, emit, commands, registration, library):
-    from chooser import (choose_archive, choose_copy, choose_image, choose_installer, choose_machine,
+    from chooser import (choose_archive, choose_copy, choose_image, choose_machine,
                          confirm_shared_archive, disk_progress, show_error)
     from desk import run_desk
     from startup import Choice, LibraryView, desktop_commands, review_folder, review_library, review_machine
@@ -527,12 +568,11 @@ def _review_media(args, sdk, scratch, executable, emit, commands, registration, 
                         optical.close()
                         cdrom = cd_path = None
                     else:
-                        cd_path = choose_installer()
-                        if cd_path is not None:
-                            if registration:
-                                recheck()
+                        cd_path, source = pick_installer(commands[0], scratch, getattr(args, "directory", None),
+                                                         library, choice.dark, recheck)
+                        if source is not None:
                             try:
-                                cdrom = installer(optical, media, cd_path)
+                                cdrom = installer(optical, media, source)
                             except (OSError, ValueError) as exc:
                                 optical.close()
                                 cd_path = None
@@ -807,7 +847,7 @@ def main(args):
             return 0
         source = open_machine(args.image) if args.mode == "configure" else selected_media(args.image)
         media = stack.enter_context(source)
-        cdrom = installer(stack, media, args.cdrom) if getattr(args, "cdrom", None) is not None else None
+        cdrom = installer(stack, media, open_media(args.cdrom)) if getattr(args, "cdrom", None) is not None else None
         resources = Resources(ROOT, sdk, scratch, RUNTIME)
         defaults = resources.read(media)
         planner = session_planner(sdk, scratch)

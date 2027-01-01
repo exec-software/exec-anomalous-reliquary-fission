@@ -22,6 +22,36 @@ from test_saved_session import installer
 from uefi_fixture import build_iso
 
 
+def watch_bios_disc(desk, screen, panel, display):
+    geometry = dict(line.split("=") for line in xdo("getwindowgeometry", "--shell", screen).splitlines())
+    left, top, width, height = (int(geometry[key]) for key in ("X", "Y", "WIDTH", "HEIGHT"))
+    box = (left, top + height * 128 // 1000, left + width, top + height * 772 // 1000)
+    toolbar = (left + width * 321 // 1000, top + height * 808 // 1000,
+               left + width * 513 // 1000, top + height * 884 // 1000)
+
+    def change_view(key, view):
+        # The panel can advance before Ny paints the next set of controls.
+        previous = ImageGrab.grab(bbox=toolbar, xdisplay=display).tobytes()
+        xdo("key", key)
+        deadline = time.monotonic() + 12
+        while desk.poll() is None and time.monotonic() < deadline:
+            if (panel.read_text(encoding="ascii").split("|")[13] == view
+                    and ImageGrab.grab(bbox=toolbar, xdisplay=display).tobytes() != previous):
+                return
+            time.sleep(0.05)
+        raise RuntimeError(f"The guest never reached {view}.")
+
+    # A running QEMU process alone does not establish that the disc booted.
+    change_view("v", "preview")
+    change_view("a", "watch")
+    deadline = time.monotonic() + 20
+    while bands(ImageGrab.grab(bbox=box, xdisplay=display).convert("RGB"))[:3] != RGB:
+        if desk.poll() is not None or time.monotonic() >= deadline:
+            raise RuntimeError("The BIOS disc did not draw its VGA bands in Fission.")
+        time.sleep(0.1)
+    change_view("Escape", "desk")
+
+
 def exercise(launcher, base, display, sector):
     folder = base / "Discs"
     folder.mkdir()
@@ -89,33 +119,7 @@ def exercise(launcher, base, display, sector):
             raise RuntimeError(f"Unexpected boot from the library: {fields}")
         screen = window(desk)
         panel = record("panel")
-        geometry = dict(line.split("=") for line in xdo("getwindowgeometry", "--shell", screen).splitlines())
-        left, top, width, height = (int(geometry[key]) for key in ("X", "Y", "WIDTH", "HEIGHT"))
-        box = (left, top + height * 128 // 1000, left + width, top + height * 772 // 1000)
-        toolbar = (left + width * 321 // 1000, top + height * 808 // 1000,
-                   left + width * 513 // 1000, top + height * 884 // 1000)
-
-        def change_view(key, view):
-            # The panel can advance before Ny paints the next set of controls.
-            previous = ImageGrab.grab(bbox=toolbar, xdisplay=display).tobytes()
-            xdo("key", key)
-            deadline = time.monotonic() + 12
-            while desk.poll() is None and time.monotonic() < deadline:
-                if (panel.read_text(encoding="ascii").split("|")[13] == view
-                        and ImageGrab.grab(bbox=toolbar, xdisplay=display).tobytes() != previous):
-                    return
-                time.sleep(0.05)
-            raise RuntimeError(f"The guest never reached {view}.")
-
-        # A running QEMU process alone does not establish that the disc booted.
-        change_view("v", "preview")
-        change_view("a", "watch")
-        deadline = time.monotonic() + 20
-        while bands(ImageGrab.grab(bbox=box, xdisplay=display).convert("RGB"))[:3] != RGB:
-            if desk.poll() is not None or time.monotonic() >= deadline:
-                raise RuntimeError("The BIOS disc did not draw its VGA bands in Fission.")
-            time.sleep(0.1)
-        change_view("Escape", "desk")
+        watch_bios_disc(desk, screen, panel, display)
         xdo("key", "q")
         wait_panel(desk, base, "running", "end")
         click(screen, 810, 616)
