@@ -81,12 +81,12 @@ class Choice(NamedTuple):
 def parse_setup(reply, *, boot_modes=None, iso_source=False):
     if reply == b"cancel\n":
         return None
-    match = re.fullmatch(rb"(start|choose|cdrom|snapshot|archive|check|restore|save|reset|usage) ([1-9][0-9]{1,3}) "
-                         rb"([1-4]) (kvm|tcg) ([012]) ([01]) (temporary|create|saved|snapshot|archive) "
-                         rb"(1|2|4|8|16|32)( remember)?(?: (bios|uefi)(?: (qcow2))?)?"
+    match = re.fullmatch(rb"(start|choose|cdrom|snapshot|archive|check|restore|save|reset|usage) ([1-9][0-9]{1,4}) "
+                         rb"([1-8]) (kvm|tcg) ([012]) ([01]) (temporary|create|saved|snapshot|archive) "
+                         rb"(1|2|4|8|16|32|64|128|256)( remember)?(?: (bios|uefi)(?: (qcow2))?)?"
                          rb"(?: linux-([01])([01])([01]))?\n",
                          reply)
-    if (not match or not 64 <= int(match[2]) <= 4096
+    if (not match or not 64 <= int(match[2]) <= 16384
             or (match[9] and match[7] != b"create")):
         raise Refused("The setup window did not confirm a valid machine.")
     action, memory, cores, engine, console, dark, storage, capacity = (v.decode("ascii") for v in match.groups()[:8])
@@ -155,7 +155,8 @@ def _display(command, scratch, fields, mode="setup"):
         display = subprocess.run([*command, path, "--" + mode], stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, env=dict(os.environ, SDL_APP_NAME="Fission"))
         if display.returncode:
-            label = {"catalogue": "the catalogue", "library": "the machine library"}.get(mode, "the machine settings")
+            label = {"catalogue": "the catalogue", "library": "the machine library",
+                     "hub": "the development hub"}.get(mode, "the machine settings")
             raise Refused(f"Fission could not open {label}.")
         return display.stdout
     finally:

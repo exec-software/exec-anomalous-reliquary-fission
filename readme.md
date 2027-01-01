@@ -18,10 +18,75 @@ and check one-use approvals for a single guest. A packaged build can also
 [open both cards through a personal catalogue](#use-a-personal-catalogue)
 and [launch that overview from Lambda Reactor](#launch-from-lambda-reactor).
 
-[Browse a machine library](#browse-a-machine-library) to see saved
+[Open the development hub](#open-the-development-hub) for images on
+multiple drives. [Browse a machine library](#browse-a-machine-library) to see saved
 machines, snapshots, portable archives and bootable ISOs together.
 
 [Support Execute Software on Ko-fi](https://ko-fi.com/execsoftware)
+
+## Open the development hub
+
+Run `Fission --hub` from the unpacked application or `./fission hub --window`
+from a development checkout. **Add image** remembers a local file or a
+saved machine's `machine.fission` marker. Choose a platform and a short
+name. The label tells Fission which setup to suggest. It cannot identify
+the installed OS, drivers or CPU architecture.
+
+| Platform | What opens on Linux |
+| --- | --- |
+| Linux | PC setup with 2 GiB and two CPUs. Use [Options](#integrate-a-linux-desktop) for VirGL and text sharing. |
+| Anomalous | The existing Ny profile and guest status display. |
+| Windows | PC setup with 4 GiB and two CPUs. An ISO offers UEFI when available and a 128 GiB disk if you choose **Save machine**. |
+| Android | An installed x86_64 SDK image opens in the Android Emulator after confirmation. An Android PC ISO uses PC setup. |
+| macOS | A local reference marked **Mac required**. Running it needs a future [Mac virtualization provider](https://developer.apple.com/documentation/virtualization/running-macos-in-a-virtual-machine-on-apple-silicon). |
+| iOS | A local reference marked **Mac required**. [Xcode Simulator and device testing](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices) are separate from booting a PC image. |
+
+Press **1–6** or click a row to review it. **Esc** returns from setup.
+Saved resource settings take priority. Starting a saved machine can
+change its disk. **Forget** removes only its reference. **Refresh** checks
+the files again after a drive is reconnected. Re-add a replaced image.
+Use **Library** to review snapshots, archives or a folder of machines.
+
+**Windows 11 support stops at an installer boot test.** Setup reached its
+language picker on a disposable SATA disk. Fission has no virtual TPM
+and Secure Boot is disabled. Review [Microsoft's VM requirements](https://learn.microsoft.com/en-us/windows/whats-new/windows-11-requirements#virtual-machine-support)
+before planning an installation. Imported disks may need different
+storage drivers and firmware. Keep existing VMs powered off and backed up.
+
+```sh
+./fission hub add linux /path/to/linux.iso --name "Linux lab"
+./fission hub add anomalous /path/to/Workspace.fission --name Workspace
+./fission --json hub
+./fission hub open Workspace
+./fission hub forget "Linux lab"
+```
+
+The private directory defaults to `$XDG_STATE_HOME/fission/hub` or
+`~/.local/state/fission/hub`. Use `hub --store DIR` before the operation
+for a separate index. Keep it outside machine folders. Its file contains
+absolute paths for up to 128 references. The display and inventory omit
+paths. The first 128 matching SDK images appear automatically.
+
+### Run a disposable Android device
+
+Install the [Android Emulator](https://developer.android.com/studio/run/emulator-commandline),
+Platform Tools and an x86_64 system image in a trusted SDK. Set
+`ANDROID_HOME` or use `~/Android/Sdk`. The launcher requires KVM, Linux
+user and network namespaces, a merged `/usr`, system Python and bubblewrap
+with `--ro-bind-fd`. For a window, also install Xephyr and use X11 or
+XWayland. Choose an exact ID from the list.
+
+```sh
+./fission android list
+./fission android verify android-36/google_apis/x86_64 --disposable
+./fission android run android-36/google_apis/x86_64 --disposable
+```
+
+Verification waits up to five minutes for Android to report boot
+completion, then stops the guest. Each session starts an offline device
+with 2 GiB RAM, four virtual CPUs and software graphics. It has no host
+clipboard, host ADB connection or agent access. Closing the window
+discards its data. Existing Android Virtual Devices stay separate.
 
 ## Open a virtual machine
 
@@ -85,7 +150,8 @@ window. A declined `screen` command in `run` leaves the session running.
 ### Choose BIOS or UEFI
 
 Setup selects UEFI for an EFI-only installer. A new machine starts
-with BIOS selected when both modes are available. Click the firmware
+with BIOS selected when both modes are available, except for a Windows
+installer opened from the hub. Click the firmware
 button or press **F** to switch. An attached installer's boot entries
 determine the available choices. Secure Boot is off.
 
@@ -246,9 +312,9 @@ Catalogue launches, assistant sessions, recordings and direct
 ./fission open Lab-VM.fission
 ```
 
-`create` never boots a guest. For an ISO, it accepts 1 to 32 whole GiB
+`create` never boots a guest. For an ISO, it accepts 1 to 256 whole GiB
 and an optional `--disk-format raw` or `--disk-format qcow2`. Copies
-retain their original format and capacity up to 32 GiB. A sparse disk
+retain their original format and capacity up to 256 GiB. A sparse disk
 grows as the guest writes. Leave enough free space on the host. Only one
 Fission process may hold a machine for setup or use. Back up the folder
 while powered off. Keep the folders and files owned by your account with
@@ -930,7 +996,7 @@ installation from graphical setup uses the memory and processor counts
 you reviewed. Choose **Save defaults** to keep those values when you
 reopen the machine.
 
-Memory ranges from 64 to 4096 MiB and CPU count from 1 to 4.
+Memory ranges from 64 to 16384 MiB and CPU count from 1 to 8.
 `--accel auto` prefers KVM when accessible. Use `--accel tcg` to test
 software emulation. An explicit `--accel kvm` fails if KVM is unavailable.
 

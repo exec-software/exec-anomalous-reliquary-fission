@@ -71,14 +71,14 @@ class Resources:
         command = [*self.worker, f"/proc/self/fd/{folder}/.", action, *args]
         result = subprocess.run(command, pass_fds=(folder,), cwd=self.scratch, stdin=subprocess.DEVNULL,
                                 capture_output=True, timeout=15)
-        match = re.fullmatch(rb"ok ([1-9][0-9]{0,18}) (defaults|([1-9][0-9]{1,3}):([1-4]):(auto|tcg))\n",
+        match = re.fullmatch(rb"ok ([1-9][0-9]{0,18}) (defaults|([1-9][0-9]{1,4}):([1-8]):(auto|tcg))\n",
                              result.stdout)
         if result.returncode or not match or int(match[1]) >= 2 ** 63:
             raise ValueError("Could not read or update machine defaults. Reopen the machine and check its preferences.")
         version = int(match[1])
         if match[2] == b"defaults":
             return Defaults(version)
-        if not 64 <= int(match[3]) <= 4096:
+        if not 64 <= int(match[3]) <= 16384:
             raise ValueError("Invalid saved memory size.")
         return Defaults(version, *(field.decode("ascii") for field in match.groups()[2:]))
 

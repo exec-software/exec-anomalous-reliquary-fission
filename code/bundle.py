@@ -23,7 +23,7 @@ _CREATE = os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
 
 def _capacity(value):
     if type(value) is not int or not 512 <= value <= MAX_DISK_BYTES or value % 512:
-        raise ValueError("Saved disks must use whole sectors and fit within 32 GiB.")
+        raise ValueError("Saved disks must use whole sectors and fit within 256 GiB.")
 
 
 def _variables_size(size):
@@ -108,7 +108,7 @@ def descriptor(directory, *, snapshot):
     name = _SNAPSHOT if snapshot else _MARKER
     with _file(directory, name, os.O_RDONLY) as marker:
         data = os.pread(marker, 256, 0)
-    disk = rb"(raw|qcow2) ([1-9][0-9]{0,10})"
+    disk = rb"(raw|qcow2) ([1-9][0-9]{0,11})"
     if snapshot:
         pattern = (rb"fission\.snapshot\.v([12]) " + disk
                    + rb" ([0-9a-f]{64})(?: ([1-9][0-9]{0,6}) ([0-9a-f]{64}))?\n")

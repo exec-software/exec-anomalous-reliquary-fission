@@ -12,7 +12,11 @@ Terminal=false
 Categories=System;Emulator;
 Keywords=Anomalous;virtual machine;virtualization;VM;QEMU;KVM;ISO;disk image;
 MimeType=application/vnd.efi.iso;application/vnd.efi.img;application/x-qemu-disk;
-Actions=Library;
+Actions=Hub;Library;
+
+[Desktop Action Hub]
+Name=Development Hub
+Exec=fission hub --window
 
 [Desktop Action Library]
 Name=Open Machine Library

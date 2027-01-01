@@ -14,7 +14,7 @@ from io import FileIO
 from typing import Iterator
 
 
-MAX_DISK_BYTES = 32 * 1024**3
+MAX_DISK_BYTES = 256 * 1024**3
 QCOW_METADATA_BYTES = 1024**3
 _DISK_MODES = ("bios", "uefi")
 
@@ -288,10 +288,10 @@ def qemu_args(
     expected = {"anomalous": "raw", "lambda": "qcow2", "iso": "iso"}
     if profile not in expected or media.kind != expected[profile]:
         raise ValueError("boot profile does not match the image format")
-    if type(memory) is not int or not 64 <= memory <= 4096:
-        raise ValueError("memory must be 64 to 4096 MiB")
-    if type(cpus) is not int or not 1 <= cpus <= 4:
-        raise ValueError("CPU count must be 1 to 4")
+    if type(memory) is not int or not 64 <= memory <= 16384:
+        raise ValueError("memory must be 64 to 16384 MiB")
+    if type(cpus) is not int or not 1 <= cpus <= 8:
+        raise ValueError("CPU count must be 1 to 8")
     if accel not in ("tcg", "kvm") or type(window) is not bool:
         raise ValueError("invalid accelerator or display selection")
     if any(type(value) is not bool for value in (gpu, relative)) or (not window and (gpu or relative)):

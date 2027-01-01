@@ -25,7 +25,7 @@ _BLOCK = 1024 ** 2
 _INPUT = 64 * 1024  # Bound copies of the compressed tail on highly sparse disks.
 _TRAILER = hashlib.sha256().digest_size
 _SUFFIX = ".fission-archive"
-_HEADER = re.compile(rb"fission\.archive\.v([12]) (raw|qcow2) ([1-9][0-9]{0,10}) ([1-9][0-9]{0,10}) "
+_HEADER = re.compile(rb"fission\.archive\.v([12]) (raw|qcow2) ([1-9][0-9]{0,11}) ([1-9][0-9]{0,11}) "
                      rb"([0-9a-f]{64})(?: ([1-9][0-9]{0,6}) ([0-9a-f]{64}))?\n")
 
 

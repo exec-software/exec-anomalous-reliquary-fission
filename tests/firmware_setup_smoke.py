@@ -88,6 +88,10 @@ def exercise(launcher, base):
         review("saved", "uefi", "uefi", ("i",), "cdrom 512 1 tcg 0 0 saved 8 uefi",
                profile="lambda", variables=True, cdrom="Install.iso")
 
+        # Press each increase key once past the limit. The controls should stop there.
+        largest = ("k",) + ("bracketright",) * 6 + ("m",) * 6 + ("c",) * 8
+        review("temporary", "bios", "both", largest + ("s",), "start 16384 8 tcg 0 0 create 256 bios")
+
         for suffix in ("bios|uefi", "auto|both", "uefi|other"):
             settings.write_text("iso|512|1|tcg|Lab|2.0 MiB|0|0|0|0|temporary|8|-|-|-|-|0|" + suffix, encoding="ascii")
             invalid = subprocess.run([*command, settings, "--setup-once"], stdin=subprocess.DEVNULL,

@@ -192,11 +192,17 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(parse_setup(b"choose 256 1 tcg 1 0 saved 8\n").action, "choose")
         good = b"start 256 1 tcg 0 0 temporary 8\n"
         for reply in (b"", b"allow\n", b"pause\n", good + good, good.replace(b"temporary", b"other"),
-                      good.replace(b"8", b"64"), good.rstrip(), good + b"other.img\n",
-                      good.replace(b"256", b"8192"), good.replace(b"1 ", b"5 "), good.replace(b"tcg", b"auto"),
+                      good.replace(b"8", b"512"), good.rstrip(), good + b"other.img\n",
+                      good.replace(b"256", b"16385"), good.replace(b"1 ", b"9 "), good.replace(b"tcg", b"auto"),
                       good.replace(b"0 0", b"1 2"), b"start 256 1 tcg 0 0\x00\n"):
             with self.subTest(reply=reply), self.assertRaises(Refused):
                 parse_setup(reply)
+
+    def test_workstation_setup_sizes(self):
+        for capacity in ("64", "128", "256"):
+            reply = f"start 16384 8 kvm 0 0 create {capacity} remember uefi qcow2\n".encode()
+            self.assertEqual(parse_setup(reply, boot_modes=("uefi",), iso_source=True),
+                             Choice("start", "16384", "8", "kvm", 0, False, "create", capacity, True, "uefi", "qcow2"))
 
     def test_remember_requires_new_machine_and_exact_resource_bounds(self):
         self.assertTrue(parse_setup(b"start 320 3 tcg 1 0 create 8 remember\n").remember)
@@ -204,7 +210,7 @@ class SettingsTests(unittest.TestCase):
         for mode in (b"saved", b"temporary", b"snapshot", b"archive"):
             with self.assertRaises(Refused):
                 parse_setup(b"start 256 1 tcg 1 0 " + mode + b" 8 remember\n")
-        for size in (b"63", b"4097", b"0128", b"+128", b"99999"):
+        for size in (b"63", b"16385", b"0128", b"+128", b"99999"):
             with self.assertRaises(Refused):
                 parse_setup(b"save " + size + b" 1 tcg 1 0 saved 8\n")
 

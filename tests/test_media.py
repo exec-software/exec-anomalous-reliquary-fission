@@ -341,12 +341,15 @@ class MediaTests(unittest.TestCase):
         with open_media(str(self.path)) as media:
             for request in (
                 ("iso", 128, 1, "tcg", False), ("unlisted", 128, 1, "tcg", False),
-                ("anomalous", 63, 1, "tcg", False), ("anomalous", 4097, 1, "tcg", False),
-                ("anomalous", 128, True, "tcg", False), ("anomalous", 128, 5, "tcg", False),
+                ("anomalous", 63, 1, "tcg", False), ("anomalous", 16385, 1, "tcg", False),
+                ("anomalous", 128, True, "tcg", False), ("anomalous", 128, 9, "tcg", False),
                 ("anomalous", 128, 1, "tcg,x=y", False), ("anomalous", 128, 1, "tcg", "gtk"),
             ):
                 with self.subTest(request=request), self.assertRaises(ValueError):
                     qemu_args(media, *request)
+            workstation = qemu_args(media, "anomalous", 16384, 8, "tcg", False)
+            self.assertEqual(workstation[workstation.index("-m") + 1], "16384")
+            self.assertEqual(workstation[workstation.index("-smp") + 1], "8")
             args = qemu_args(media, "anomalous", 64, 4, "tcg", False)
             for flag in ("-nic", "-monitor", "-display"):
                 self.assertEqual(args[args.index(flag) + 1], "none")

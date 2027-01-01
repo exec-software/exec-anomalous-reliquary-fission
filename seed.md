@@ -175,9 +175,34 @@ ejection. See [ADR 0039](docs/adr/0039-qcow2-installation.md).
 Saved machines use private, pinned Linux directories. The host publishes a
 complete folder with `renameat2(RENAME_NOREPLACE)`, keeps the directory
 and disk locked and checks the disk again at dispatch. Raw capacity is
-bounded at 32 GiB. The per-file limit allows up to 1 GiB of additional
+bounded at 256 GiB. The per-file limit allows up to 1 GiB of additional
 qcow2 metadata. Ordinary overlays still have a 2 GiB file limit.
 See [the disk contract](docs/adr/0010-saved-machines.md).
+
+### Verify the development hub
+
+```sh
+python3 -I -B -m unittest discover -s tests -p test_hub.py -v
+python3 -I -B -m unittest discover -s tests -p test_android.py -v
+FISSION_TEST_HUB=1 FISSION_TEST_FIRMWARE=1 tests/desk-smoke.sh
+```
+
+The private display switches between Linux, Anomalous, Windows and the
+full list. Verify setup selects the expected temporary media, Esc restores
+the filter and no QEMU invocation occurs. Package checks also render the
+hub without a display or SDK. Try the [hub commands](readme.md#open-the-development-hub)
+with a separate private store, a second drive and disposable media.
+Move a source during review and check refusal. Forget a missing reference
+and verify the original data at the new location. Confirm the Apple rows
+cannot be launched and references expose no paths in JSON.
+
+For live checks, boot a disposable Anomalous disk, test Linux pointer
+integration and take Windows Setup only as far as the language screen on
+a fresh SATA target. Verify the Android property in an isolated SDK
+launch, then close a fresh graphical guest. Never target an existing AVD
+or a developer's working VM. See [resource limits](docs/adr/0049-workstation-resources.md),
+[Android isolation](docs/adr/0050-android-emulator.md) and
+[hub bindings](docs/adr/0051-development-hub.md).
 
 ### Verify the first boot after installation
 
