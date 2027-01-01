@@ -83,6 +83,30 @@ class LibraryAttachTests(unittest.TestCase):
         self.error.assert_not_called()
         self.desk.assert_not_called()
 
+    def test_full_folder_during_refresh_keeps_the_machine_open_for_retry(self):
+        # The library may grow after the machine was selected.
+        extra = [self.folder / f"New {i}.iso" for i in range(254)]
+
+        def fill():
+            for path in extra:
+                path.touch()
+            return b"refresh attach 1 0\n"
+
+        def retry():
+            self.assertIn("256", self.error.call_args.args[0])
+            self.assertEqual(self.setups[-1][1:3], ("512", "2"))
+            self.assertEqual(self.setups[-1][12], "-")
+            with self.assertRaisesRegex(ValueError, "in use"), open_machine(self.machine):
+                self.fail("A failed refresh released the machine")
+            for path in extra:
+                path.unlink()
+            return ATTACH
+
+        self.review(fill, retry, DISC, CANCEL, CANCEL)
+        self.error.assert_called_once()
+        self.assertEqual(self.setups[-1][12], self.disc.name)
+        self.desk.assert_not_called()
+
     def test_cancel_external_picker_then_attach_an_outside_disc(self):
         other = self.base / "External.iso"
         other.write_bytes(hybrid_disc(efi=True))

@@ -315,7 +315,7 @@ def installer(stack, media, source):
 
 def pick_installer(command, scratch, directory, library, dark, recheck):
     """Return a setup label and a single selection, leaving the saved disk locked."""
-    from chooser import choose_installer
+    from chooser import choose_installer, show_error
     from startup import LibraryView, review_library
 
     view = LibraryView("attach", dark=dark)
@@ -323,10 +323,16 @@ def pick_installer(command, scratch, directory, library, dark, recheck):
         if library is not None:
             if recheck:
                 recheck()
-            rows = library.scan(isos_only=True)
+            try:
+                rows = library.scan(isos_only=True)
+                available = library.available_bytes
+            except (OSError, ValueError) as exc:
+                # A failed rescan must not discard the locked setup or its edits.
+                show_error(str(exc), title="Cannot list installers")
+                return None, None
             if recheck:
                 recheck()
-            result = review_library(command, scratch, directory, rows, library.available_bytes, view)
+            result = review_library(command, scratch, directory, rows, available, view)
             if recheck:
                 recheck()
             if result is None:

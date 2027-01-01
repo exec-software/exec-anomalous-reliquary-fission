@@ -305,6 +305,9 @@ machine search and starts with an explicit disc selection. The guest
 must show the disc's VGA stripes on TCG. Compare both original files.
 The host tests cover a renamed or edited ISO, a withdrawn registration,
 the external picker and a reply for the wrong kind of library window.
+Adding enough items to exceed the folder limit during a refresh must
+return to the locked setup with edits intact. Retry after clearing space
+in the list and verify that choosing a disc still requires Start.
 
 ### Verify library search
 
