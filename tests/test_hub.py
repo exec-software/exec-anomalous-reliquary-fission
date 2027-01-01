@@ -9,10 +9,14 @@ import os
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
 import hub
+import hub_window
+from provider import Refused
+from resources import Defaults
+from startup import LibraryView
 from machine import create_machine, open_machine
 from media import open_media
 from test_media import bios_disk, hybrid_disc, qcow_header
@@ -54,6 +58,62 @@ class HubTests(unittest.TestCase):
         self.assertEqual(hub.entries(self.store), ())
         self.assertEqual(self.store.stat().st_mode & 0o777, 0o700)
         self.assertEqual((self.store / "images.json").stat().st_mode & 0o777, 0o600)
+
+    def test_recheck_after_picker_requires_current_reference_and_path(self):
+        entry = hub.add(self.store, "linux", self.disk, "Disk")
+        row = hub.inspect(entry)
+        with hub.open_item(self.store, row) as media:
+            self.disk.rename(self.root / "moved")
+            self.disk.write_bytes(bios_disk())
+            with self.assertRaises(ValueError):
+                hub.recheck(self.store, row, media)
+        entry2 = hub.add(self.store, "linux", self.disk, "New")
+        row2 = hub.inspect(entry2)
+        with hub.open_item(self.store, row2) as media:
+            hub.forget(self.store, entry2)
+            with self.assertRaises(ValueError):
+                hub.recheck(self.store, row2, media)
+
+    def test_slots_are_resolved_against_the_displayed_page(self):
+        rows = [hub.Item("Guest " + str(i), "linux", "review", "raw") for i in range(8)]
+        rows += [hub.Item("Cold boot", "android", "emulator", "sdk")]
+        with patch("hub_window._display", return_value=b"review 2 linux 2 1\n") as display:
+            selected = hub_window.choose([], self.root, rows, LibraryView("linux", 3))
+            self.assertEqual(selected, (LibraryView("linux", 2, True), "review", rows[7]))
+            self.assertTrue(display.call_args.args[2][0].startswith("linux|2|0\n"))
+            for reply in (b"review 3 linux 2 1\n", b"review 1 ios 1 1\n", b"forget 1 android 1 1\n",
+                          b"review 1 windows 3 0\n", b"review ../path all 1 0\n", b"add all 1 0\nextra\n"):
+                display.return_value = reply
+                with self.assertRaises(Refused):
+                    hub_window.choose([], self.root, rows, LibraryView())
+
+    def test_android_requires_confirmation_and_apple_rows_never_boot(self):
+        setup = Mock()
+        row = hub.Item("android-36/default/x86_64", "android", "emulator", "sdk")
+        with patch("hub_window._dialog", side_effect=[None, b""]) as dialog, patch("android.launch") as launch:
+            hub_window.review(row, False, setup)
+            launch.assert_not_called()
+            self.assertIn("--default-cancel", dialog.call_args.args)
+            hub_window.review(row, False, setup)
+            launch.assert_called_once_with(row.name)
+            for platform in hub.APPLE:
+                with self.assertRaises(Refused):
+                    hub_window.review(hub.Item("Example", platform, "mac-required"), True, setup)
+        setup.assert_not_called()
+
+    def test_windows_suggestions_only_offer_a_disk_and_keep_saved_resources(self):
+        planner = Mock(return_value=dict(memory_mib=4096, cpus=2, accelerator="kvm"))
+        row = hub.Item("Installer", "windows", "review", "iso")
+        disc = Mock(persistent=False, kind="iso", boot_modes=("bios", "uefi"))
+        _, initial, notice = hub_window.suggestions(row, disc, Defaults(), planner, True, False)
+        planner.assert_called_once_with("plan", "iso", "4096", "2", "auto", "available")
+        self.assertEqual((initial.firmware, initial.capacity, initial.storage), ("uefi", "128", "temporary"))
+        self.assertIn("No TPM", notice)
+        saved = Defaults(1, "8192", "6", "tcg")
+        disk = Mock(persistent=True, kind="raw", boot_modes=("bios", "uefi"))
+        _, selected, _ = hub_window.suggestions(row, disk, saved, planner, True, True)
+        planner.assert_called_with("plan", "raw", "8192", "6", "tcg", "available")
+        self.assertEqual((selected.firmware, selected.storage, selected.dark), ("bios", "saved", True))
 
     def test_missing_changed_and_replaced_are_distinct(self):
         entry = hub.add(self.store, "anomalous", self.disk, "Guest")
@@ -114,6 +174,14 @@ class HubTests(unittest.TestCase):
             with self.assertRaises((OSError, ValueError)):
                 hub.add(self.store, "linux", path, name)
         self.assertEqual(len(hub.entries(self.store)), 1)
+
+    def test_hub_cannot_alias_a_bundle_or_deadlock_a_locked_directory(self):
+        for path in ("Work.fission", "Work.fission-snapshot/hub"):
+            with self.assertRaises(ValueError):
+                hub.add(self.root / path, "linux", self.disk, "Test")
+        with hub._locked(self.store, write=True):
+            with self.assertRaisesRegex(ValueError, "busy"):
+                hub.entries(self.store)
 
     def test_public_directory_and_malformed_or_linked_index_refuse_writes(self):
         self.store.mkdir()

@@ -219,6 +219,10 @@ if [[ ${FISSION_TEST_ARCHIVE:-0} == 1 ]]; then
     python3 -I -B "$root/tests/archive_smoke.py" "$launcher" "$work"
 fi
 
+if [[ ${FISSION_TEST_HUB:-0} == 1 ]]; then
+    python3 -I -B "$root/tests/hub_smoke.py" "$launcher" "$work"
+fi
+
 if [[ ${FISSION_TEST_LIBRARY:-0} == 1 ]]; then
     python3 -I -B "$root/tests/library_smoke.py" "$launcher" "$work"
 fi

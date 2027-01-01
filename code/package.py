@@ -183,6 +183,22 @@ def check(prefix, work):
     if ([item["category"] for item in items] != ["snapshot", "machine", "machine", "archive"]
             or any(item["state"] != "ready" or item["capacity"] != 512 for item in items)):
         raise RuntimeError("The packaged machine library did not list the expected disks.")
+    offline("hub", "add", "linux", source, "--name", "Sample")
+    offline("hub", "add", "anomalous", "Test.fission", "--name", "Workspace")
+    (work / "reference.ipsw").write_bytes(b"reference only")
+    offline("hub", "add", "ios", "reference.ipsw", "--name", "Reference")
+    if ([item["state"] for item in offline("hub")["items"]] != ["review", "review", "mac-required"]
+            or offline("android", "list")["images"]):
+        raise RuntimeError("Unexpected development hub inventory.")
+    offline("hub", "forget", "Sample")
+    if not source.exists() or len(offline("hub")["items"]) != 2:
+        raise RuntimeError("Forgetting a reference must preserve the image.")
+    panel = work / "hub"
+    for screen in ("ios|1|0", "all|1|1\nlinux|Sample|Raw|Setup\nanomalous|Workspace|Machine|Setup\n"
+                   "windows|Installer|ISO|Setup\nandroid|android-36/default/x86_64|SDK|Emulator\n"
+                   "macos|Recovery|Reference|Mac required\nios|Phone|Reference|Mac required"):
+        panel.write_text(screen, encoding="ascii")
+        run("desk.native", runtime / "linux-nested.so", declaration, panel, "--hub-once")
     panel = work / "library"
     for rows in ([], items):
         labels = [f"{item['category']}|{Path(item['name']).stem}|raw|0.5 KiB|ready" for item in rows]

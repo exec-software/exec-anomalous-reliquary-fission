@@ -155,7 +155,8 @@ def _display(command, scratch, fields, mode="setup"):
         display = subprocess.run([*command, path, "--" + mode], stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, env=dict(os.environ, SDL_APP_NAME="Fission"))
         if display.returncode:
-            label = {"catalogue": "the catalogue", "library": "the machine library"}.get(mode, "the machine settings")
+            label = {"catalogue": "the catalogue", "library": "the machine library",
+                     "hub": "the development hub"}.get(mode, "the machine settings")
             raise Refused(f"Fission could not open {label}.")
         return display.stdout
     finally:

@@ -122,9 +122,14 @@ def _write(directory, entries):
 
 @contextmanager
 def _locked(store, *, write=False):
+    if any(part.endswith((".fission", ".fission-snapshot")) for part in Path(store).absolute().parts):
+        raise ValueError("Keep the development hub outside machines and snapshots.")
     with _directory(Path(store), create=write) as fd:
         _private(fd, directory=True)
-        fcntl.flock(fd, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_NB | (fcntl.LOCK_EX if write else fcntl.LOCK_SH))
+        except BlockingIOError:
+            raise ValueError("The development hub is busy. Try again.") from None
         rows = _read(fd)
         yield rows
         if write:
@@ -198,6 +203,7 @@ def inspect(entry):
 def add(store, platform, path, name):
     path = Path(path).absolute()
     if path.name == "machine.fission" and path.parent.suffix == ".fission":
+        _identity(path)
         path = path.parent
     entry = Entry(name, platform, str(path), *_identity(path))
     if platform not in APPLE:
@@ -227,12 +233,18 @@ def scan(store, sdk_images=()):
     return tuple(sorted(items, key=lambda row: (tuple(PLATFORMS).index(row.platform), row.name.casefold())))
 
 
+def recheck(store, item, media):
+    entry = item.entry
+    if (entry not in entries(store) or _identity(Path(entry.path)) != (entry.device, entry.inode)
+            or _describe(entry, media) != item):
+        raise ValueError(_CHANGED)
+
+
 @contextmanager
 def open_item(store, item):
     entry = item.entry
     if entry is None or entry.platform in APPLE or item.state != "review" or entry not in entries(store):
         raise ValueError("Select a current, available PC image for setup.")
     with _source(entry) as media:
-        if _describe(entry, media) != item:
-            raise ValueError(_CHANGED)
+        recheck(store, item, media)
         yield media
