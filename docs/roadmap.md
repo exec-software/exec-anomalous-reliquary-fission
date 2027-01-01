@@ -248,6 +248,18 @@
   for a recovery ISO while a saved machine stays locked in setup. The
   picker shows firmware support and returns to setup for a separate Start.
 
+- [Separate Linux console](adr/0046-linux-console.md) uses an absolute
+  USB tablet by default. A Linux guest rendered on the Radeon through
+  VirGL, reported pointer positions without a click and stopped receiving
+  motion when the cursor left the window.
+- [Reviewed navigation](adr/0047-agent-navigation.md) lets a local agent
+  request a single arrow, Escape or Enter press through the existing
+  request pipe. The operator reviews every key. A BIOS guest displayed
+  all six approved keys in order and no denied key.
+- [Linux clipboard](adr/0048-linux-clipboard.md) shares new text with
+  a guest running spice-vdagent. It is off by default. X11 or XWayland
+  is required on the host. Native Wayland clipboard support remains open.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted

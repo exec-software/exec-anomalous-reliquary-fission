@@ -35,6 +35,8 @@ On an x86-64 Linux desktop, launch **Fission** from an unpacked
 2. Adjust memory, processors, hardware acceleration and **Guest display**.
    Click the display setting or press **V** to cycle through **Separate
    window**, **Desk preview** and [**Local stream**](#stream-in-the-desk).
+   Choose [**Options**](#integrate-a-linux-desktop) beside **Separate window**
+   for mouse, 3D graphics and clipboard settings.
    **Change image** opens the picker again. Dismissing it keeps your
    previous selection and settings. **Esc** in setup exits without a VM.
 3. Choose **Start guest**. The controls open in a Lambda window. The
@@ -46,6 +48,37 @@ a CPU, **A** for KVM or TCG when hardware acceleration is available, **V**
 for the console, **F** for firmware, **T** for the theme, **O** to change the image and **S**
 to start. The file chooser's Enter key cannot start a guest. The theme
 carries over to the controls for that session.
+
+### Integrate a Linux desktop
+
+Leave **Separate window** selected and choose **Options** (**G**).
+Choose **Done** to return to setup and check the summary before starting.
+These settings apply to one launch. Switching away from the separate
+window resets them. Attaching or ejecting an installer turns sharing off.
+
+| Option | Behavior |
+| --- | --- |
+| Mouse **M** | **Tablet** is the default. After the guest activates the USB tablet, move in and out without clicking to capture or using a release shortcut. Hover leaves keyboard focus alone. Choose **Relative** for a legacy guest or the desk's Trackpad. |
+| 3D graphics **G** | Opt in to [VirGL](https://www.qemu.org/docs/master/system/devices/virtio/virtio-gpu.html) with QEMU GTK OpenGL and a virtio GPU. Use a trusted image with a compatible kernel and Mesa. KVM accelerates the CPU separately. |
+| Clipboard **C** | Share new plain text copies in both directions. The host needs X11 or XWayland, Python GObject bindings and GTK 3. Start the guest's spice-vdagent service and graphical session agent. Use the normal copy and paste shortcuts in each application. |
+
+**Share only with a trusted guest.** While sharing is on, copied passwords
+can cross the boundary and the guest can change what you paste next.
+The bridge handles UTF-8 text up to 256 KiB. It ignores files, images
+and the middle-click selection. It does not import the existing host
+clipboard at launch. An oversized guest message can stop sharing for
+that boot. Clipboard managers may retain copies after the session ends.
+
+```sh
+./fission desk linux.qcow2 --window --gpu --clipboard
+./fission run live.iso --window --relative
+```
+
+All three switches require `--window`. Omit `--gpu` if your QEMU build
+or host display cannot initialize OpenGL. A successful boot alone does
+not prove hardware rendering. In the guest, check the renderer with
+`glxinfo -B`. Look for VirGL backed by your GPU. LLVMpipe indicates
+software rendering.
 
 ### Choose BIOS or UEFI
 
@@ -603,7 +636,7 @@ confirming frames, automatic refresh stops. Reopen the viewer to start again.
 
 The viewer starts read-only. Fission keeps the image in the private
 session directory while you view it. The assistant cannot open the viewer,
-read the image or send guest keys or mouse events. The request pipe declines proposals
+read the image or send mouse events. The request pipe declines proposals
 while the viewer is open. Finish or dismiss a pending review before viewing.
 
 ### Stream in the desk
@@ -666,7 +699,8 @@ keyboard settings unchanged.
 Physical keys supports the extra ISO key next to left Shift. Earlier
 display providers omit **Physical keys**. An unsupported key such as a
 function key stops typing. Use the separate GTK console for Ctrl, left
-Alt, Meta, held-key repeats or clipboard paste.
+Alt, Meta or held-key repeats. Enable [clipboard sharing](#integrate-a-linux-desktop)
+to copy text between desktops.
 
 #### Type accented letters
 
@@ -705,7 +739,9 @@ standard mode with AltGr off.
 
 ### Use the guest mouse
 
-During **Auto refresh**, choose **Trackpad**. Wait for **Ready**. Drag
+In a separate window with **Tablet**, use the mouse directly over the guest.
+For desk controls select **Relative** before boot or use the desk without a
+separate window. During **Auto refresh**, choose **Trackpad**. Wait for **Ready**. Drag
 anywhere inside the screen and release to move the guest cursor. The
 line shows the direction and length of your stroke. You can use several
 strokes to reach a distant control.
@@ -844,8 +880,17 @@ operator, who can edit or remove it. It provides no proof of identity.
 Requests are off by default. A trusted local harness can open
 `./fission --json desk IMAGE --requests` with an anonymous stdin pipe.
 Keep the writer open, send one ASCII line ending in LF and wait for the
-receipt before sending another. The accepted lines are `status`, `pause`,
-`resume` and `shutdown`. The caller cannot boot a guest or select a target.
+receipt before sending another. Use `status`, `pause`, `resume` or
+`shutdown` for lifecycle requests. The caller cannot boot a guest or
+select a target.
+
+While the guest runs and the desk shows its controls, the pipe also
+accepts `key-up`, `key-down`, `key-left`, `key-right`, `key-esc` and
+`key-enter`. Check the active prompt before approving. **Enter can confirm
+a destructive action.** Each approval sends one tap. The guest can ignore
+it. The pipe cannot type arbitrary text, read pixels, exchange clipboard
+contents or change console settings. The offline model retains its four
+original proposals.
 
 Every request, including a status read, needs a new **Allow once** click.
 The question names the guest, generation and effect. **Deny**, **Esc** or
@@ -855,6 +900,7 @@ the outstanding request and keeps the operator window open.
 | Example receipt | Meaning |
 | --- | --- |
 | `{"event":"completed","action":"pause"}` | QEMU confirmed the pause. |
+| `{"event":"completed","action":"key-down"}` | QEMU accepted one Down arrow tap. |
 | `{"event":"completed","action":"status","state":"paused"}` | The operator approved sharing the current state. |
 | `{"event":"requested","action":"shutdown"}` | A saved guest received a power request. It may still be running. |
 | `{"event":"denied"}` | The request was refused without sharing state. |
@@ -950,7 +996,7 @@ The [package declaration](code/fission.nildata) exposes a public read-only
 `status` operation on `org.anomalous.fission.host`. It takes no arguments,
 requires no grants, and returns a string. The [Ny preview](code/preview.ny)
 checks the invocation plan against those constraints before calling the same
-function as the CLI. Private guest status and lifecycle actions have
+function as the CLI. Private guest status, lifecycle and navigation actions have
 separate requirements. The preview validates their plans without
 touching a guest.
 
