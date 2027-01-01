@@ -100,13 +100,60 @@ class CaptureError(MonitorError):
     """A screen request failed without losing the monitor connection."""
 
 
+def _unique_fields(pairs):
+    row = dict(pairs)
+    if len(row) != len(pairs):
+        raise ValueError("Ambiguous guest report")
+    return row
+
+
+def _invalid_number(value):
+    raise ValueError("Invalid guest number")
+
+
 class SerialWitness:
-    """Drain guest output. Retain only whether a requested JSON event was seen."""
+    """Drain COM1. Keep only a requested match and fixed, advisory guest reports."""
+
+    _reports = {"boot.ready": "boot", "bootstrap_shell.ready": "shell",
+                "desktop_dev.ready": "desktop", "workspace_service.frame_presented": "workspace"}
 
     def __init__(self, channel, event):
-        self.seen = threading.Event()
+        self.resolved = threading.Event()
+        self.matched = False
         self.channel = channel
         self.event = event
+        self.report = None
+        self.halt = None
+
+    def _observe(self, line):
+        try:
+            row = json.loads(line.decode("utf-8"), object_pairs_hook=_unique_fields, parse_constant=_invalid_number)
+        except (ValueError, RecursionError):
+            return
+        if (not isinstance(row, dict) or type(row.get("schema")) is not int or row["schema"] != 1
+                or not isinstance(row.get("event"), str)):
+            return
+        name = row["event"]
+        if (name in ("kernel.exception", "kernel.exception.nested") and row.get("level") == "fatal"
+                and row.get("disposition") == "halted"):
+            vector = row.get("vector")
+            detail = f" (vector {vector})" if type(vector) is int and 0 <= vector <= 255 else ""
+            self.halt = (name, detail)
+            self.report = "halted"
+        elif name in self._reports and row.get("level") == "info":
+            # A generic boot notice cannot replace a more specific milestone.
+            if not self.report or name != "boot.ready":
+                self.report = self._reports[name]
+        # Resolve the initial wait in wire order, even when both messages
+        # arrive in one read. An explicit exception probe can observe a halt.
+        if not self.resolved.is_set() and (name == self.event or self.halt):
+            self.matched = name == self.event
+            self.resolved.set()
+
+    def check_halt(self):
+        if self.event and self.halt and self.halt[0] != self.event:
+            name, detail = self.halt
+            raise MonitorError(f"Guest reported {name}{detail} and halted during startup.")
 
     def watch(self):
         # Discard overlong lines in full, including any JSON-looking suffix.
@@ -117,15 +164,8 @@ class SerialWitness:
                         while line and not line.endswith(b"\n"):
                             line = stream.readline(8192)
                         continue
-                    if not self.event or self.seen.is_set() or not line.startswith(b"{"):
-                        continue
-                    try:
-                        row = json.loads(line.decode("utf-8"))
-                    except (ValueError, RecursionError):
-                        continue
-                    if (isinstance(row, dict) and type(row.get("schema")) is int
-                            and row["schema"] == 1 and row.get("event") == self.event):
-                        self.seen.set()
+                    if not self.halt and line.startswith(b"{"):
+                        self._observe(line)
         except OSError:
             return
 
@@ -220,11 +260,25 @@ class Session:
 
     def wait_for_event(self, timeout):
         deadline = time.monotonic() + timeout
-        while not self.witness.seen.wait(0.05):
+        while not self.witness.resolved.wait(0.05):
             if self.process.poll() is not None:
                 raise MonitorError("Guest exited before reporting readiness")
             if time.monotonic() >= deadline:
                 raise MonitorError(f"Timed out waiting for serial event {self.witness.event!r}")
+        if not self.witness.matched:
+            self.witness.check_halt()
+
+    def settle(self, seconds):
+        """Keep checking the guest after an early milestone such as boot.ready."""
+        deadline = time.monotonic() + seconds
+        while True:
+            self.witness.check_halt()
+            if self.process.poll() is not None:
+                raise MonitorError("Guest exited during startup.")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            time.sleep(min(0.05, remaining))
 
     def close_stream(self):
         if self._viewer is not None:

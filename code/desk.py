@@ -832,8 +832,14 @@ class Desk:
                   plan["accelerator"], self.state, review, seconds, notice, channel,
                   self.target, self.generation, "saved" if self.saved else "temporary", self.view,
                   self.captured if self.image_owner else "-", self.captures)
-        if self.stream:
-            fields += (self.guest.stream_status,)
+        # This advisory label changes no controls, target or review revision.
+        report = getattr(getattr(self.guest, "witness", None), "report", None)
+        if report not in ("boot", "shell", "desktop", "workspace", "halted"):
+            report = None
+        if self.stream or report:
+            fields += (self.guest.stream_status if self.stream else "-",)
+        if report:
+            fields += (report,)
         return "|".join(map(str, fields))
 
 

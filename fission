@@ -204,7 +204,7 @@ def parse_args():
                                 help="propose an action from typed text using an offline local model")
             continue
         part.add_argument("--capture", type=Path, metavar="FILE.png", help="new PNG output path")
-        part.add_argument("--expect-event", help="require this schema 1 guest serial event")
+        part.add_argument("--expect-event", help="wait for this schema 1 serial event or fail on a reported kernel halt")
         part.add_argument("--timeout", type=float, default=15, help="serial event timeout in seconds")
         if command == "verify":
             part.add_argument("--settle", type=float, default=2, help="seconds before pausing")
@@ -857,14 +857,10 @@ def main(args):
                 session.wait_for_event(args.timeout)
                 emit("serial", observed=args.expect_event)
             if args.mode == "verify":
-                try:
-                    session.process.wait(timeout=args.settle)
-                except subprocess.TimeoutExpired:
-                    pass
-                else:
-                    raise MonitorError("Guest exited during startup.")
+                session.settle(args.settle)
                 act("status")
                 act("pause")
+                session.witness.check_halt()
                 if args.capture:
                     act("screen")
                 act("resume")
