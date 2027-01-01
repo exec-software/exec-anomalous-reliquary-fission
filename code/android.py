@@ -4,6 +4,9 @@
 """Discover installed SDK images and run one disposable, offline Android guest."""
 
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
+import fcntl
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -13,6 +16,68 @@ import stat
 import struct
 import subprocess
 import tempfile
+
+from bundle import _directory as _parent_directory
+
+
+_MAX_APK = 512 * 1024**2
+_SEALS = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
+
+
+@dataclass(frozen=True)
+class PreparedApk:
+    name: str
+    size: int
+    sha256: str
+    _source: object
+
+    def reader(self):
+        """Open a fresh cursor on the sealed copy, even if the build path changed."""
+        fd = self._source.fileno()
+        if (fcntl.fcntl(fd, fcntl.F_GET_SEALS) != _SEALS or os.fstat(fd).st_size != self.size
+                or not re.fullmatch(r"[0-9a-f]{64}", self.sha256)):
+            raise ValueError("Invalid Android application snapshot.")
+        return open(f"/proc/self/fd/{fd}", "rb", buffering=0)
+
+
+@contextmanager
+def prepare_apk(path, expected=None):
+    """Copy one regular APK into immutable memory before asking the operator."""
+    path = Path(path).absolute()
+    if path.suffix.lower() != ".apk" or ".." in path.parts or not path.name.isprintable():
+        raise ValueError("Select a single local .apk file.")
+    if expected is not None and not re.fullmatch(r"[0-9a-fA-F]{64}", expected):
+        raise ValueError("Use a 64-character SHA-256 digest.")
+    with ExitStack() as stack:
+        parent = stack.enter_context(_parent_directory(path.parent))
+        ref = os.open(path.name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
+        stack.callback(os.close, ref)
+        before = os.fstat(ref)
+        if not stat.S_ISREG(before.st_mode) or not 4 <= before.st_size <= _MAX_APK:
+            raise ValueError("Select a regular APK of at most 512 MiB without symbolic links.")
+        fd = os.memfd_create("fission-apk", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+        copy = stack.enter_context(os.fdopen(fd, "w+b"))
+        digest = hashlib.sha256()
+        with open(f"/proc/self/fd/{ref}", "rb", buffering=0) as source:
+            remaining = before.st_size
+            while remaining:
+                block = source.read(min(remaining, 1024**2))
+                if not block:
+                    raise ValueError("The APK changed during review.")
+                copy.write(block)
+                digest.update(block)
+                remaining -= len(block)
+            after = os.fstat(source.fileno())
+            if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+                    after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                raise ValueError("The APK changed during review.")
+        copy.flush()
+        fcntl.fcntl(fd, fcntl.F_ADD_SEALS, _SEALS)
+        if os.pread(fd, 4, 0) != b"PK\x03\x04":
+            raise ValueError("This file does not have an APK archive header.")
+        if expected is not None and digest.hexdigest() != expected.lower():
+            raise ValueError("The APK does not match the expected SHA-256 digest.")
+        yield PreparedApk(path.name, before.st_size, digest.hexdigest(), copy)
 
 
 _API = re.compile(r"android-[1-9][0-9]{0,2}")
