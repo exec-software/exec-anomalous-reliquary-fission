@@ -138,8 +138,10 @@ def check(prefix, work):
     if run("approval.native", declaration, data=b"invalid\n") != b"denied\n":
         raise RuntimeError("Unexpected native approval response.")
     # Exercise the declaration and both phases of admission without a VM.
-    for action in ("start", "status", "pause", "resume", "shutdown"):
-        subject = f"{action} operator person test-session guest 1"
+    for action in ("start", "status", "pause", "resume", "shutdown",
+                   "key-up", "key-down", "key-left", "key-right", "key-esc", "key-enter"):
+        caller = "assistant agent" if action.startswith("key-") else "operator person"
+        subject = f"{action} {caller} test-session guest 1"
         issue = f"issue {subject} 100 200 provider-binding review-tag\n"
         consume = f"consume {subject} 110 1 provider-binding review-tag\n"
         reply = run("approval.native", declaration, data=(issue + consume + consume).encode("ascii"))
