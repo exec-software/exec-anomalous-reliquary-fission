@@ -367,6 +367,15 @@ class DeskTests(unittest.TestCase):
         self.clock += milliseconds
         self.desk.poll_watch()
 
+    def test_tablet_console_keeps_typing_and_keys_but_blocks_relative_trackpad(self):
+        self.desk.tablet = True
+        self.begin_watch()
+        self.press("shown 1")
+        self.press("trackpad")
+        self.assertEqual(self.desk.view, "watch")
+        self.assertTrue(self.desk.selects_controls(b"typing"))
+        self.assertTrue(self.desk.selects_controls(b"keys"))
+
     def begin_keys(self):
         frame = self.begin_watch()
         self.press("shown 1")

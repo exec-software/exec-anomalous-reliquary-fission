@@ -38,6 +38,9 @@ struct settings
   switchable: bool
   variables: bool
   qcow2: bool
+  relative: bool
+  gpu: bool
+  clipboard: bool
 end struct
 
 fn can_attach(p: settings) -> bool
@@ -121,6 +124,56 @@ fn draw_recovery(output: i64, p: settings, edge: i32, c: canvas) -> text
   label(c, 43, 945, "Offline recovery", text_label, role_ink)
   label(c, x, 945, "Review settings before starting the guest", text_label, role_ink)
   return present_desk(output, c.page, c.words)
+end fn
+
+fn draw_console(output: i64, p: settings, edge: i32, hover: text) -> text
+  let c = desk_frame(edge, p.dark, hover)
+  let x = edge + 43
+  label(c, 43, 154, "SEPARATE WINDOW", text_ambient, role_ink)
+  label(c, 43, 229, "Linux console", text_reading, role_display)
+  label(c, 43, 322, "Move the pointer across the window edge", text_label, role_ink)
+  label(c, 43, 368, "once Linux detects the USB tablet.", text_label, role_ink)
+  label(c, 43, 414, "Use Relative for older guests.", text_label, role_ink)
+  stroke(c, 43, 514, 457, 514, role_line)
+  label(c, 43, 564, "Clipboard access", text_reading, role_display)
+  label(c, 43, 652, "Only share with a trusted guest.", text_label, role_accent)
+  label(c, 43, 709, "New text you copy in either desktop", text_label, role_ink)
+  label(c, 43, 755, "can replace the other clipboard.", text_label, role_ink)
+  label(c, 43, 801, "This includes passwords.", text_label, role_ink)
+  label(c, x, 154, "FOR THIS LAUNCH", text_ambient, role_ink)
+  toggle(c, x, 222, "Mouse", if p.relative then "Relative   /   M" else "Tablet   /   M" end if,
+         "mouse", not p.relative)
+  stroke(c, x, 320, 957, 320, role_line)
+  toggle(c, x, 357, "3D graphics", if p.gpu then "On   /   G" else "Off   /   G" end if, "gpu", p.gpu)
+  label(c, x, 449, "Needs host OpenGL and guest VirGL.", text_label, role_ink)
+  stroke(c, x, 514, 957, 514, role_line)
+  toggle(c, x, 551, "Clipboard", if p.clipboard then "Shared   /   C" else "Off   /   C" end if,
+         "share", p.clipboard)
+  label(c, x, 643, "Needs spice-vdagent in the guest.", text_label, role_ink)
+  button(c, x, 779, "done", "Done", "ESC", true)
+  label(c, 43, 945, "Return to setup to start the guest.", text_label, role_ink)
+  label(c, x, 945, "These choices are never saved.", text_label, role_ink)
+  return present_desk(output, c.page, c.words)
+end fn
+
+fn console_target(edge: i32, x: i32, y: i32) -> text
+  if x >= 842 and x <= 966 and y >= 16 and y <= 84 then return "theme" end if
+  let pos = x - edge - 43
+  if pos < 0 or pos > 413 then return "" end if
+  if y >= 222 and y <= 287 then return "mouse" end if
+  if y >= 357 and y <= 422 then return "gpu" end if
+  if y >= 551 and y <= 616 then return "share" end if
+  if pos <= 192 and y >= 779 and y <= 855 then return "done" end if
+  return ""
+end fn
+
+fn console_key(key: i64) -> text
+  if key == 27 or key == 13 then return "done" end if
+  if key == 109 then return "mouse" end if
+  if key == 103 then return "gpu" end if
+  if key == 99 then return "share" end if
+  if key == 116 then return "theme" end if
+  return ""
 end fn
 
 fn draw_setup(output: i64, p: settings, edge: i32, hover: text) -> text
@@ -212,10 +265,21 @@ fn draw_setup(output: i64, p: settings, edge: i32, hover: text) -> text
   let engine = if p.kvm then "KVM" else "TCG" end if
   toggle(c, x, 545, "Acceleration", if p.hardware then engine else "TCG only" end if,
          if p.hardware then "engine" else "" end if, p.kvm)
-  label(c, x, 665, "Guest display", text_label, role_ink)
+  if p.console == "1" then
+    sized_button(c, x, 639, 142, "options", "Options", "G", false)
+  else
+    label(c, x, 665, "Guest display", text_label, role_ink)
+  end if
   let mode = if p.console == "1" then "Separate window"
              else if p.console == "2" then "Local stream" else "Desk preview" end if end if
   sized_button(c, x + 159, 639, 254, "console", mode, "V", false)
+  if p.console == "1" then
+    let mouse = if p.relative then "Relative" else "Tablet" end if
+    let video = if p.gpu then "3D on" else "3D off" end if
+    let share = if p.clipboard then "Clipboard shared" else "Clipboard off" end if
+    label(c, x, 733, mouse + "   /   " + video + "   /   " + share, text_label,
+          if p.clipboard then role_accent else role_ink end if)
+  end if
   button(c, x, 779, "start", if creating then "Save and start" else "Start guest" end if, "S", true)
   button(c, x + 222, 779, "cancel", "Cancel", "ESC", false)
   if p.notice == "-" and p.console == "2" then
@@ -282,6 +346,7 @@ fn target_at(p: settings, edge: i32, x: i32, y: i32) -> text
     if plus and p.cores < 4 then return "add" end if
   else if pos >= 0 and pos <= 413 then
     if y >= 545 and y <= 610 and p.hardware then return "engine" end if
+    if pos <= 142 and y >= 639 and y <= 715 and p.console == "1" then return "options" end if
     if pos >= 159 and y >= 639 and y <= 715 then return "console" end if
   end if
   return ""
@@ -315,6 +380,7 @@ fn key_action(key: i64, storage: text) -> text
   if key == 120 then return "fewer" end if
   if key == 97 then return "engine" end if
   if key == 118 then return "console" end if
+  if key == 103 then return "options" end if
   if key == 107 then return "storage" end if
   if key == 105 then return "cdrom" end if
   if key == 91 then return "smaller" end if
@@ -338,8 +404,12 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
   let read = read_text(path)
   if read.is_error() then return read.unwrap_error() end if
   let parts = split(read.unwrap(), "|")
-  let count = vec_length(parts)
-  if count < 17 then return "Invalid machine settings." end if
+  let total = vec_length(parts)
+  if total < 17 then return "Invalid machine settings." end if
+  let tail = vec_get(parts, total - 1).unwrap()
+  let extra = total >= 20 and total <= 21 and tail.len() == 9 and substring(tail, 0, 6) == "linux-"
+  let count = if extra then total - 1 else total end if
+  let options = if extra then substring(tail, 6, 3) else "000" end if
   # A saved store and an ISO's new disk choice are mutually exclusive.
   let variables = count >= 18 and count <= 20 and vec_get(parts, count - 1).unwrap() == "uefi-vars"
   let qcow2 = count == 20 and vec_get(parts, 19).unwrap() == "qcow2"
@@ -355,6 +425,11 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
   end if
   let console = vec_get(parts, 8).unwrap()
   if console != "1" and console != "0" and console != "2" then return "Invalid guest display." end if
+  if extra and (not boot or console != "1" or
+      (options != "000" and options != "001" and options != "010" and options != "011" and
+       options != "100" and options != "101" and options != "110" and options != "111")) then
+    return "Invalid console options."
+  end if
   let folder = folder_values(parts)
   let p = settings {
     profile: vec_get(parts, 0).unwrap(), memory: Convert.try_to_i64(vec_get(parts, 1).unwrap()).unwrap_or(0),
@@ -367,7 +442,8 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
     digest_top: vec_get(parts, 14).unwrap(), digest_bottom: vec_get(parts, 15).unwrap(),
     remember: vec_get(parts, 16).unwrap() == "1",
     packed_size: if archive then vec_get(parts, 17).unwrap() else "" end if,
-    firmware: firmware, switchable: modes == "both", variables: variables, qcow2: qcow2
+    firmware: firmware, switchable: modes == "both", variables: variables, qcow2: qcow2,
+    relative: char_at(options, 0) == "1", gpu: char_at(options, 1) == "1", clipboard: char_at(options, 2) == "1"
   }
   if boot and p.storage != "saved" and p.storage != "temporary" and p.storage != "create" then
     return "Invalid boot settings."
@@ -385,12 +461,14 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
   let mut held: i64 = 0
   let mut dirty = true
   let mut suspended = false
+  let mut editing = false
   while true
     if dirty and not suspended then
       let theme = set_theme(output, p.dark)
       if theme != "" then return theme end if
       let issue = if reviewing then draw_folder(output, folder, edge, p.dark, hover)
-                  else draw_setup(output, p, edge, hover) end if
+                  else if editing then draw_console(output, p, edge, hover)
+                  else draw_setup(output, p, edge, hover) end if end if
       if issue != "" or once then return issue end if
       dirty = false
     end if
@@ -411,7 +489,8 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
       if kind == ND_POINTER_MOVED or kind == ND_POINTER_PRESSED or kind == ND_POINTER_RELEASED then
         let x = dp_event_field(handle, "x_thousandths").unwrap_or(-1) as i32
         let y = dp_event_field(handle, "y_thousandths").unwrap_or(-1) as i32
-        let target = if reviewing then folder_target(folder, edge, x, y) else target_at(p, edge, x, y) end if
+        let target = if reviewing then folder_target(folder, edge, x, y)
+                     else if editing then console_target(edge, x, y) else target_at(p, edge, x, y) end if end if
         if target != hover then
           hover = target
           dirty = true
@@ -429,7 +508,8 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
           if held == key then held = 0 end if
         else if held == 0 and dp_event_field(handle, "modifiers").unwrap_or(0) % 4096 == 0 then
           held = key
-          action = if reviewing then folder_key(key) else key_action(key, p.storage) end if
+          action = if reviewing then folder_key(key)
+                   else if editing then console_key(key) else key_action(key, p.storage) end if end if
         end if
       end if
     end if
@@ -445,6 +525,26 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
       if action != "" then dirty = true end if
       continue
     end if
+    if action == "options" and boot and p.console == "1" then
+      editing = true
+      hover = ""
+      pressed = ""
+      dirty = true
+      continue
+    end if
+    if editing and action != "cancel" then
+      if action == "mouse" then p.relative = not p.relative end if
+      if action == "gpu" then p.gpu = not p.gpu end if
+      if action == "share" then p.clipboard = not p.clipboard end if
+      if action == "theme" then p.dark = not p.dark end if
+      if action == "done" then
+        editing = false
+        hover = ""
+        pressed = ""
+      end if
+      if action != "" then dirty = true end if
+      continue
+    end if
     if action == "start" or action == "choose" or action == "snapshot" or action == "restore" or action == "check" or
        action == "save" or action == "reset" or action == "usage" or action == "archive" or
        (action == "cdrom" and can_attach(p)) then
@@ -453,9 +553,14 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
       let keep = if p.storage == "create" and p.remember then " remember" else "" end if
       let mode = if boot then " " + p.firmware else "" end if
       let disk = if p.qcow2 then " qcow2" else "" end if
+      let mut integration = ""
+      if p.relative or p.gpu or p.clipboard then
+        integration = " linux-" + (if p.relative then "1" else "0" end if) +
+                      (if p.gpu then "1" else "0" end if) + (if p.clipboard then "1" else "0" end if)
+      end if
       writeln(action + " " + Convert.i64_to_text(p.memory) + " " + Convert.i64_to_text(p.cores) +
               " " + engine + " " + p.console + " " + dark + " " + p.storage + " " +
-              Convert.i64_to_text(p.capacity) + keep + mode + disk)
+              Convert.i64_to_text(p.capacity) + keep + mode + disk + integration)
       return ""
     else if action == "cancel" then
       writeln(action)
@@ -485,6 +590,9 @@ pub fn configure(session: i64, output: i64, edge: i32, path: text, once: bool) -
       if action == "larger" and p.capacity < 32 then p.capacity = p.capacity * 2 end if
     end if
     if action == "console" then
+      p.relative = false
+      p.gpu = false
+      p.clipboard = false
       p.console = if p.console == "1" then "0" else if p.console == "0" then "2" else "1" end if end if
     end if
     if action == "theme" then p.dark = not p.dark end if

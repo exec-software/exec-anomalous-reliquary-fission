@@ -183,6 +183,10 @@ if [[ ${FISSION_TEST_CATALOGUE:-0} == 1 ]]; then
     fi
 fi
 
+if [[ ${FISSION_TEST_LINUX_CONSOLE:-0} == 1 ]]; then
+    python3 -I -B "$root/tests/linux_console_smoke.py" "$launcher" "$image" "$work"
+fi
+
 if [[ ${FISSION_TEST_FIRMWARE:-0} == 1 ]]; then
     python3 -I -B "$root/tests/firmware_setup_smoke.py" "$launcher" "$work"
 fi

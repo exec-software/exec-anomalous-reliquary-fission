@@ -24,7 +24,8 @@ COMMANDS = {
     f"place.{PACKAGE}.status": "Guest status",
     f"place.{PACKAGE}.lifecycle": "Guest lifecycle",
 }
-HOST_FILES = ("admission.py", "archives.py", "bundle.py", "catalogue.py", "chooser.py", "desk.py", "history.py",
+HOST_FILES = ("admission.py", "archives.py", "bundle.py", "catalogue.py", "chooser.py", "clipboard.py",
+              "desk.py", "history.py",
               "launcher.py", "library.py", "local_model.py", "machine.py", "media.py", "monitor.py", "provider.py",
               "resources.py", "screen_stream.py", "startup.py", "storage.py", "toolchain.py", "fission.nildata")
 RUNTIME_FILES = ("approval.native", "catalogue.native", "desk.native", "linux-nested.so",

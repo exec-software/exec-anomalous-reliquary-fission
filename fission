@@ -196,6 +196,8 @@ def parse_args():
                               help="use VirGL and OpenGL in the separate guest window")
             part.add_argument("--relative", action="store_true",
                               help="omit the USB tablet for guests that need a relative mouse")
+            part.add_argument("--clipboard", action="store_true",
+                              help="share new clipboard text both ways for this launch with a trusted guest")
         if command == "desk":
             recording_option(part)
             display = part.add_mutually_exclusive_group()
@@ -216,7 +218,7 @@ def parse_args():
         else:
             part.add_argument("--window", action="store_true", help="show the guest in a GTK window")
     args = parser.parse_args()
-    if args.mode in ("desk", "run") and (args.gpu or args.relative) and not args.window:
+    if args.mode in ("desk", "run") and (args.gpu or args.relative or args.clipboard) and not args.window:
         parser.error("Console options require --window.")
     if getattr(args, "record", None) is not None and not (args.requests or args.assistant):
         parser.error("--record requires --assistant or --requests.")
@@ -574,6 +576,7 @@ def _review_media(args, sdk, scratch, executable, emit, commands, registration, 
                             choice = choice._replace(firmware=disk_firmware)
                         optical.close()
                         cdrom = cd_path = None
+                        choice = choice._replace(clipboard=False)
                     else:
                         cd_path, source = pick_installer(commands[0], scratch, getattr(args, "directory", None),
                                                          library, choice.dark, recheck)
@@ -586,6 +589,7 @@ def _review_media(args, sdk, scratch, executable, emit, commands, registration, 
                                 show_error(str(exc), title="Cannot attach ISO")
                             else:
                                 disk_firmware = choice.firmware
+                                choice = choice._replace(clipboard=False)
                                 notice = ""  # A prior "ISO detached" notice is no longer true.
                     continue
 
@@ -619,6 +623,8 @@ def _review_media(args, sdk, scratch, executable, emit, commands, registration, 
                     plan = planner("plan", kind, choice.memory, choice.cores, choice.engine,
                                    "available" if has_kvm() else "unavailable")
                     plan = dict(plan, firmware=firmware)
+                    if choice.relative or choice.gpu or choice.clipboard:
+                        plan.update(relative=choice.relative, gpu=choice.gpu, clipboard=choice.clipboard)
                     disk = media
                     if creating:
                         capacity = choice.capacity if installing else "auto"
@@ -634,7 +640,7 @@ def _review_media(args, sdk, scratch, executable, emit, commands, registration, 
                     continue
                 except MediaChanged as exc:
                     if cdrom is not None:
-                        choice = choice._replace(firmware=disk_firmware)
+                        choice = choice._replace(firmware=disk_firmware, clipboard=False)
                         optical.close()
                         cdrom = cd_path = None
                         show_error("The installer changed or became unreadable. Fission ejected it. "
@@ -871,7 +877,7 @@ def main(args):
         boot = cdrom or media
         plan["firmware"] = choose_firmware(planner, media, args.firmware, cdrom)
         if args.mode in ("desk", "run") and args.window:
-            plan.update(gpu=args.gpu, relative=args.relative)
+            plan.update(gpu=args.gpu, relative=args.relative, clipboard=args.clipboard)
         if args.mode == "desk":
             from desk import run_desk
             from startup import desktop_commands

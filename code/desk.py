@@ -80,6 +80,7 @@ class Desk:
             raise Refused("Choose one source of assistant requests.")
         self.guest = guest
         self.stream = getattr(guest, "stream_status", None) == "ready"
+        self.tablet = getattr(guest, "tablet", False) is True
         self.saved = getattr(guest, "persistent", False) is True
         self.worker = worker
         self.receipt = emit
@@ -652,6 +653,8 @@ class Desk:
         self.input_notice = notice
 
     def selects_controls(self, button):
+        if self.tablet and button == b"trackpad":
+            return False
         if self.view == "watch":
             return button in (b"keys", b"typing", b"trackpad")
         if button == b"trackpad":
@@ -850,8 +853,8 @@ class Desk:
         report = getattr(getattr(self.guest, "witness", None), "report", None)
         if report not in ("boot", "shell", "desktop", "workspace", "halted"):
             report = None
-        if self.stream or report:
-            fields += (self.guest.stream_status if self.stream else "-",)
+        if self.stream or self.tablet or report:
+            fields += (self.guest.stream_status if self.stream else "tablet" if self.tablet else "-",)
         if report:
             fields += (report,)
         return "|".join(map(str, fields))

@@ -543,6 +543,8 @@ fn show_screen(output: i64, p: panel, dark: bool, hover: text, image: i32, keys:
       label(c, 543, 945, "Typing stopped. Click or press Esc for shortcuts.", text_label, role_accent)
     else if p.notice == "typing-stopped" then
       label(c, 543, 945, "Typing stopped. Check the guest before continuing.", text_label, role_accent)
+    else if p.transport == "tablet" then
+      label(c, 543, 945, "Use the mouse in the separate window.", text_label, role_ink)
     else
       label(c, 543, 945, "No input is sent to the guest.", text_label, role_ink)
     end if
@@ -560,7 +562,11 @@ fn show_screen(output: i64, p: panel, dark: bool, hover: text, image: i32, keys:
   end if
   if p.view == "watch" and pad.available and image > 0 then
     sized_button(c, 43, 808, 166, "typing", "Type in guest", "", false)
-    sized_button(c, 230, 808, 166, "trackpad", "Trackpad", "", false)
+    if p.transport == "tablet" then
+      label(c, 246, 833, "USB tablet", text_label, role_ink)
+    else
+      sized_button(c, 230, 808, 166, "trackpad", "Trackpad", "", false)
+    end if
     sized_button(c, 417, 808, 166, "freeze", "Freeze", if blocked then "" else "A" end if, true)
     sized_button(c, 604, 808, 166, "keys", "Guest keys", if blocked then "" else "K" end if, false)
     sized_button(c, 791, 808, 166, "back", "Back", "ESC", false)
@@ -605,7 +611,7 @@ fn hit(p: panel, edge: i32, x: i32, y: i32, can_view: bool, image: i32, keys: ke
     if y >= 808 and y <= 884 then
       if p.view == "watch" and pad.available and image > 0 then
         if x >= 43 and x <= 209 then return "typing" end if
-        if x >= 230 and x <= 396 then return "trackpad" end if
+        if x >= 230 and x <= 396 and p.transport != "tablet" then return "trackpad" end if
         if x >= 417 and x <= 583 then return "freeze" end if
         if x >= 604 and x <= 770 then return "keys" end if
         if x >= 791 and x <= 957 then return "back" end if
@@ -824,7 +830,8 @@ fn run(session: i64, output: i64, edge: i32, path: text, once: bool, initial_dar
     if storage != "saved" and storage != "temporary" then return "Invalid storage mode." end if
     let p = snapshot(fields)
     if report_label(p.report) == "" then return "Invalid guest report." end if
-    if p.transport != "-" and p.transport != "ready" and p.transport != "stream" and p.transport != "fallback" then
+    if p.transport != "-" and p.transport != "ready" and p.transport != "stream" and
+       p.transport != "fallback" and p.transport != "tablet" then
       return "Invalid guest display."
     end if
     if p.view != "desk" and p.view != "preview" and p.view != "unavailable" and not automatic(p) then
