@@ -237,6 +237,11 @@
   session available for inspection. The standard shell and Workspace
   images reached their respective milestones on KVM and TCG.
 
+- [Browse ISOs](adr/0043-library-isos.md) shows BIOS and UEFI boot
+  choices alongside saved machines and backups. Selecting an installer
+  opens the existing setup screen with a read-only disc. Changed media
+  requires a fresh selection.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted

@@ -28,7 +28,7 @@ struct shelf
 end struct
 
 fn category_name(name: text) -> bool
-  return name == "machine" or name == "snapshot" or name == "archive"
+  return name == "machine" or name == "snapshot" or name == "archive" or name == "iso"
 end fn
 
 fn valid_item(line: text) -> bool
@@ -40,7 +40,11 @@ fn valid_item(line: text) -> bool
   let state = vec_get(fields, 4).unwrap()
   if name.len() < 1 or name.len() > 42 then return false end if
   if state == "ready" then
-    return (kind == "raw" or kind == "qcow2") and size.len() >= 3 and size.len() <= 16
+    if size.len() < 3 or size.len() > 16 then return false end if
+    if vec_get(fields, 0).unwrap() == "iso" then
+      return kind == "bios" or kind == "uefi" or kind == "both"
+    end if
+    return kind == "raw" or kind == "qcow2"
   end if
   return (state == "busy" or state == "unavailable") and kind == "-" and size == "-"
 end fn
@@ -100,12 +104,26 @@ fn item_icon(c: canvas, kind: text, y: i32, ink: i32)
     c.page = ring(c.page, depth_surface, ink, x + 8, y, 9, false)
     stroke(c, x + 8, y - 8, x + 8, y, ink)
     stroke(c, x + 8, y, x + 12, y + 4, ink)
+  else if kind == "iso" then
+    c.page = ring(c.page, depth_surface, ink, x + 8, y, 10, false)
+    c.page = ring(c.page, depth_surface, ink, x + 8, y, 3, false)
+    stroke(c, x + 11, y - 5, x + 13, y - 9, ink)
+    stroke(c, x + 5, y + 5, x + 3, y + 9, ink)
   else
     stroke(c, x + 8, y - 12, x + 8, y + 5, ink)
     stroke(c, x + 2, y - 4, x + 8, y + 5, ink)
     stroke(c, x + 14, y - 4, x + 8, y + 5, ink)
     stroke(c, x, y + 11, x + 16, y + 11, ink)
   end if
+end fn
+
+fn format_label(kind: text) -> text
+  if kind == "raw" then return "Raw" end if
+  if kind == "qcow2" then return "QCOW2" end if
+  if kind == "bios" then return "BIOS" end if
+  if kind == "uefi" then return "UEFI" end if
+  if kind == "both" then return "BIOS + UEFI" end if
+  return "-"
 end fn
 
 fn draw_item(c: canvas, top: i32, row: i32, fields: vec<text>)
@@ -119,14 +137,18 @@ fn draw_item(c: canvas, top: i32, row: i32, fields: vec<text>)
   stroke(c, 43, top, 957, top, role_line)
   if state == "ready" then label(c, 58, y + 3, number(row + 1), text_ambient, role_ink) end if
   item_icon(c, category, top + 34, mark)
-  label(c, 120, y, vec_get(fields, 1).unwrap(), text_label, ink)
-  label(c, 512, y, capitalize(category), text_label, role_ink)
-  let kind = vec_get(fields, 2).unwrap()
-  let format = if kind == "raw" then "Raw" else if kind == "qcow2" then "QCOW2" else "-" end if
-  label(c, 642, y, format, text_label, role_ink)
+  # Keep the host's disambiguating suffix visible even on a long disc name.
+  let name = vec_get(fields, 1).unwrap()
+  if name.len() > 34 then
+    label(c, 120, y + 3, name, text_ambient, ink)
+  else
+    label(c, 120, y, name, text_label, ink)
+  end if
+  label(c, 512, y, if category == "iso" then "ISO" else capitalize(category) end if, text_label, role_ink)
+  label(c, 642, y, format_label(vec_get(fields, 2).unwrap()), text_label, role_ink)
   label(c, 736, y, vec_get(fields, 3).unwrap(), text_label, role_ink)
   if state == "ready" then
-    label(c, 870, y, if category == "machine" then "Setup" else "Review" end if, text_label,
+    label(c, 870, y, if category == "machine" or category == "iso" then "Setup" else "Review" end if, text_label,
           if active then role_accent else role_display end if)
     stroke(c, 942, y + 5, 947, y + 13, mark)
     stroke(c, 947, y + 13, 942, y + 21, mark)
@@ -145,6 +167,7 @@ fn draw_library(output: i64, v: shelf, hover: text) -> text
   tab(c, 138, 118, "machine", "Machines", "M", v.category)
   tab(c, 274, 120, "snapshot", "Snapshots", "B", v.category)
   tab(c, 412, 114, "archive", "Archives", "E", v.category)
+  tab(c, 544, 94, "iso", "ISOs", "I", v.category)
   label(c, 813, 233, v.free + " free", text_label, role_ink)
   label(c, 120, 301, "NAME", text_ambient, role_ink)
   label(c, 512, 301, "TYPE", text_ambient, role_ink)
@@ -167,8 +190,8 @@ fn draw_library(output: i64, v: shelf, hover: text) -> text
     stroke(c, 165, 549, 82, 549, role_accent)
     stroke(c, 82, 549, 82, 470, role_accent)
     let empty = vec_length(v.rows) == 0
-    label(c, 232, 434, if empty then "No saved items yet" else "No matching items" end if, text_reading, role_display)
-    label(c, 232, 516, if empty then "Open an image and choose Save machine to keep a copy here."
+    label(c, 232, 434, if empty then "No library items yet" else "No matching items" end if, text_reading, role_display)
+    label(c, 232, 516, if empty then "Add an ISO to this folder or open an image to save a machine."
           else "Choose All to see the rest of this folder." end if, text_label, role_ink)
   end if
   let pages = last_page(v)
@@ -184,7 +207,7 @@ fn draw_library(output: i64, v: shelf, hover: text) -> text
               else number(total) + " of " + number(vec_length(v.rows)) + " items" end if
   label(c, 43, 945, count, text_label, role_ink)
   let tip = if total > 0 then "Choose a row or press 1-6 to review before boot."
-            else "Refresh after adding a machine or a backup." end if
+            else "Refresh after adding a machine, ISO or backup." end if
   label(c, 576, 945, tip, text_label, role_ink)
   return present_desk(output, c.page, c.words)
 end fn
@@ -198,6 +221,7 @@ fn library_target(v: shelf, x: i32, y: i32) -> text
     if x >= 138 and x <= 256 then return "machine" end if
     if x >= 274 and x <= 394 then return "snapshot" end if
     if x >= 412 and x <= 526 then return "archive" end if
+    if x >= 544 and x <= 638 then return "iso" end if
   end if
   if y >= 338 and y < 758 then return select_slot(v, (y - 338) / 70) end if
   if y >= 792 and y <= 868 then
@@ -220,6 +244,7 @@ fn library_key(v: shelf, key: i64) -> text
   if key == 109 then return "machine" end if
   if key == 98 then return "snapshot" end if
   if key == 101 then return "archive" end if
+  if key == 105 then return "iso" end if
   if key >= 49 and key <= 54 then return select_slot(v, (key - 49) as i32) end if
   return ""
 end fn

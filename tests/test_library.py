@@ -19,8 +19,9 @@ from archives import ArchiveSelection, create_archive, verify_archive
 from library import open_library
 from machine import (Machine, Snapshot, capacity_bytes, create_machine, create_snapshot,
                      open_machine, open_snapshot)
-from media import open_media
-from test_media import bios_disk, qcow_header
+from media import check_source, open_media
+from storage import storage
+from test_media import bios_disk, change_payload, hybrid_disc, qcow_header
 
 
 class LibraryTests(unittest.TestCase):
@@ -75,6 +76,73 @@ class LibraryTests(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(ValueError, "in use"), library.open(row):
                             self.fail("Setup did not retain the bundle lock")
+
+    def test_iso_rows_show_the_image_length_and_open_read_only_outside_the_quota(self):
+        disc = self.folder / "Boot.ISO"
+        disc.write_bytes(hybrid_disc())
+        disc.chmod(0o400)
+        (self.folder / "unrelated.iso.part").touch()
+        self.save()
+        with open_library(self.folder) as library:
+            row, machine = library.scan()
+            self.assertEqual((row.category, row.kind, row.capacity, row.state, row.boot_modes),
+                             ("iso", "iso", disc.stat().st_size, "ready", ("bios",)))
+            self.assertEqual(machine.boot_modes, ())
+            with library.open(row) as medium:
+                self.assertFalse(medium.persistent)
+                self.assertEqual(fcntl.fcntl(medium.fd, fcntl.F_GETFL) & os.O_ACCMODE, os.O_RDONLY)
+                self.assertTrue(os.path.samestat(check_source(medium), disc.stat()))
+                self.assertFalse(os.get_inheritable(medium.fd))
+            self.assertTrue(medium.owner.closed)
+        self.assertEqual(storage(self.folder, 1).used, 512)
+
+    def test_damaged_discs_links_and_misnamed_disks_cannot_be_selected(self):
+        (self.folder / "Hard disk.iso").write_bytes(bios_disk())
+        (self.folder / "Standalone.iso").write_bytes(qcow_header())
+        (self.folder / "Incomplete.iso").write_bytes(hybrid_disc()[:18 * 2048])
+        (self.folder / "Folder.iso").mkdir()
+        os.mkfifo(self.folder / "Pipe.iso")
+        external = self.base / "Good.iso"
+        external.write_bytes(hybrid_disc())
+        (self.folder / "Link.ISO").symlink_to(external)
+        with open_library(self.folder) as library, patch("media._check_qcow2", side_effect=AssertionError):
+            rows = library.scan()
+            self.assertEqual(len(rows), 6)
+            for row in rows:
+                self.assertEqual((row.category, row.state, row.capacity, row.kind, row.boot_modes),
+                                 ("iso", "unavailable", 0, "", ()))
+                with self.assertRaises(ValueError), library.open(row):
+                    self.fail("Opened an unavailable disc")
+
+    def test_an_iso_replacement_or_in_place_edit_requires_a_fresh_review(self):
+        disc = self.folder / "Setup.iso"
+        disc.write_bytes(hybrid_disc(efi=True))
+        with open_library(self.folder) as library:
+            first, = library.scan()
+            self.assertEqual(first.boot_modes, ("uefi",))
+            other = self.base / "Copy.iso"
+            shutil.copy2(disc, other)
+            other.replace(disc)
+            with self.assertRaisesRegex(ValueError, "changed"), library.open(first):
+                self.fail("Opened a different ISO")
+            second, = library.scan()
+            change_payload(disc)
+            with self.assertRaisesRegex(ValueError, "changed"), library.open(second):
+                self.fail("Opened edited disc data")
+            third, = library.scan()
+            with library.open(third) as medium:
+                disc.rename(self.base / "Moved.iso")
+                disc.write_bytes(hybrid_disc())
+                self.assertFalse(os.path.samestat(check_source(medium), disc.stat()))
+                self.assertEqual(medium.boot_modes, ("uefi",))
+
+    def test_the_folder_bound_counts_iso_files_before_probing_them(self):
+        for index in range(257):
+            (self.folder / f"disc-{index}.iso").touch()
+        with open_library(self.folder) as library, patch("library.open_media") as probe:
+            with self.assertRaisesRegex(ValueError, "256"):
+                library.scan()
+            probe.assert_not_called()
 
     def test_busy_rows_release_locks_and_need_a_refresh(self):
         self.copies()

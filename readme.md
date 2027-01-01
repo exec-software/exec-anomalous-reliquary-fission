@@ -19,7 +19,7 @@ and check one-use approvals for a single guest. A packaged build can also
 and [launch that overview from Lambda Reactor](#launch-from-lambda-reactor).
 
 [Browse a machine library](#browse-a-machine-library) to see saved
-machines, snapshots and portable archives together.
+machines, snapshots, portable archives and bootable ISOs together.
 
 [Support Execute Software on Ko-fi](https://ko-fi.com/execsoftware)
 
@@ -101,9 +101,15 @@ Click a row or press **1–6** to review it. Machines open in setup.
 Snapshots and archives open in recovery. **Esc** in setup returns to the
 library. Starting a guest always requires a separate decision.
 
+For a folder of installers, press **I** or click **ISOs**. The **Format**
+column shows **BIOS**, **UEFI** or **BIOS + UEFI** from each disc's boot
+catalogue. Select a disc to review the firmware and resources. Start a
+temporary session to try the disc, or choose **Save machine** to install
+onto a new disk. Fission opens the ISO read-only.
+
 | Key | Action |
 | --- | --- |
-| **M**, **B**, **E**, **0** | Show machines, snapshots, archives or all items. |
+| **M**, **B**, **E**, **I**, **0** | Show machines, snapshots, archives, ISOs or all items. |
 | **N**, **P** | Next or previous page. |
 | **R** | Refresh the folder after adding files or closing a machine. |
 | **O** | Open an image. **Save machine** suggests a name in the library. |
@@ -123,6 +129,13 @@ characters. When two labels look alike, the library numbers them and
 asks you to confirm the full, escaped filename before setup. A damaged
 preferences file leaves the other entries available. Check the name and
 disk details in setup before starting.
+
+The library recognizes `.iso` in any letter case. A damaged disc or one
+without a supported boot entry appears as **Unavailable**. Use **Open
+image** for other filenames. The size shown for an ISO is its file size.
+ISOs use physical space but do not count against the virtual disk limit.
+In JSON, ISO rows have `category` set to `iso`, `capacity` in bytes and a
+`boot_modes` list. Unavailable discs have an empty list and zero capacity.
 
 ## Keep a machine
 

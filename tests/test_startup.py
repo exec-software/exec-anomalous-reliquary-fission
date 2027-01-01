@@ -411,6 +411,36 @@ class SelectionTests(unittest.TestCase):
         with open_machine(machine):
             pass
 
+    def test_changed_library_disc_returns_to_the_iso_filter_without_creating_a_machine(self):
+        from test_catalogue import SELECTED
+        disc = self.base / "Installer.iso"
+        disc.write_bytes(hybrid_disc())
+        registration = Mock(edition=SELECTED)
+        calls = []
+
+        def respond(command, scratch, fields, mode="setup"):
+            calls.append(mode)
+            if mode == "catalogue":
+                return b"library\n"
+            if mode == "setup":
+                self.assertEqual((fields[4], fields[10], *fields[17:]), (disc.name, "temporary", "bios", "bios"))
+                change_payload(disc)
+                return b"start 512 1 tcg 0 1 create 8 bios\n"
+            if len(calls) == 2:
+                return b"review 1 iso 1 1\n"
+            self.assertIn("|iso|1|1\n", fields[0])
+            return b"cancel\n"
+
+        with patch("chooser.choose_library", return_value=str(self.base)), \
+                patch("startup._display", side_effect=respond), patch("chooser.choose_machine") as save, \
+                patch("chooser.show_error") as error:
+            self.catalogue(registration)
+        self.assertEqual(calls, ["catalogue", "library", "setup", "library"])
+        self.assertEqual(error.call_args.kwargs["title"], "Image changed")
+        self.choose_image.assert_not_called()
+        save.assert_not_called()
+        self.run_desk.assert_not_called()
+
     def test_guest_display_does_not_suppress_graphical_errors_on_launch_failure(self):
         self.args.window = True
         self.run_desk.side_effect = Refused("Guest unavailable")

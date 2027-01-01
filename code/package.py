@@ -186,6 +186,10 @@ def check(prefix, work):
         labels = [f"{item['category']}|{Path(item['name']).stem}|raw|0.5 KiB|ready" for item in rows]
         panel.write_text("\n".join(["Library|1.5 TiB|all|1|0", *labels]), encoding="ascii")
         run("desk.native", runtime / "linux-nested.so", declaration, panel, "--library-once")
+    panel.write_text("Library|1.5 TiB|iso|1|1\niso|Legacy|bios|128.0 MiB|ready\n"
+                     "iso|Modern|uefi|1.2 GiB|ready\niso|Installer|both|1.4 GiB|ready\n"
+                     "iso|Incomplete|-|-|unavailable", encoding="ascii")
+    run("desk.native", runtime / "linux-nested.so", declaration, panel, "--library-once")
     setup = work / "setup"
     setup.write_text("anomalous|256|1|tcg|test.img|0.5 KiB|0|0|2|0|temporary|8|-|-|-|-|0", encoding="ascii")
     run("desk.native", runtime / "linux-nested.so", declaration, setup, "--setup-once")

@@ -211,11 +211,14 @@ def review_library(command, scratch, directory, rows, available, view):
     labels, aliases = _library_labels(rows)
     for row, label in zip(rows, labels):
         size = _amount(row.capacity) if row.capacity else "-"
-        lines.append(f"{row.category}|{label}|{row.kind or '-'}|{size}|{row.state}")
+        kind = row.kind or "-"
+        if row.boot_modes:
+            kind = "both" if len(row.boot_modes) == 2 else row.boot_modes[0]
+        lines.append(f"{row.category}|{label}|{kind}|{size}|{row.state}")
     reply = _display(command, scratch, ("\n".join(lines),), "library")
     if reply == b"cancel\n":
         return None
-    match = re.fullmatch(rb"(refresh|choose|review [1-6]) (all|machine|snapshot|archive) ([1-9][0-9]?) ([01])\n",
+    match = re.fullmatch(rb"(refresh|choose|review [1-6]) (all|machine|snapshot|archive|iso) ([1-9][0-9]?) ([01])\n",
                          reply)
     if not match:
         raise Refused("The library did not confirm a valid selection.")
