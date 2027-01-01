@@ -136,12 +136,30 @@ class LibraryTests(unittest.TestCase):
                 self.assertFalse(os.path.samestat(check_source(medium), disc.stat()))
                 self.assertEqual(medium.boot_modes, ("uefi",))
 
+    def test_attachment_scan_only_probes_discs_and_retires_the_previous_list(self):
+        self.copies()
+        disc = self.folder / "Rescue.iso"
+        disc.write_bytes(hybrid_disc())
+        with open_library(self.folder) as library:
+            initial = library.scan()
+            with patch("library._OPENERS", {}):
+                item, = library.scan(isos_only=True)
+            self.assertEqual(item.name, disc.name)
+            for old in initial:
+                with self.assertRaisesRegex(ValueError, "current library"), library.open(old):
+                    self.fail("A pre-refresh item remained selectable")
+            with library.open(item) as media:
+                self.assertTrue(os.path.samestat(check_source(media), disc.stat()))
+
     def test_the_folder_bound_counts_iso_files_before_probing_them(self):
         for index in range(257):
             (self.folder / f"disc-{index}.iso").touch()
         with open_library(self.folder) as library, patch("library.open_media") as probe:
             with self.assertRaisesRegex(ValueError, "256"):
                 library.scan()
+            (self.folder / "disc-0.iso").rename(self.folder / "Extra.fission")
+            with self.assertRaisesRegex(ValueError, "256"):
+                library.scan(isos_only=True)
             probe.assert_not_called()
 
     def test_busy_rows_release_locks_and_need_a_refresh(self):

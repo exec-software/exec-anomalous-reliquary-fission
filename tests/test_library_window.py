@@ -58,6 +58,22 @@ class LibraryWindowTests(unittest.TestCase):
         self.assertIsNone(result)
         self.assertEqual(record[0], "Private folder|2.0 TiB|machine|1|1")
 
+    def test_attachment_view_cannot_switch_to_or_from_a_general_inventory(self):
+        disc = Row("Repair.iso", "iso", "iso", 40960, "ready", ("uefi",))
+        view = LibraryView("attach", dark=True, query="pair")
+        result, lines = self.review([disc], b"review 1 attach 1 1|pair\n", view)
+        self.assertEqual(result, (view, "review", disc))
+        self.assertEqual(lines, ["Private folder|2.0 TiB|attach|1|1|pair", "iso|Repair|uefi|40.0 KiB|ready"])
+        for reply in (b"review 1 all 1 0\n", b"review 1 iso 1 0\n", b"choose machine 1 0\n",
+                      b"refresh iso 1 0\n", b"review 1 attach 1 1|other\n", b"start 1 attach 1 0\n"):
+            with self.subTest(reply=reply), self.assertRaises(Refused):
+                self.review([disc], reply, view)
+        with self.assertRaises(Refused):
+            self.review([disc], b"review 1 attach 1 1\n")
+        with patch("startup._display") as display, self.assertRaises(Refused):
+            review_library([], self.base, self.folder, [disc, self.ready], 0, view)
+        display.assert_not_called()
+
     def test_search_resolves_the_returned_filter_and_clamps_a_shorter_result_on_refresh(self):
         guests = [Row(f"Test Run {i}.fission", "machine", "raw", 512, "ready") for i in range(7)]
         backup = Row("Test Run.fission-snapshot", "snapshot", "raw", 512, "ready")

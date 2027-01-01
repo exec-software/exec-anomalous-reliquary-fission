@@ -180,8 +180,9 @@ class LibraryView(NamedTuple):
 
 def _library_rows(rows, labels, view):
     query = view.query.lower()
+    category = "iso" if view.category == "attach" else view.category
     return [row for row, label in zip(rows, labels)
-            if (view.category == "all" or row.category == view.category) and query in label.lower()]
+            if (category == "all" or row.category == category) and query in label.lower()]
 
 
 def _library_labels(rows):
@@ -207,6 +208,9 @@ def _library_labels(rows):
 
 def review_library(command, scratch, directory, rows, available, view):
     """Translate one visible slot into the host's original, still-bound row."""
+    attaching = view.category == "attach"
+    if attaching and any(row.category != "iso" for row in rows):
+        raise Refused("Only discs can appear in the attachment picker.")
     # Use one set of display names for every filter and for the final slot.
     labels, aliases = _library_labels(rows)
     count = len(_library_rows(rows, labels, view))
@@ -223,9 +227,9 @@ def review_library(command, scratch, directory, rows, available, view):
     reply = _display(command, scratch, ("\n".join(lines),), "library")
     if reply == b"cancel\n":
         return None
-    match = re.fullmatch(rb"(refresh|choose|review [1-6]) (all|machine|snapshot|archive|iso) "
+    match = re.fullmatch(rb"(refresh|choose|review [1-6]) (all|machine|snapshot|archive|iso|attach) "
                          rb"([1-9][0-9]?) ([01])(?:\|([\x20-\x7b\x7d-\x7e]{1,32}))?\n", reply)
-    if not match:
+    if not match or (match[2] == b"attach") != attaching:
         raise Refused("The library did not confirm a valid selection.")
     action = match[1].decode("ascii")
     view = LibraryView(match[2].decode("ascii"), int(match[3]), match[4] == b"1",
