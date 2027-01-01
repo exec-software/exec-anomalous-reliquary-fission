@@ -276,7 +276,7 @@ def review_machine(command, scratch, image, media, plan, kvm, assistant, previou
     return choice
 
 
-def review_folder(command, scratch, image, media, plan, kvm, assistant, choice):
+def review_folder(command, scratch, image, media, plan, kvm, assistant, choice, *, recheck=None):
     """A separate review can only edit the selected bundle's containing folder."""
     storage, fields = _settings(image, media, plan, kvm, assistant, choice)
     if storage not in ("saved", "snapshot") or storage != choice.storage or choice.action != "usage":
@@ -295,6 +295,8 @@ def review_folder(command, scratch, image, media, plan, kvm, assistant, choice):
         if not match:
             raise Refused("The storage window did not confirm a valid limit.")
         limit = int(match[1])
+        if recheck:
+            recheck()
         if (folder_path(parent) != location or
                 not os.path.samestat(os.stat("..", dir_fd=media.directory), os.fstat(parent))):
             raise StorageError("The selected folder moved. Reopen the machine or snapshot.")
