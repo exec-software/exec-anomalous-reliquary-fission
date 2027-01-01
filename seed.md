@@ -565,6 +565,15 @@ Overview**, choose **Machine library** and select the parent folder
 of a saved Anomalous machine. Check the guest name before Start. Pause
 and resume the guest, then close it and confirm Lambda remains open.
 
+Check guest readiness separately. An Anomalous platform-probe build
+used the same `anomalous.img` filename as the ordinary image. It showed
+the boot screen and QEMU accepted pause and resume, but the kernel
+reported a fatal exception on KVM. Build the normal image in a separate
+checkout and record its hash. Run `verify` on a disposable copy with
+`--expect-event bootstrap_shell.ready` for the shell or
+`--expect-event workspace_service.frame_presented` for Workspace.
+Repeat with `--accel kvm` and `--accel tcg` where available.
+
 The [desktop entry format](https://specifications.freedesktop.org/desktop-entry/latest/exec-variables.html)
 decodes escapes before processing argument quotes and field codes. In
 our GIO check, a literal percent sign in the executable path prevented
