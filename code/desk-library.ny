@@ -14,6 +14,13 @@ import fission_widgets
 import fission_present
 
 const per_page: i32 = 6
+const query_limit: i32 = 32
+
+# Keep the parsed display fields and fold each label only once per scan.
+struct library_item
+  fields: vec<text>
+  folded: text
+end struct
 
 # Only display data crosses this boundary. A selection is a visible slot
 # in one bounded list. The host resolves it against its own observations.
@@ -23,16 +30,17 @@ struct shelf
   category: text
   page: i32
   dark: bool
-  rows: vec<text>
-  visible: vec<text>
+  query: text
+  editing: bool
+  rows: vec<library_item>
+  visible: vec<library_item>
 end struct
 
 fn category_name(name: text) -> bool
   return name == "machine" or name == "snapshot" or name == "archive" or name == "iso"
 end fn
 
-fn valid_item(line: text) -> bool
-  let fields = split(line, "|")
+fn valid_item(fields: vec<text>) -> bool
   if vec_length(fields) != 5 or not category_name(vec_get(fields, 0).unwrap()) then return false end if
   let name = vec_get(fields, 1).unwrap()
   let kind = vec_get(fields, 2).unwrap()
@@ -49,6 +57,14 @@ fn valid_item(line: text) -> bool
   return (state == "busy" or state == "unavailable") and kind == "-" and size == "-"
 end fn
 
+fn add_item(rows: vec<library_item>, line: text) -> bool
+  let fields = split(line, "|")
+  if vec_length(rows) >= 256 or not valid_item(fields) then return false end if
+  let item = library_item { fields: fields, folded: to_lower(vec_get(fields, 1).unwrap()) }
+  let _ = vec_push(rows, item)
+  return true
+end fn
+
 fn last_page(v: shelf) -> i32
   let total = vec_length(v.visible)
   return if total == 0 then 1 else (total + per_page - 1) / per_page end if
@@ -57,12 +73,14 @@ end fn
 fn select_filter(v: shelf, name: text)
   v.category = name
   v.page = 1
-  v.visible = vec_new<text>()
+  v.visible = vec_new<library_item>()
+  let query = to_lower(v.query)
   let mut index: i32 = 0
   while index < vec_length(v.rows)
-    let line = vec_get(v.rows, index).unwrap()
-    if name == "all" or vec_get(split(line, "|"), 0).unwrap() == name then
-      let _ = vec_push(v.visible, line)
+    let item = vec_get(v.rows, index).unwrap()
+    if (name == "all" or vec_get(item.fields, 0).unwrap() == name) and
+       (query == "" or contains(item.folded, query)) then
+      let _ = vec_push(v.visible, item)
     end if
     index = index + 1
   end while
@@ -75,16 +93,20 @@ end fn
 fn select_slot(v: shelf, slot: i32) -> text
   let index = (v.page - 1) * per_page + slot
   if slot < 0 or slot >= per_page or index >= vec_length(v.visible) then return "" end if
-  let row = split(vec_get(v.visible, index).unwrap(), "|")
+  let row = vec_get(v.visible, index).unwrap().fields
   if vec_get(row, 4).unwrap() != "ready" then return "" end if
   return "review " + number(slot + 1)
 end fn
 
-fn tab(c: canvas, left: i32, width: i32, name: text, title: text, key: text, selected: text)
-  let current = selected == name
+fn shortcut(v: shelf, key: text) -> text
+  return if v.editing then "" else key end if
+end fn
+
+fn tab(c: canvas, left: i32, width: i32, name: text, title: text, key: text, v: shelf)
+  let current = v.category == name
   let ink = if current or c.hover == name then role_display else role_ink end if
   label(c, left + 8, 233, title, text_label, ink)
-  label(c, left + width - 21, 237, key, text_ambient, ink)
+  label(c, left + width - 21, 237, shortcut(v, key), text_ambient, ink)
   if current or c.hover == name then
     let mark = if current then role_accent else role_ink end if
     c.page = fill(c.page, depth_surface, mark, left, 278, width, 4)
@@ -126,7 +148,7 @@ fn format_label(kind: text) -> text
   return "-"
 end fn
 
-fn draw_item(c: canvas, top: i32, row: i32, fields: vec<text>)
+fn draw_item(c: canvas, top: i32, row: i32, fields: vec<text>, v: shelf)
   let category = vec_get(fields, 0).unwrap()
   let state = vec_get(fields, 4).unwrap()
   let active = state == "ready" and c.hover == "review " + number(row + 1)
@@ -135,7 +157,7 @@ fn draw_item(c: canvas, top: i32, row: i32, fields: vec<text>)
   let y = top + 20
   if active then c.page = fill(c.page, depth_surface, role_accent, 43, top + 9, 3, 50) end if
   stroke(c, 43, top, 957, top, role_line)
-  if state == "ready" then label(c, 58, y + 3, number(row + 1), text_ambient, role_ink) end if
+  if state == "ready" and not v.editing then label(c, 58, y + 3, number(row + 1), text_ambient, role_ink) end if
   item_icon(c, category, top + 34, mark)
   # Keep the host's disambiguating suffix visible even on a long disc name.
   let name = vec_get(fields, 1).unwrap()
@@ -157,17 +179,47 @@ fn draw_item(c: canvas, top: i32, row: i32, fields: vec<text>)
   end if
 end fn
 
+fn draw_search(c: canvas, v: shelf)
+  let ink = if v.editing then role_accent else role_ink end if
+  let edge = if c.hover == "search" or v.editing then role_display else role_line end if
+  stroke(c, 397, 127, 745, 127, edge)
+  stroke(c, 397, 127, 397, 203, edge)
+  stroke(c, 745, 127, 745, 203, edge)
+  stroke(c, 397, 203, 745, 203, edge)
+  if v.editing then c.page = fill(c.page, depth_surface, role_accent, 397, 200, 348, 4) end if
+  c.page = ring(c.page, depth_surface, ink, 420, 161, 9, false)
+  stroke(c, 426, 168, 433, 180, ink)
+  if v.query == "" then
+    label(c, 447, 152, if v.editing then "Type a name" else "Find by name" end if, text_label, role_ink)
+    if not v.editing then label(c, 720, 155, "F", text_ambient, role_ink) end if
+  else
+    if v.query.len() > 21 then
+      label(c, 447, 155, v.query, text_ambient, role_display)
+    else
+      label(c, 447, 152, v.query, text_label, role_display)
+    end if
+    let clear_ink = if c.hover == "clear" then role_accent else role_ink end if
+    stroke(c, 716, 156, 728, 175, clear_ink)
+    stroke(c, 716, 175, 728, 156, clear_ink)
+  end if
+end fn
+
 fn draw_library(output: i64, v: shelf, hover: text) -> text
-  let c = desk_chrome(0, v.dark, hover, true)
-  label(c, 43, 138, "Machine library", text_reading, role_display)
-  label(c, 256, 151, v.folder, text_label, role_ink)
-  button(c, 765, 127, "choose", "Open image", "O", true)
+  let c = desk_chrome(0, v.dark, hover, not v.editing)
+  label(c, 43, 116, "Machine library", text_reading, role_display)
+  if v.folder.len() > 30 then
+    label(c, 43, 176, v.folder, text_ambient, role_ink)
+  else
+    label(c, 43, 172, v.folder, text_label, role_ink)
+  end if
+  draw_search(c, v)
+  button(c, 765, 127, "choose", "Open image", shortcut(v, "O"), true)
   stroke(c, 43, 280, 957, 280, role_line)
-  tab(c, 43, 77, "all", "All", "0", v.category)
-  tab(c, 138, 118, "machine", "Machines", "M", v.category)
-  tab(c, 274, 120, "snapshot", "Snapshots", "B", v.category)
-  tab(c, 412, 114, "archive", "Archives", "E", v.category)
-  tab(c, 544, 94, "iso", "ISOs", "I", v.category)
+  tab(c, 43, 77, "all", "All", "0", v)
+  tab(c, 138, 118, "machine", "Machines", "M", v)
+  tab(c, 274, 120, "snapshot", "Snapshots", "B", v)
+  tab(c, 412, 114, "archive", "Archives", "E", v)
+  tab(c, 544, 94, "iso", "ISOs", "I", v)
   label(c, 813, 233, v.free + " free", text_label, role_ink)
   label(c, 120, 301, "NAME", text_ambient, role_ink)
   label(c, 512, 301, "TYPE", text_ambient, role_ink)
@@ -177,7 +229,7 @@ fn draw_library(output: i64, v: shelf, hover: text) -> text
   let offset = (v.page - 1) * per_page
   let mut row: i32 = 0
   while row < per_page and row + offset < total
-    draw_item(c, 338 + row * 70, row, split(vec_get(v.visible, row + offset).unwrap(), "|"))
+    draw_item(c, 338 + row * 70, row, vec_get(v.visible, row + offset).unwrap().fields, v)
     row = row + 1
   end while
   if total == 0 then
@@ -192,21 +244,26 @@ fn draw_library(output: i64, v: shelf, hover: text) -> text
     let empty = vec_length(v.rows) == 0
     label(c, 232, 434, if empty then "No library items yet" else "No matching items" end if, text_reading, role_display)
     label(c, 232, 516, if empty then "Add an ISO to this folder or open an image to save a machine."
+          else if v.query != "" then "Edit or clear the search, or choose another type."
           else "Choose All to see the rest of this folder." end if, text_label, role_ink)
   end if
   let pages = last_page(v)
   let back = if v.page > 1 then "previous" else "" end if
   let ahead = if v.page < pages then "next" else "" end if
-  sized_button(c, 43, 792, 140, back, "Previous", "P", false)
-  sized_button(c, 200, 792, 140, ahead, "Next", "N", false)
+  sized_button(c, 43, 792, 140, back, "Previous", shortcut(v, "P"), false)
+  sized_button(c, 200, 792, 140, ahead, "Next", shortcut(v, "N"), false)
   label(c, 373, 815, "Page " + number(v.page) + " of " + number(pages), text_label, role_ink)
-  sized_button(c, 627, 792, 155, "refresh", "Refresh", "R", false)
-  sized_button(c, 802, 792, 155, "close", "Close", "ESC", false)
+  sized_button(c, 627, 792, 155, "refresh", "Refresh", shortcut(v, "R"), false)
+  let searching = v.editing or v.query != ""
+  sized_button(c, 802, 792, 155, "close", "Close", if searching then "" else "ESC" end if, false)
   let suffix = if total == 1 then " item" else " items" end if
-  let count = if v.category == "all" then number(total) + suffix + " in folder"
+  let count = if v.category == "all" and v.query == "" then number(total) + suffix + " in folder"
               else number(total) + " of " + number(vec_length(v.rows)) + " items" end if
   label(c, 43, 945, count, text_label, role_ink)
-  let tip = if total > 0 then "Choose a row or press 1-6 to review before boot."
+  let tip = if v.editing and v.query.len() == query_limit then "32 character limit. Backspace to edit."
+            else if v.editing then "Enter to use shortcuts. Esc to clear the search."
+            else if v.query != "" then "F to edit the search. Esc to clear it."
+            else if total > 0 then "Choose a row or press 1-6 to review before boot."
             else "Refresh after adding a machine, ISO or backup." end if
   label(c, 576, 945, tip, text_label, role_ink)
   return present_desk(output, c.page, c.words)
@@ -215,6 +272,10 @@ end fn
 fn library_target(v: shelf, x: i32, y: i32) -> text
   if x >= 842 and x <= 966 and y >= 16 and y <= 84 then return "theme" end if
   if x < 43 or x > 957 then return "" end if
+  if x >= 397 and x <= 745 and y >= 127 and y <= 203 then
+    if x >= 700 and v.query != "" then return "clear" end if
+    return "search"
+  end if
   if x >= 765 and y >= 127 and y <= 203 then return "choose" end if
   if y >= 215 and y <= 282 then
     if x <= 120 then return "all" end if
@@ -234,6 +295,13 @@ fn library_target(v: shelf, x: i32, y: i32) -> text
 end fn
 
 fn library_key(v: shelf, key: i64) -> text
+  if key == 27 and v.query != "" then return "clear" end if
+  if v.editing then
+    if key == 13 or key == 27 then return "finish" end if
+    if key == 8 and v.query != "" then return "erase" end if
+    return ""
+  end if
+  if key == 102 or key == 47 then return "search" end if
   if key == 27 then return "close" end if
   if key == 116 then return "theme" end if
   if key == 114 then return "refresh" end if
@@ -249,10 +317,22 @@ fn library_key(v: shelf, key: i64) -> text
   return ""
 end fn
 
+fn search_text(handle: i64, query: text) -> text
+  let length = dp_event_field(handle, "text_length").unwrap_or(0)
+  let mut result = query
+  let mut i: i64 = 0
+  while i < length and result.len() < query_limit
+    let key = dp_event_field(handle, "text_scalar_" + Convert.i64_to_text(i)).unwrap_or(0)
+    if key >= 32 and key <= 126 and key != 124 then result = result + from_byte(key) end if
+    i = i + 1
+  end while
+  return result
+end fn
+
 pub fn show_library(session: i64, output: i64, edge: i32, path: text, once: bool) -> text
   let read = read_regular_bytes(path, 32768)
   if read.is_error() then return "Cannot read the machine library." end if
-  let rows = vec_new<text>()
+  let rows = vec_new<library_item>()
   let mut header = ""
   let mut line = ""
   for ch in read.unwrap()
@@ -262,29 +342,30 @@ pub fn show_library(session: i64, output: i64, edge: i32, path: text, once: bool
         if line == "" then return "Empty library header." end if
         header = line
       else
-        if vec_length(rows) >= 256 or not valid_item(line) then return "Invalid library item." end if
-        let _ = vec_push(rows, line)
+        if not add_item(rows, line) then return "Invalid library item." end if
       end if
       line = ""
     else
-      if code < 32 or code > 126 or line.len() >= 100 then return "Invalid library record." end if
+      let limit = if header == "" then 128 else 100 end if
+      if code < 32 or code > 126 or line.len() >= limit then return "Invalid library record." end if
       line = line + from_byte(code)
     end if
   end for
   if header == "" then
     header = line
   else
-    if vec_length(rows) >= 256 or not valid_item(line) then return "Invalid library item." end if
-    let _ = vec_push(rows, line)
+    if not add_item(rows, line) then return "Invalid library item." end if
   end if
   let fields = split(header, "|")
-  if edge != 500 or vec_length(fields) != 5 then return "Invalid library header." end if
+  if edge != 500 or vec_length(fields) < 5 or vec_length(fields) > 6 then return "Invalid library header." end if
+  let query = vec_get(fields, 5).unwrap_or("")
+  if vec_length(fields) == 6 and (query == "" or query.len() > query_limit) then return "Invalid library search." end if
   let category = vec_get(fields, 2).unwrap()
   let page = Convert.try_to_i64(vec_get(fields, 3).unwrap()).unwrap_or(0)
   let theme = vec_get(fields, 4).unwrap()
   let v = shelf {
     folder: vec_get(fields, 0).unwrap(), free: vec_get(fields, 1).unwrap(), category: category,
-    page: 1, dark: theme == "1", rows: rows, visible: vec_new<text>()
+    page: 1, dark: theme == "1", query: query, editing: false, rows: rows, visible: vec_new<library_item>()
   }
   if (category != "all" and not category_name(category)) or (theme != "0" and theme != "1") or
      v.folder.len() < 1 or v.folder.len() > 42 or v.free.len() < 3 or v.free.len() > 16 then
@@ -293,6 +374,8 @@ pub fn show_library(session: i64, output: i64, edge: i32, path: text, once: bool
   select_filter(v, category)
   if page < 1 or page > (last_page(v) as i64) then return "Invalid library page." end if
   v.page = page as i32
+  let commits = dp_output_field(output, "text_commits").unwrap_or(0) == 1
+  let mut typing = false
   let mut hover = ""
   let mut pressed = ""
   let mut held: i64 = 0
@@ -318,6 +401,7 @@ pub fn show_library(session: i64, output: i64, edge: i32, path: text, once: bool
       if kind != ND_OUTPUT_CHANGED then suspended = kind == ND_SESSION_SUSPENDED end if
       pressed = ""
       held = 0
+      typing = false
       dirty = true
     else if not suspended then
       if kind == ND_POINTER_MOVED or kind == ND_POINTER_PRESSED or kind == ND_POINTER_RELEASED then
@@ -335,11 +419,28 @@ pub fn show_library(session: i64, output: i64, edge: i32, path: text, once: bool
             pressed = ""
           end if
         end if
+      else if kind == ND_TEXT_COMMITTED and v.editing and typing then
+        let updated = search_text(handle, v.query)
+        if updated != v.query then
+          v.query = updated
+          action = "filter"
+        end if
       else if kind == ND_KEY_PRESSED or kind == ND_KEY_RELEASED then
         let key = dp_event_field(handle, "keycode").unwrap_or(0)
+        let mods = dp_event_field(handle, "modifiers").unwrap_or(0)
+        let repeated = dp_event_field(handle, "key_repeat").unwrap_or(0) == 1
         if kind == ND_KEY_RELEASED then
           if held == key then held = 0 end if
-        else if held == 0 and dp_event_field(handle, "modifiers").unwrap_or(0) % 4096 == 0 then
+        else if v.editing then
+          # The commit from the shortcut that focused the field is not input.
+          typing = key != held
+          if (not repeated or key == 8) and mods % 4096 == 0 then action = library_key(v, key) end if
+          if not commits and typing and mods % 4096 == 0 and key >= 32 and key <= 126 and
+             key != 124 and v.query.len() < query_limit then
+            v.query = v.query + from_byte(key)
+            action = "filter"
+          end if
+        else if not repeated and held == 0 and mods % 4096 == 0 then
           held = key
           action = library_key(v, key)
         end if
@@ -348,9 +449,16 @@ pub fn show_library(session: i64, output: i64, edge: i32, path: text, once: bool
     let released = dp_release_event(handle)
     if released.is_error() then return released.unwrap_error() end if
     if action == "" then continue end if
+    v.editing = action == "search" or action == "filter" or action == "erase"
     if action == "close" then
       writeln("cancel")
       return ""
+    else if action == "search" or action == "finish" then
+      typing = false
+    else if action == "clear" or action == "erase" or action == "filter" then
+      if action == "clear" then v.query = "" end if
+      if action == "erase" then v.query = substring(v.query, 0, (v.query.len() - 1) as i64) end if
+      select_filter(v, v.category)
     else if action == "theme" then
       v.dark = not v.dark
     else if action == "all" or category_name(action) then
@@ -360,7 +468,9 @@ pub fn show_library(session: i64, output: i64, edge: i32, path: text, once: bool
     else if action == "next" then
       v.page = v.page + 1
     else
-      writeln(action + " " + v.category + " " + number(v.page) + if v.dark then " 1" else " 0" end if)
+      let suffix = if v.query == "" then "" else "|" + v.query end if
+      let theme_flag = if v.dark then " 1" else " 0" end if
+      writeln(action + " " + v.category + " " + number(v.page) + theme_flag + suffix)
       return ""
     end if
     # A pointer press on the old page cannot select a new row on release.

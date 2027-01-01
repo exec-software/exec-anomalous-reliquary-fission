@@ -213,6 +213,10 @@ if [[ ${FISSION_TEST_LIBRARY:-0} == 1 ]]; then
     python3 -I -B "$root/tests/library_smoke.py" "$launcher" "$work"
 fi
 
+if [[ ${FISSION_TEST_LIBRARY_SEARCH:-0} == 1 ]]; then
+    python3 -I -B "$root/tests/library_search_smoke.py" "$launcher" "$work"
+fi
+
 if [[ ${FISSION_TEST_ISO_LIBRARY:-0} == 1 ]]; then
     python3 -I -B "$root/tests/iso_library_smoke.py" "$launcher" "$work"
 fi
