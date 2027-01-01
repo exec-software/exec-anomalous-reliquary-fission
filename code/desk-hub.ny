@@ -63,12 +63,17 @@ fn num(n: i32) -> text
   return Convert.i64_to_text(n as i64)
 end fn
 
-fn hub_slot(v: hub_page, slot: i32, forget: bool) -> text
+fn sdk_device(item: hub_row) -> bool
+  return item.platform == "android" and item.kind == "SDK" and item.action == "Emulator"
+end fn
+
+fn hub_slot(v: hub_page, slot: i32, secondary: bool) -> text
   let i = (v.page - 1) * 6 + slot
   if slot < 0 or slot > 5 or i >= vec_length(v.visible) then return "" end if
+  if not secondary then return "review " + num(slot + 1) end if
   let item = vec_get(v.visible, i).unwrap()
-  if forget and item.kind == "SDK" then return "" end if
-  return if forget then "forget " + num(slot + 1) else "review " + num(slot + 1) end if
+  if sdk_device(item) then return "deploy " + num(slot + 1) end if
+  return "forget " + num(slot + 1)
 end fn
 
 fn hub_tab(c: canvas, x: i32, width: i32, name: text, key: text, v: hub_page)
@@ -101,6 +106,7 @@ fn draw_hub(output: i64, v: hub_page, hover: text) -> text
   label(c, 745, 301, "OPEN", text_ambient, role_ink)
   let total = vec_length(v.visible)
   let offset = (v.page - 1) * 6
+  let mut can_install = false
   let mut i: i32 = 0
   while i < 6 and i + offset < total
     let item = vec_get(v.visible, i + offset).unwrap()
@@ -119,7 +125,11 @@ fn draw_hub(output: i64, v: hub_page, hover: text) -> text
     let ready = item.action == "Setup" or item.action == "Emulator"
     label(c, 745, y + 20, item.action, text_label,
           if active then role_accent else if ready then role_display else role_ink end if)
-    if item.kind != "SDK" then
+    if sdk_device(item) then
+      can_install = true
+      label(c, 881, y + 20, "Install APK", text_label,
+            if hover == "deploy " + num(i + 1) then role_accent else role_display end if)
+    else
       label(c, 889, y + 20, "Forget", text_label, if hover == "forget " + num(i + 1) then role_accent else role_ink end if)
     end if
     i = i + 1
@@ -139,7 +149,11 @@ fn draw_hub(output: i64, v: hub_page, hover: text) -> text
   sized_button(c, 627, 792, 155, "refresh", "Refresh", "R", false)
   sized_button(c, 802, 792, 155, "close", "Close", "ESC", false)
   label(c, 43, 945, num(total) + if total == 1 then " image" else " images" end if, text_label, role_ink)
-  label(c, 528, 945, "Choose a row to review. Forget keeps the file.", text_label, role_ink)
+  if can_install then
+    label(c, 474, 945, "Shift + row number to install an APK on an SDK device.", text_label, role_ink)
+  else
+    label(c, 528, 945, "Choose a row to review. Forget keeps the file.", text_label, role_ink)
+  end if
   return present_desk(output, c.page, c.words)
 end fn
 
@@ -266,13 +280,21 @@ pub fn show_hub(session: i64, output: i64, edge: i32, path: text, once: bool) ->
         end if
       else if kind == ND_KEY_PRESSED or kind == ND_KEY_RELEASED then
         let key = dp_event_field(handle, "keycode").unwrap_or(0)
-        let mods = dp_event_field(handle, "modifiers").unwrap_or(0)
+        let mods = dp_event_field(handle, "modifiers").unwrap_or(-1) % 4096
         let repeated = dp_event_field(handle, "key_repeat").unwrap_or(0) == 1
         if kind == ND_KEY_RELEASED then
           if held == key then held = 0 end if
-        else if not repeated and held == 0 and mods % 4096 == 0 then
+        else if not repeated and held == 0 and mods == 0 then
           held = key
           action = hub_key(v, key)
+        else if not repeated and held == 0 and mods >= 1 and mods <= 3 and key >= 49 and key <= 54 then
+          # Shift alone may open the APK picker. It never forgets a file.
+          held = key
+          let slot = (key - 49) as i32
+          let index = (v.page - 1) * 6 + slot
+          if index < vec_length(v.visible) and sdk_device(vec_get(v.visible, index).unwrap()) then
+            action = "deploy " + num(slot + 1)
+          end if
         end if
       end if
     end if

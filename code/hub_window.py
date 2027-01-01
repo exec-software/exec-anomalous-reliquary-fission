@@ -57,6 +57,11 @@ def _pages(rows):
     return max(1, (len(rows) + 5) // 6)
 
 
+def _sdk_device(row):
+    return (row.platform == "android" and row.state == "emulator"
+            and row.kind == "sdk" and row.entry is None)
+
+
 def choose(command, scratch, rows, view):
     page = min(view.page, _pages(_visible(rows, view.category)))
     lines = [f"{view.category}|{page}|{int(view.dark)}"]
@@ -67,7 +72,7 @@ def choose(command, scratch, rows, view):
     reply = _display(command, scratch, ("\n".join(lines),), "hub")
     if reply == b"cancel\n":
         return None
-    match = re.fullmatch(rb"(add|refresh|library|review [1-6]|forget [1-6]) "
+    match = re.fullmatch(rb"(add|refresh|library|review [1-6]|forget [1-6]|deploy [1-6]) "
                          rb"(all|linux|anomalous|windows|android|macos|ios) ([1-9][0-9]?) ([01])\n", reply)
     if not match:
         raise Refused("Invalid development hub selection.")
@@ -79,7 +84,8 @@ def choose(command, scratch, rows, view):
     if not slot:
         return view, action, None
     index = (view.page - 1) * 6 + int(slot) - 1
-    if index >= len(visible) or (action == "forget" and visible[index].entry is None):
+    if (index >= len(visible) or (action == "forget" and visible[index].entry is None)
+            or (action == "deploy" and not _sdk_device(visible[index]))):
         raise Refused("Unavailable development hub image.")
     return view, action, visible[index]
 
@@ -113,6 +119,24 @@ def _confirm(label, message):
                    "--ok-label=" + label, "--cancel-label=Back", "--text=" + message) == b""
 
 
+def deploy(row):
+    if not _sdk_device(row):
+        raise Refused("Choose an installed Android SDK image to install an APK.")
+    path = _path(_dialog("--file-selection", "--title=Fission — Choose an APK",
+                         "--file-filter=Android packages | *.apk *.APK"))
+    if path is None:
+        return
+    with android.prepare_apk(path) as apk:
+        message = ("Install and open this app on a fresh offline device?\n\n"
+                   f"Device    {row.name}\n"
+                   f"APK    {ascii(apk.name)}\n"
+                   f"Size    {apk.size:,} bytes\n"
+                   f"SHA-256\n{apk.sha256}\n\n"
+                   "The app opens automatically. Closing the emulator discards the app and all device data.")
+        if _confirm("Install and open", message):
+            android.launch(row.name, apk=apk)
+
+
 def review(row, dark, setup):
     if row.state == "emulator":
         if _confirm("Start emulator", f"Start {row.name} offline?\n\nThis is a fresh Android device. "
@@ -142,6 +166,8 @@ def present(command, scratch, store, setup):
                     hub.forget(store, row.entry)
             elif action == "review":
                 review(row, view.dark, setup)
+            elif action == "deploy":
+                deploy(row)
             elif action == "library":
                 folder = choose_library()
                 if folder is not None:

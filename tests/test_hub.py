@@ -3,6 +3,7 @@
 
 """Private image references must never become unchecked launch paths."""
 
+import hashlib
 from pathlib import Path
 import json
 import os
@@ -100,6 +101,80 @@ class HubTests(unittest.TestCase):
                 with self.assertRaises(Refused):
                     hub_window.review(hub.Item("Example", platform, "mac-required"), True, setup)
         setup.assert_not_called()
+
+    def test_apk_action_only_resolves_an_sdk_slot_on_the_chosen_page(self):
+        rows = [hub.Item("Android installer", "android", "review", "iso",
+                         entry=hub.Entry("Android installer", "android", "/disk", 1, 2))]
+        rows += [hub.Item(f"android-{i}/default/x86_64", "android", "emulator", "sdk") for i in range(30, 37)]
+        rows.append(hub.Item("Laptop", "linux", "review", "raw"))
+        with patch("hub_window._display", return_value=b"deploy 2 android 2 1\n") as display:
+            self.assertEqual(hub_window.choose([], self.root, rows, LibraryView()),
+                             (LibraryView("android", 2, True), "deploy", rows[7]))
+            for reply in (b"deploy 1 android 1 0\n", b"deploy 1 linux 1 0\n", b"deploy 3 android 2 0\n",
+                          b"deploy 2 android 3 0\n", b"deploy 2 android 1 0 /tmp/app.apk\n",
+                          b"deploy 2 android 1 0\nreview 1 android 1 0\n"):
+                display.return_value = reply
+                with self.assertRaises(Refused):
+                    hub_window.choose([], self.root, rows, LibraryView())
+        with patch("hub_window._dialog") as dialog:
+            with self.assertRaises(Refused):
+                hub_window.deploy(rows[0])
+            dialog.assert_not_called()
+
+    def test_apk_picker_cancellation_and_multiple_files_never_prepare_or_launch(self):
+        row = hub.Item("android-36/default/x86_64", "android", "emulator", "sdk")
+        with patch("hub_window._dialog", side_effect=[None, b"/a.apk\n/b.apk\n"]) as dialog, \
+                patch("android.prepare_apk") as prepare, patch("android.launch") as launch:
+            hub_window.deploy(row)
+            self.assertIn("--file-selection", dialog.call_args.args)
+            self.assertNotIn("--multiple", dialog.call_args.args)
+            with self.assertRaises(RuntimeError):
+                hub_window.deploy(row)
+            prepare.assert_not_called()
+            launch.assert_not_called()
+
+    def test_apk_review_holds_exact_file_through_consent_and_rebuild(self):
+        row = hub.Item("android-36/default/x86_64", "android", "emulator", "sdk")
+        path = self.root / "Example café.apk"
+        original = b"PK\x03\x04" + bytes(23875)
+        path.write_bytes(original)
+        digest = hashlib.sha256(original).hexdigest()
+
+        def launch(device, *, apk):
+            self.assertEqual(device, row.name)
+            self.assertEqual(apk.sha256, digest)
+            with apk.reader() as reviewed:
+                self.assertEqual(reviewed.read(), original)
+
+        def approve(*args):
+            if "--file-selection" in args:
+                return os.fsencode(path) + b"\n"
+            path.write_bytes(b"new build")
+            return b""
+
+        setup = Mock()
+        with patch("hub_window._display", side_effect=[b"deploy 1 android 1 1\n", b"cancel\n"]) as display, \
+                patch("hub_window.inventory", return_value=[row]), \
+                patch("android.launch", side_effect=launch) as start, patch("hub_window._dialog") as dialog:
+            for refused in (None, b"unexpected"):
+                dialog.side_effect = [os.fsencode(path) + b"\n", refused]
+                hub_window.deploy(row)
+                start.assert_not_called()
+                self.assertIn("--default-cancel", dialog.call_args.args)
+                self.assertIn("--no-markup", dialog.call_args.args)
+                message = dialog.call_args.args[-1]
+                for detail in (row.name, ascii(path.name), digest, "23,879 bytes", "offline", "discards"):
+                    self.assertIn(detail, message)
+                self.assertNotIn(str(path.parent), message)
+            dialog.side_effect = approve
+            hub_window.present([], self.root, self.store, setup)
+            start.assert_called_once()
+            with self.assertRaises(ValueError):
+                start.call_args.kwargs["apk"].reader()
+            setup.assert_not_called()
+            self.assertTrue(display.call_args.args[2][0].startswith("android|1|1\n"))
+            self.assertNotIn(digest, display.call_args.args[2][0])
+            self.assertNotIn(".apk", display.call_args.args[2][0])
 
     def test_windows_suggestions_only_offer_a_disk_and_keep_saved_resources(self):
         planner = Mock(return_value=dict(memory_mib=4096, cpus=2, accelerator="kvm"))
