@@ -241,6 +241,9 @@
   choices alongside saved machines and backups. Selecting an installer
   opens the existing setup screen with a read-only disc. Changed media
   requires a fresh selection.
+- [Library search](adr/0044-library-search.md) filters displayed names
+  across pages, remembers the filter during review and keeps shortcuts
+  out of the search field. The host resolves the filtered slot again.
 
 ## Remaining release work
 

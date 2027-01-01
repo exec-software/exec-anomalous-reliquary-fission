@@ -289,6 +289,21 @@ The indexed `vec_get` form visited both rows on both paths. A newer
 SDK handled the two forms. When advancing the pin, check the actual
 displayed selection in addition to a successful assembly.
 
+### Verify library search
+
+```sh
+python3 -I -B -m unittest discover -s tests -p test_library_window.py -v
+FISSION_TEST_LIBRARY_SEARCH=1 tests/desk-smoke.sh
+```
+
+Use the [Lambda build](#build-the-lambda-window) or set `FISSION_LAUNCHER`
+to a relocated launcher. On a private display, the test types a name
+containing shortcut letters and numbers with the pointer held over a row.
+It checks the second page of matching ISOs, refreshes and opens the last
+disc in setup. Returning, editing to zero matches, using Backspace and
+clearing the search must all select the expected discs without a boot.
+The host tests cover collisions, unavailable rows and malformed replies.
+
 ### Verify the ISO library
 
 ```sh

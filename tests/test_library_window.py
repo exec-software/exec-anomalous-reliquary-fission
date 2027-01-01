@@ -58,6 +58,50 @@ class LibraryWindowTests(unittest.TestCase):
         self.assertIsNone(result)
         self.assertEqual(record[0], "Private folder|2.0 TiB|machine|1|1")
 
+    def test_search_resolves_the_returned_filter_and_clamps_a_shorter_result_on_refresh(self):
+        guests = [Row(f"Test Run {i}.fission", "machine", "raw", 512, "ready") for i in range(7)]
+        backup = Row("Test Run.fission-snapshot", "snapshot", "raw", 512, "ready")
+        rows = [self.ready, backup, *guests]
+        result, lines = self.review(rows, b"review 1 machine 2 1|sT r\n", LibraryView("all", 1, False, "guest"))
+        self.assertEqual(lines[0], "Private folder|2.0 TiB|all|1|0|guest")
+        self.assertEqual(len(lines), len(rows) + 1)
+        self.assertEqual(result, (LibraryView("machine", 2, True, "sT r"), "review", guests[-1]))
+        cleared, lines = self.review(rows[:-1], b"review 1 all 1 0\n", result[0])
+        self.assertEqual(lines[0], "Private folder|2.0 TiB|machine|1|1|sT r")
+        self.assertEqual(cleared, (LibraryView(), "review", self.ready))
+        for reply in (b"review 2 machine 2 1|sT r\n", b"refresh machine 2 1|guest\n"):
+            with self.subTest(reply=reply), self.assertRaises(Refused):
+                self.review(rows, reply)
+
+    def test_search_matches_only_displayed_names_and_keeps_unavailable_slots(self):
+        hidden = Row("x" * 30 + "Secret" + "y" * 30 + ".fission", "machine", "raw", 512, "ready")
+        invalid = Row("Held.iso", "iso", "", 0, "unavailable")
+        last = Row("Held copy.fission", "machine", "raw", 512, "ready")
+        rows = [self.ready, hidden, self.busy, invalid, last]
+        self.assertIs(self.review(rows, b"review 3 all 1 0|held\n")[0][2], last)
+        for target in (b"1 all 1 0|secret", b"1 all 1 0|fission", b"1 all 1 0| guest",
+                       b"1 all 1 0|held", b"2 all 1 0|held"):
+            with self.subTest(target=target), self.assertRaises(Refused):
+                self.review(rows, b"review " + target + b"\n")
+
+    def test_search_by_unique_suffix_still_confirms_the_original_filename(self):
+        rows = [Row(name, "machine", "raw", 512, "ready") for name in ("Foo|A.fission", "Foo\nA.fission")]
+        reply = b"review 1 all 1 0|?a [2]\n"
+        with patch("startup.confirm_library_item", return_value=False) as confirm:
+            result, _ = self.review(rows, reply)
+            self.assertEqual(result, (LibraryView("all", 1, False, "?a [2]"), "refresh", None))
+            confirm.assert_called_once_with("Foo?A [2]", rows[1].name)
+            confirm.return_value = True
+            self.assertIs(self.review(rows, reply)[0][2], rows[1])
+
+    def test_search_reply_requires_one_bounded_printable_query(self):
+        query = b" {" + b"x" * 28 + b"}~"
+        result, _ = self.review([], b"refresh all 1 0|" + query + b"\n")
+        self.assertEqual(result, (LibraryView("all", 1, False, query.decode("ascii")), "refresh", None))
+        for invalid in (b"", query + b"x", b"a|b", b"a\nb", b"a\r", b"\t", b"\0", b"\x7f", b"\x80"):
+            with self.subTest(query=invalid), self.assertRaises(Refused):
+                self.review([], b"refresh all 1 0|" + invalid + b"\n")
+
     def test_iso_filter_uses_the_visible_slot_and_only_the_declared_boot_modes(self):
         invalid = Row("Bad.iso", "iso", "", 0, "unavailable")
         discs = [Row(f"Disc {i}.iso", "iso", "iso", 40960, "ready", ("bios", "uefi")) for i in range(6)]

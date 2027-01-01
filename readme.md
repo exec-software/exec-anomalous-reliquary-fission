@@ -101,6 +101,14 @@ Click a row or press **1–6** to review it. Machines open in setup.
 Snapshots and archives open in recovery. **Esc** in setup returns to the
 library. Starting a guest always requires a separate decision.
 
+Press **F** or **/** and type part of a displayed name. For example,
+typing `linux` finds both `Alpine Linux` and `Linux Mint`. Results update as
+you type. Press **Enter** to keep the results and use shortcuts again.
+Click a type tab to narrow the search. **Esc** or the **×** clears it.
+The search survives refresh and a return from setup, and ends when you
+close the library. It accepts up to 32 printable ASCII characters except
+`|`. Spaces count and letter case doesn't matter.
+
 For a folder of installers, press **I** or click **ISOs**. The **Format**
 column shows **BIOS**, **UEFI** or **BIOS + UEFI** from each disc's boot
 catalogue. Select a disc to review the firmware and resources. Start a
@@ -113,7 +121,7 @@ onto a new disk. Fission opens the ISO read-only.
 | **N**, **P** | Next or previous page. |
 | **R** | Refresh the folder after adding files or closing a machine. |
 | **O** | Open an image. **Save machine** suggests a name in the library. |
-| **T**, **Esc** | Toggle the theme or close the library. |
+| **T**, **Esc** | Toggle the theme or close the library when the search is clear. |
 
 **In use** means the file or machine was locked during the scan.
 **Unavailable** means Fission could not safely open it. Check ownership,
@@ -396,7 +404,7 @@ The list shows the profile, overview and both guest cards. Searching for
 in Guest Overview, then choose how to find your guest.
 
 - **Machine library** (**L**) opens a folder picker. Choose the folder
-  containing your machines, snapshots or archives, then select a row to
+  containing your machines, snapshots, archives or ISOs, then select a row to
   review it. **Esc** in setup returns to the library.
 - **Open image** (**O**) opens the file picker. **Esc** in the overview
   or either picker cancels the launch.

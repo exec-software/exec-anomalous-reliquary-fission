@@ -175,10 +175,13 @@ class LibraryView(NamedTuple):
     category: str = "all"
     page: int = 1
     dark: bool = False
+    query: str = ""
 
 
-def _library_rows(rows, category):
-    return [row for row in rows if category == "all" or row.category == category]
+def _library_rows(rows, labels, view):
+    query = view.query.lower()
+    return [row for row, label in zip(rows, labels)
+            if (view.category == "all" or row.category == view.category) and query in label.lower()]
 
 
 def _library_labels(rows):
@@ -204,11 +207,13 @@ def _library_labels(rows):
 
 def review_library(command, scratch, directory, rows, available, view):
     """Translate one visible slot into the host's original, still-bound row."""
-    count = len(_library_rows(rows, view.category))
+    # Use one set of display names for every filter and for the final slot.
+    labels, aliases = _library_labels(rows)
+    count = len(_library_rows(rows, labels, view))
     page = min(view.page, max(1, (count + 5) // 6))
     folder = image_label(Path(directory).absolute()) or "/"
-    lines = [f"{folder}|{_amount(available)}|{view.category}|{page}|{int(view.dark)}"]
-    labels, aliases = _library_labels(rows)
+    suffix = f"|{view.query}" if view.query else ""
+    lines = [f"{folder}|{_amount(available)}|{view.category}|{page}|{int(view.dark)}{suffix}"]
     for row, label in zip(rows, labels):
         size = _amount(row.capacity) if row.capacity else "-"
         kind = row.kind or "-"
@@ -218,13 +223,14 @@ def review_library(command, scratch, directory, rows, available, view):
     reply = _display(command, scratch, ("\n".join(lines),), "library")
     if reply == b"cancel\n":
         return None
-    match = re.fullmatch(rb"(refresh|choose|review [1-6]) (all|machine|snapshot|archive|iso) ([1-9][0-9]?) ([01])\n",
-                         reply)
+    match = re.fullmatch(rb"(refresh|choose|review [1-6]) (all|machine|snapshot|archive|iso) "
+                         rb"([1-9][0-9]?) ([01])(?:\|([\x20-\x7b\x7d-\x7e]{1,32}))?\n", reply)
     if not match:
         raise Refused("The library did not confirm a valid selection.")
     action = match[1].decode("ascii")
-    view = LibraryView(match[2].decode("ascii"), int(match[3]), match[4] == b"1")
-    visible = _library_rows(rows, view.category)
+    view = LibraryView(match[2].decode("ascii"), int(match[3]), match[4] == b"1",
+                       (match[5] or b"").decode("ascii"))
+    visible = _library_rows(rows, labels, view)
     if view.page > max(1, (len(visible) + 5) // 6):
         raise Refused("The selected library page is unavailable.")
     if action in ("refresh", "choose"):

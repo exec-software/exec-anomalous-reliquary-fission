@@ -190,6 +190,10 @@ def check(prefix, work):
                      "iso|Modern|uefi|1.2 GiB|ready\niso|Installer|both|1.4 GiB|ready\n"
                      "iso|Incomplete|-|-|unavailable", encoding="ascii")
     run("desk.native", runtime / "linux-nested.so", declaration, panel, "--library-once")
+    # Page two exists only if the restored search finds all seven mixed-case labels.
+    matches = [f"iso|Linux {i}|both|1.4 GiB|ready" for i in range(7)]
+    panel.write_text("\n".join(["Library|1.5 TiB|iso|2|1|nUX", *matches]), encoding="ascii")
+    run("desk.native", runtime / "linux-nested.so", declaration, panel, "--library-once")
     setup = work / "setup"
     setup.write_text("anomalous|256|1|tcg|test.img|0.5 KiB|0|0|2|0|temporary|8|-|-|-|-|0", encoding="ascii")
     run("desk.native", runtime / "linux-nested.so", declaration, setup, "--setup-once")
