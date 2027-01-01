@@ -191,6 +191,11 @@ def parse_args():
         part.add_argument("--cdrom", metavar="ISO", help="boot a saved raw or qcow2 machine from a read-only ISO")
         if command == "inspect":
             continue
+        if command in ("desk", "run"):
+            part.add_argument("--gpu", action="store_true",
+                              help="use VirGL and OpenGL in the separate guest window")
+            part.add_argument("--relative", action="store_true",
+                              help="omit the USB tablet for guests that need a relative mouse")
         if command == "desk":
             recording_option(part)
             display = part.add_mutually_exclusive_group()
@@ -211,6 +216,8 @@ def parse_args():
         else:
             part.add_argument("--window", action="store_true", help="show the guest in a GTK window")
     args = parser.parse_args()
+    if args.mode in ("desk", "run") and (args.gpu or args.relative) and not args.window:
+        parser.error("Console options require --window.")
     if getattr(args, "record", None) is not None and not (args.requests or args.assistant):
         parser.error("--record requires --assistant or --requests.")
     if args.mode == "history" and args.json and args.window:
@@ -863,6 +870,8 @@ def main(args):
             return 0
         boot = cdrom or media
         plan["firmware"] = choose_firmware(planner, media, args.firmware, cdrom)
+        if args.mode in ("desk", "run") and args.window:
+            plan.update(gpu=args.gpu, relative=args.relative)
         if args.mode == "desk":
             from desk import run_desk
             from startup import desktop_commands

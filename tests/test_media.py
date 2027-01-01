@@ -294,9 +294,31 @@ class MediaTests(unittest.TestCase):
                 self.assertIn(
                     f"file=/proc/self/fd/{media.fd},format=qcow2,if=virtio,snapshot=on", args
                 )
-                self.assertIn("gtk,gl=off", args)
+                self.assertIn("gtk,gl=off,grab-on-hover=off", args)
+                self.assertIn("usb-tablet,bus=input.0", args)
                 self.assertIn("host", args)
                 self.assertIn("virtio-vga,edid=off,xres=1280,yres=800", args)
+
+    def test_console_devices_follow_the_display_for_all_boot_profiles(self):
+        for profile, image in (("iso", hybrid_disc()), ("lambda", qcow_header()), ("anomalous", bios_disk())):
+            self.path.write_bytes(image)
+            with self.subTest(profile=profile), open_media(str(self.path)) as media:
+                def build(window, **options):
+                    return qemu_args(media, profile, 512, 1, "tcg", window, **options)
+
+                self.assertNotIn("qemu-xhci,id=input", build(False))
+                self.assertNotIn("qemu-xhci,id=input", build(True, relative=True))
+                self.assertIn("usb-tablet,bus=input.0", build(True))
+                self.assertNotIn("virtio-vga-gl", build(True))
+                accelerated = build(True, gpu=True)
+                self.assertIn("gtk,gl=on,grab-on-hover=off", accelerated)
+                self.assertNotIn("-vga", accelerated)
+                self.assertEqual([v for v in accelerated if v.startswith("virtio-vga")], ["virtio-vga-gl"])
+                for option in ("gpu", "relative"):
+                    with self.assertRaises(ValueError):
+                        build(False, **{option: True})
+                    with self.assertRaises(ValueError):
+                        build(True, **{option: 1})
 
     def test_reject_backing_data_encryption_snapshots_and_unsupported_features(self):
         for offset, value in (

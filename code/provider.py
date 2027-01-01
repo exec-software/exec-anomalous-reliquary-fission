@@ -664,7 +664,8 @@ def launch(executable, media, plan, planner, window=False, event=None, cdrom=Non
         raise Refused("Choose either the local stream or the separate console.")
     mode = plan.get("firmware", "bios")
     args = qemu_args(media, plan["profile"], plan["memory_mib"], plan["cpus"],
-                     plan["accelerator"], window, cdrom, firmware=mode)
+                     plan["accelerator"], window, cdrom, firmware=mode,
+                     gpu=plan.get("gpu", False), relative=plan.get("relative", False))
     limit = _file_limit(media)
     # These are inherited private channels, never network endpoints.
     parent, child = socket.socketpair()
