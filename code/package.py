@@ -193,10 +193,15 @@ def check(prefix, work):
     run("desk.native", runtime / "linux-nested.so", declaration, setup, "--setup-once")
     setup.write_text("iso|512|1|tcg|test.iso|2 MiB|0|0|2|0|create|8|-|-|-|-|0|bios|both|qcow2", encoding="ascii")
     run("desk.native", runtime / "linux-nested.so", declaration, setup, "--setup-once")
+    snapshot = "3|anomalous|256|1|tcg|running|none|0|-|off|AABBCCDDEE|1|temporary|desk|-|0"
     for suffix in ("", "|-|boot", "|-|shell", "|-|desktop", "|stream|workspace", "|-|halted"):
-        panel.write_text("3|anomalous|256|1|tcg|running|none|0|-|off|AABBCCDDEE|1|temporary|desk|-|0" + suffix,
-                         encoding="ascii")
+        panel.write_text(snapshot + suffix, encoding="ascii")
         run("desk.native", runtime / "linux-nested.so", declaration, panel, "--once")
+    panel.write_text(snapshot + "|-|unknown", encoding="ascii")
+    refused = subprocess.run([runtime / "desk.native", runtime / "linux-nested.so", declaration, panel, "--once"],
+                             cwd=work, env=env, input=b"", capture_output=True, timeout=15)
+    if refused.returncode != 1 or refused.stderr.strip() != b"Invalid guest report.":
+        raise RuntimeError("The packaged desk did not reject an unknown guest report.")
     for view, transport in (("watch", "ready"), ("watch", "stream"), ("watch", "fallback"), ("compose", "stream")):
         panel.write_text(f"3|anomalous|256|1|tcg|running|none|0|-|off|AABBCCDDEE|1|temporary|{view}|12:01:02|2|"
                          + transport, encoding="ascii")

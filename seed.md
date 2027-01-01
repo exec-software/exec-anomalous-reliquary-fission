@@ -21,7 +21,9 @@ transitions and verify cleanup on timeout and input closure.
 ### Verify guest reports
 
 ```sh
+python3 -I -B -m unittest discover -s tests -p test_guest_reports.py -v
 python3 -I -B -m unittest discover -s tests -p test_session.py -v
+python3 -I -B -m unittest discover -s tests -p test_desk.py -k guest_report -v
 FISSION_TEST_REPORTS=1 tests/desk-smoke.sh
 ```
 
