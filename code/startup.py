@@ -155,14 +155,20 @@ def _display(command, scratch, fields, mode="setup"):
         path.unlink(missing_ok=True)
 
 
-def review_catalogue(command, scratch, selection):
-    """Only the two placed cards reach the preflight window. No store or image path does."""
+def review_catalogue(command, scratch, selection, *, browse=False):
+    """Show the placement and permitted choices without giving the display a path."""
     fields = (selection.revision, selection.artifact_sha256, selection.divider,
               *(name.removeprefix("place.") for name in selection.commands if name.startswith("place.")))
+    if browse:
+        fields += ("browse",)
     reply = _display(command, scratch, fields, "catalogue")
-    if reply not in (b"open\n", b"cancel\n"):
-        raise Refused("The catalogue did not confirm a valid selection.")
-    return reply == b"open\n"
+    if reply == b"cancel\n":
+        return None
+    if reply == b"open\n":
+        return "open"
+    if browse and reply == b"library\n":
+        return "library"
+    raise Refused("The catalogue did not confirm a valid selection.")
 
 
 class LibraryView(NamedTuple):

@@ -222,6 +222,11 @@
   Start the guest mounted its root and EFI filesystems from VirtIO.
   The BIOS desktop test verifies a fresh guest and a disk readback.
 
+- [Browse from Reactor](adr/0041-catalogue-library.md) gives the reviewed
+  Guest Overview a machine library alongside the image picker. The host
+  keeps the same catalogue registration through folder selection, setup
+  and Start. Current nested Lambda desktops refresh a pinned entry live.
+
 ## Remaining release work
 
 1. **Bind real identities.** Replace the local caller roles with trusted

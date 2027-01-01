@@ -334,37 +334,59 @@ def choose_firmware(planner, media, requested, cdrom=None):
 
 
 def open_graphical(args, sdk, scratch, executable, emit, *, registration=None, library=None):
+    from startup import desktop_commands, review_catalogue
+
+    if not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+        raise Refused("Select a graphical session to open Fission.")
+    with ExitStack() as folders:
+        commands = None
+        if registration or library is not None:
+            commands = desktop_commands(ROOT, sdk, scratch, RUNTIME)
+        if registration:
+            browse = args.image is None and args.assistant is None and not args.requests and args.record is None
+            action = review_catalogue(commands[0], scratch, registration.edition, browse=browse)
+            if action is None:
+                return
+            registration.recheck()
+            if action == "library":
+                from chooser import choose_library
+                from library import open_library
+                folder = choose_library()
+                if folder is None:
+                    return
+                registration.recheck()
+                args = argparse.Namespace(**vars(args), directory=Path(folder))
+                library = folders.enter_context(open_library(args.directory))
+        _review_media(args, sdk, scratch, executable, emit, commands, registration, library)
+
+
+def _review_media(args, sdk, scratch, executable, emit, commands, registration, library):
     from chooser import (choose_archive, choose_copy, choose_image, choose_installer, choose_machine,
                          confirm_shared_archive, disk_progress, show_error)
     from desk import run_desk
     from startup import Choice, LibraryView, desktop_commands, review_folder, review_library, review_machine
 
-    if not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
-        raise Refused("Select a graphical session to open Fission.")
-    commands = planner = None
-    if registration:
-        from startup import review_catalogue
-        recheck = registration.recheck
-        commands = desktop_commands(ROOT, sdk, scratch, RUNTIME)
-        if not review_catalogue(commands[0], scratch, registration.edition):
-            return
+    planner = None
+    recheck = registration.recheck if registration else None
     view = LibraryView()
-    if library is not None:
-        commands = desktop_commands(ROOT, sdk, scratch, RUNTIME)
-        image = None
-    else:
-        image = args.image or choose_image()
+    image = None if library is not None else args.image or choose_image()
     resources = Resources(ROOT, sdk, scratch, RUNTIME)
     while image is not None or library is not None:
         row = None
         if image is None:
+            if registration:
+                recheck()
             rows = library.scan()
+            if registration:
+                recheck()
             result = review_library(commands[0], scratch, args.directory, rows, library.available_bytes, view)
             if result is None:
                 return
             view, action, row = result
             if action == "refresh":
                 continue
+            if registration and not row:
+                recheck()
             image = args.directory / row.name if row else choose_image()
             if image is None:
                 continue
@@ -406,6 +428,8 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None, l
                         image = None
                         break
                     return
+                if registration:
+                    recheck()
                 if choice.action == "choose":
                     replacement = choose_image()
                     if replacement is None:
@@ -447,7 +471,7 @@ def open_graphical(args, sdk, scratch, executable, emit, *, registration=None, l
                             destination = choose_archive(image)
                             if destination is not None:
                                 result = export_archive(media, destination, confirm_shared=confirm_shared_archive,
-                                                        progress=disk_progress, recheck=recheck if registration else None)
+                                                        progress=disk_progress, recheck=recheck)
                                 if result is not None:
                                     notice = "Archive saved and verified."
                             continue
@@ -678,7 +702,7 @@ def main(args):
             if args.json:
                 emit("launcher", operation=args.operation, path=str(path))
             elif args.operation == "pin":
-                print("Fission Guest Overview is pinned. Reopen Lambda to refresh Reactor.")
+                print("Fission Guest Overview is pinned. Search for Fission in Lambda Reactor.")
                 print(path)
             else:
                 print("Removed Fission Guest Overview from the menu. The catalogue is unchanged.")
